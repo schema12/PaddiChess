@@ -44,6 +44,9 @@ public sealed class AppPreferences
     public List<EnginePlugin> EnginePlugins { get; set; } = [];
     public string DefaultEngineId { get; set; } = EnginePlugin.BundledId;
     public bool EnginePluginsMigrated { get; set; }
+    /// <summary>Whether user-corrected jieqi recognitions are saved locally as failure
+    /// samples for future model work. Local only; never uploaded anywhere.</summary>
+    public bool JieqiSampleCollection { get; set; } = true;
     public string LlmBaseUrl { get; set; } = "";
     public string LlmModel { get; set; } = "";
     public string RedLlmBaseUrl { get; set; } = "";

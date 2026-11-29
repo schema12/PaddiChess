@@ -25,6 +25,7 @@
             <ComboBoxItem Content="士 a"/><ComboBoxItem Content="砲 c"/><ComboBoxItem Content="卒 p"/>
           </ComboBox>
         </StackPanel>
+        <CheckBox x:Name="SampleCheck" Content="保存识别样本（仅本机，用于改进识别）" IsChecked="True" FontSize="11"/>
         <TextBlock x:Name="UncertainText" TextWrapping="Wrap" FontSize="11" Foreground="#8A5A18"/>
         <TextBlock x:Name="ProblemText" TextWrapping="Wrap" FontSize="11" Foreground="#B23B3B"/>
       </StackPanel>

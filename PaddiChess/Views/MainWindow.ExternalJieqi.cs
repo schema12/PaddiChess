@@ -17,6 +17,7 @@ public partial class MainWindow
 {
     private JieqiTakeoverSession? _jieqiSession;
     private JieqiEngineClient? _jieqiEngine;
+    private JieqiSampleStore? _jieqiSamples;
     private Task? _jieqiTask;
     private CancellationTokenSource? _jieqiCancellation;
     private bool ExternalJieqiMode => ExternalGameModeBox.SelectedIndex == 1;
@@ -72,9 +73,22 @@ public partial class MainWindow
             var read = await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
                 _externalPermissionLifetime.Token);
             Dispatcher.UIThread.Post(() => ExternalStatusText.Text = "[揭棋] 校对识别完成，请确认局面与吃子信息。");
-            var setup = new JieqiSetupWindow(read, suggestRedToMove: true);
+            var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection);
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
             if (result is null) { ExternalStatusText.Text = "已取消揭棋连接。"; return; }
+
+            // Failure-sample collection: only when the user corrected the recognition and
+            // consented. Stays on this machine, bounded by the store's retention cap.
+            var corrections = CountBoardDiffs(read.ToBoard(), new JieqiRead(result.Fen.Split(' ')[0],
+                [], 0, null, [], new double[90], false).ToBoard());
+            if (corrections > 0 && result.SaveSamples)
+            {
+                _jieqiSamples ??= new JieqiSampleStore(JieqiSampleStore.DefaultDirectory);
+                _ = _jieqiSamples.SaveAsync(new JieqiSample(frame.Png,
+                    JieqiBoardClassifier.BoardFen(read.ToBoard()), result.Fen.Split(' ')[0],
+                    corrections, read.Uncertain.Count, read.Error,
+                    LocalBoardClassifier.ModelSha256, result.CapturesSummary, DateTime.Now));
+            }
 
             _jieqiEngine ??= new JieqiEngineClient();
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine);
@@ -127,6 +141,14 @@ public partial class MainWindow
         try { _jieqiCancellation?.Cancel(); } catch { }
         _externalRunning = false;
         SetJieqiControls();
+    }
+
+    private static int CountBoardDiffs(char[,] recognized, char[,] corrected)
+    {
+        var count = 0;
+        for (var r = 0; r < 10; r++) for (var f = 0; f < 9; f++)
+            if (recognized[r, f] != corrected[r, f]) count++;
+        return count;
     }
 
     private void SetJieqiControls()

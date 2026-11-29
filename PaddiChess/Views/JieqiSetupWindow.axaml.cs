@@ -9,7 +9,8 @@ using PaddiXiangqi.External;
 
 namespace PaddiXiangqi.Views;
 
-public sealed record JieqiSetupResult(string Fen, bool ControllerRed, int ThinkSeconds);
+public sealed record JieqiSetupResult(string Fen, bool ControllerRed, int ThinkSeconds,
+    bool SaveSamples, string CapturesSummary);
 
 /// <summary>
 /// Takeover confirmation for jieqi mode: shows what recognition found (revealed pieces,
@@ -24,9 +25,10 @@ public partial class JieqiSetupWindow : Window
     private static readonly (char Type, string Label)[] RedPieces = [('R', "俥"), ('N', "傌"), ('B', "相"), ('A', "仕"), ('C', "炮"), ('P', "兵")];
     private static readonly (char Type, string Label)[] BlackPieces = [('r', "車"), ('n', "馬"), ('b', "象"), ('a', "士"), ('c', "砲"), ('p', "卒")];
 
-    public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove)
+    public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove, bool allowSampleCollection = true)
     {
         InitializeComponent();
+        SampleCheck.IsEnabled = allowSampleCollection;
         _board = read.ToBoard();
         foreach (var square in read.Uncertain) _uncertain.Add(square);
         TurnBox.SelectedIndex = suggestRedToMove ? 0 : 1;
@@ -171,6 +173,11 @@ public partial class JieqiSetupWindow : Window
         if (problem is not null) { ProblemText.Text = problem; return; }
         var redToMove = TurnBox.SelectedIndex == 0;
         var fen = $"{JieqiBoardClassifier.BoardFen(_board)} {(redToMove ? 'w' : 'b')} {ComputedPool().Serialize()} 0 1";
-        Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkSlider.Value));
+        var captures = $"红吃 R{(int)RedCapR.Value} N{(int)RedCapN.Value} B{(int)RedCapB.Value} A{(int)RedCapA.Value} " +
+            $"C{(int)RedCapC.Value} P{(int)RedCapP.Value} 未知{(int)RedCapUnknown.Value}；" +
+            $"黑吃 R{(int)BlackCapR.Value} N{(int)BlackCapN.Value} B{(int)BlackCapB.Value} A{(int)BlackCapA.Value} " +
+            $"C{(int)BlackCapC.Value} P{(int)BlackCapP.Value} 未知{(int)BlackCapUnknown.Value}";
+        Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkSlider.Value,
+            SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures));
     }
 }
