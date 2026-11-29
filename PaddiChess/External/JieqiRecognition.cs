@@ -137,6 +137,9 @@ public static class JieqiBoardClassifier
         }
         foreach (var (piece, count) in counts)
         {
+            // Face-down pieces are validated per-square (start squares) and against the
+            // identity pools; their letters must not hit the revealed-piece caps.
+            if (JieqiGame.IsDark(piece)) continue;
             if (count > JieqiIdentityPool.InitialCount(piece) && char.ToUpperInvariant(piece) != 'K')
                 return $"棋子数量超出实体上限：{piece}×{count}";
         }

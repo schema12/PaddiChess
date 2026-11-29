@@ -183,13 +183,14 @@ public sealed class JieqiGame
     public void LoadFen(string fen)
     {
         var fields = fen.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (fields.Length is < 4 or > 6)
-            throw new FormatException("揭棋 FEN 需要 4-6 个字段（棋盘、行棋方、身份池、计数）。");
-        var poolText = fields.Length == 4 ? "-" : fields[2];
+        if (fields.Length is < 3 or > 6)
+            throw new FormatException("揭棋 FEN 需要 3-6 个字段（棋盘、行棋方、身份池、计数）。");
+        // <board> <w|b> <pool|-> [halfmove] [fullmove]: the pool is always the third field.
+        var poolText = fields[2];
         var pool = JieqiIdentityPool.TryParse(poolText)
             ?? throw new FormatException($"身份池字段无效：{poolText}");
-        var halfmoves = fields.Length >= 5 && int.TryParse(fields[^2], out var half) ? Math.Max(0, half) : 0;
-        var fullmove = fields.Length >= 6 && int.TryParse(fields[^1], out var full) ? Math.Max(1, full) : 1;
+        var halfmoves = fields.Length >= 4 && int.TryParse(fields[3], out var half) ? Math.Max(0, half) : 0;
+        var fullmove = fields.Length >= 5 && int.TryParse(fields[4], out var full) ? Math.Max(1, full) : 1;
 
         var ranks = fields[0].Split('/');
         if (ranks.Length != 10) throw new FormatException("揭棋 FEN 必须有 10 横行。");
@@ -228,9 +229,12 @@ public sealed class JieqiGame
         _ply = 0;
     }
 
-    private static string NormalizeFen(string[] fields) => fields.Length == 4
-        ? $"{fields[0]} {fields[1]} - {fields[2]} {fields[3]}"
-        : string.Join(' ', fields);
+    private static string NormalizeFen(string[] fields) => fields.Length switch
+    {
+        3 => $"{fields[0]} {fields[1]} {fields[2]} 0 1",
+        4 => $"{fields[0]} {fields[1]} {fields[2]} {fields[3]} 1",
+        _ => string.Join(' ', fields),
+    };
 
     /// <summary>Current position as an AB-JChess FEN (board, side, pool, counters).</summary>
     public string CurrentFen()

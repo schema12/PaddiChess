@@ -285,7 +285,9 @@ public class JieqiSessionLoopTests
         desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // send-before verification frame
         desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our dark move seen once
         desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our dark move confirmed
-        desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // idle -> engine "0000" -> finished
+        desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // black slides the revealed rook once
+        desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // confirmed
+        desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // idle -> engine "0000" -> finished
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await session.ConnectAsync(desktop.Window, new BoardCalibration(40, 40, 440, 490, false),
@@ -311,6 +313,7 @@ public class JieqiSessionLoopTests
 
     private const string RevealFenBoard = "3k5/9/9/8x/r8/9/X7X/9/9/4K4";
     private const string OwnRevealBoard = "3k5/9/9/8x/r8/P8/8X/9/9/4K4";
+    private const string OpponentFollowUpBoard = "3k5/9/9/8x/1r7/P8/8X/9/9/4K4";
 
     private static JieqiRead ReadOfPng(CapturedPixels pixels)
     {
