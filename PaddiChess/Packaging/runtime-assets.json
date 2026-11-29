@@ -54,5 +54,22 @@
     "notices": [
       "PaddiChess/Assets/OpeningBooks/README.md"
     ]
+  },
+  {
+    "file": "AB-JChess.20261127/abjchess-windows-x86-64.exe",
+    "sha256": "bd89336a25c51b79fff7cdbfe82f8026526a6e22df2e5867ca1f322e6760e0da",
+    "notices": [
+      "AB-JChess.20261127/SOURCE.md",
+      "AB-JChess.20261127/LICENSE",
+      "AB-JChess.20261127/THIRD_PARTY_NOTICES.md"
+    ]
+  },
+  {
+    "file": "AB-JChess.20261127/abjchess-20261127.nnue",
+    "sha256": "26f4fc895f20f2fd76a0965118782298246fbe0ba70b996badb1b58cffeb6040",
+    "notices": [
+      "AB-JChess.20261127/SOURCE.md",
+      "AB-JChess.20261127/THIRD_PARTY_NOTICES.md"
+    ]
   }
 ]

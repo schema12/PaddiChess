@@ -59,6 +59,15 @@
     <Content Include="../Pikafish.2026-09-25/NNUE权重协议（使用视为同意本协议）_NNUE License.txt" Link="Engine/NNUE-License.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../Pikafish.2026-09-25/AI引擎介绍_AI Engine Introduction.txt" Link="Engine/Introduction.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../Pikafish.2026-09-25/更新日志_Update Log.txt" Link="Engine/UpdateLog.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Bundled jieqi engine (AB-JChess). Windows x64 only; other platforms select an
+         external binary in settings. Kept in its own directory so the two engines
+         never share NNUE files or defaults. -->
+    <Content Include="../AB-JChess.20261127/abjchess-windows-x86-64.exe" Link="Engine/AB-JChess/abjchess-windows-x86-64.exe" Condition="'$(AssetRuntime)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../AB-JChess.20261127/abjchess-20261127.nnue" Link="Engine/AB-JChess/abjchess-20261127.nnue" Condition="'$(AssetRuntime)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../AB-JChess.20261127/LICENSE" Link="Engine/AB-JChess/LICENSE" Condition="'$(AssetRuntime)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../AB-JChess.20261127/THIRD_PARTY_NOTICES.md" Link="Engine/AB-JChess/THIRD_PARTY_NOTICES.md" Condition="'$(AssetRuntime)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../AB-JChess.20261127/Contributors.txt" Link="Engine/AB-JChess/Contributors.txt" Condition="'$(AssetRuntime)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../AB-JChess.20261127/SOURCE.md" Link="Engine/AB-JChess/SOURCE.md" Condition="'$(AssetRuntime)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <PropertyGroup>
     <RulesRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</RulesRuntime>

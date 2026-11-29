@@ -1,0 +1,185 @@
+using PaddiXiangqi.Core;
+
+namespace PaddiXiangqi.External;
+
+/// <summary>
+/// Jieqi-aware reading of a board frame. The bundled recognition model predicts
+/// empty / unknown / 14 revealed identities; it has no trained face-down class, so a
+/// face-down piece is recognised structurally: the model's "unknown" class, or an empty
+/// prediction that still shows a piece silhouette, on one of the twenty start squares
+/// that face-down pieces can never leave. A dark piece's side follows from its square
+/// because red and black start squares are disjoint, so no back design or colour
+/// classification is needed.
+/// </summary>
+public static class JieqiBoardClassifier
+{
+    public static async Task<JieqiRead> ReadAsync(CapturedPixels pixels, BoardCalibration geometry,
+        bool detectOrientation, CancellationToken ct)
+    {
+        var prediction = await LocalBoardClassifier.ReadAsync(pixels, geometry, detectOrientation, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return Map(prediction, geometry, pixels);
+    }
+
+    /// <summary>Maps a raw model prediction onto a jieqi board with dark-piece routing.</summary>
+    public static JieqiRead Map(LocalBoardClassifier.Prediction prediction, BoardCalibration geometry, CapturedPixels? pixels = null)
+    {
+        var board = new char[10, 9];
+        var uncertain = new List<Square>();
+        var darks = new List<Square>();
+        for (var i = 0; i < 90; i++)
+        {
+            var square = new Square(i % 9, i / 9);
+            var predicted = prediction.Pieces[i];
+            var confidence = prediction.Confidence[i];
+            var redStart = JieqiGame.DarkRole(square, true) != '\0';
+            var blackStart = JieqiGame.DarkRole(square, false) != '\0';
+            char piece;
+            if (predicted == 'x')
+            {
+                // The model's "unknown" class. On a start square that is a face-down piece;
+                // anywhere else the cell needs human confirmation.
+                if (redStart || blackStart)
+                {
+                    piece = redStart ? 'X' : 'x';
+                    darks.Add(square);
+                }
+                else piece = '\0';
+                uncertain.Add(square);
+            }
+            else if (predicted == '\0')
+            {
+                piece = '\0';
+                if ((redStart || blackStart) && confidence < LocalBoardClassifier.MinimumConfidence &&
+                    pixels != null)
+                {
+                    // A flat-looking intersection on a start square: the recogniser could
+                    // not separate a face-down back from the board texture. Keep it dark
+                    // only when a disc is actually present, else leave it for confirmation.
+                    var display = geometry.RedAtTop ? 89 - i : i;
+                    if (PieceSilhouette.HasDisc(pixels, geometry, display))
+                    {
+                        piece = redStart ? 'X' : 'x';
+                        darks.Add(square);
+                        uncertain.Add(square);
+                    }
+                    else if (confidence < LocalBoardClassifier.MinimumConfidence) uncertain.Add(square);
+                }
+                else if (confidence < LocalBoardClassifier.MinimumConfidence) uncertain.Add(square);
+            }
+            else piece = predicted;
+            board[square.Rank, square.File] = piece;
+        }
+        var problem = ValidateBoard(board);
+        return new JieqiRead(BoardFen(board), uncertain.OrderBy(s => s.Rank * 9 + s.File).ToArray(),
+            1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(1).Min(), problem, darks.ToArray(),
+            prediction.Confidence, prediction.RedAtTop);
+    }
+
+    /// <summary>Serializes a jieqi board grid (X/x darks included) as a FEN board field.</summary>
+    public static string BoardFen(char[,] board)
+    {
+        var parts = new List<string>();
+        for (var rank = 0; rank < 10; rank++)
+        {
+            var line = new System.Text.StringBuilder();
+            var empty = 0;
+            for (var file = 0; file < 9; file++)
+            {
+                var piece = board[rank, file];
+                if (piece == '\0') { empty++; continue; }
+                if (empty != 0) { line.Append(empty); empty = 0; }
+                line.Append(piece);
+            }
+            if (empty != 0) line.Append(empty);
+            parts.Add(line.ToString());
+        }
+        return string.Join('/', parts);
+    }
+
+    /// <summary>
+    /// Structural validity of a recognized jieqi board. Unlike the normal-xiangqi placement
+    /// rules, a revealed advisor or elephant may legitimately stand outside its home area
+    /// (a face-down rook-role piece reveals wherever it landed), so only physical counts,
+    /// kings and the start-square constraint are enforced.
+    /// </summary>
+    public static string? ValidateBoard(char[,] board)
+    {
+        if (JieqiGame.FindKing(board, true) is null || JieqiGame.FindKing(board, false) is null)
+            return "识别结果缺少明置的帅/将。";
+        var counts = new Dictionary<char, int>();
+        var redTotal = 0;
+        var blackTotal = 0;
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+        {
+            var piece = board[rank, file];
+            if (piece == '\0') continue;
+            var square = new Square(file, rank);
+            if (JieqiGame.IsDark(piece))
+            {
+                if (JieqiGame.DarkRole(square, char.IsUpper(piece)) == '\0')
+                    return $"暗子出现在非起始格：{(char.IsUpper(piece) ? 'X' : 'x')}@{square.Uci}";
+            }
+            counts.TryGetValue(piece, out var count);
+            counts[piece] = count + 1;
+            if (char.IsUpper(piece)) redTotal++; else blackTotal++;
+        }
+        foreach (var (piece, count) in counts)
+        {
+            if (count > JieqiIdentityPool.InitialCount(piece) && char.ToUpperInvariant(piece) != 'K')
+                return $"棋子数量超出实体上限：{piece}×{count}";
+        }
+        if (redTotal > 16 || blackTotal > 16) return "一方棋子数量超过 16 枚。";
+        return null;
+    }
+}
+
+/// <summary>A jieqi-aware full-board read: board field with X/x darks, uncertain squares
+/// awaiting confirmation, dark squares found this read, and per-cell confidences.</summary>
+public sealed record JieqiRead(
+    string BoardFen,
+    IReadOnlyList<Square> Uncertain,
+    double Error,
+    string? Problem,
+    IReadOnlyList<Square> Darks,
+    double[] Confidence,
+    bool RedAtTop)
+{
+    public bool Confident => Uncertain.Count == 0 && Problem == null;
+
+    public char[,] ToBoard()
+    {
+        var board = new char[10, 9];
+        var ranks = BoardFen.Split('/');
+        if (ranks.Length != 10) return board;
+        for (var rank = 0; rank < 10; rank++)
+        {
+            var file = 0;
+            foreach (var c in ranks[rank])
+            {
+                if (c is >= '1' and <= '9') file += c - '0';
+                else if (file < 9) board[rank, file++] = c;
+            }
+        }
+        return board;
+    }
+
+    /// <summary>Pool-consistency facts implied by this read: dark counts per side and
+    /// revealed identity counts per side. The takeover init compares them with the
+    /// user-confirmed pool and capture records.</summary>
+    public (int RedDark, int BlackDark, Dictionary<char, int> Revealed) Bookkeeping()
+    {
+        var board = ToBoard();
+        var revealed = new Dictionary<char, int>();
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+        {
+            var piece = board[rank, file];
+            if (piece == '\0' || JieqiGame.IsDark(piece)) continue;
+            revealed.TryGetValue(piece, out var count);
+            revealed[piece] = count + 1;
+        }
+        return (JieqiGame.CountDark(board, true), JieqiGame.CountDark(board, false), revealed);
+    }
+}
