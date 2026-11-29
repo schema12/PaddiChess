@@ -422,12 +422,16 @@ public sealed class JieqiGame
             _captures.RemoveRange(_ply, _captures.Count - _ply);
             _positions.RemoveRange(_ply + 1, _positions.Count - _ply - 1);
         }
-        if (moverDark) Pool.Deduct(RedToMove, reveal);
-        if (victimDark && captured != '\0') Pool.Deduct(!RedToMove, captured);
+        // Deductions happen on a copy: the current ply keeps its own snapshot so history
+        // navigation and tentative enumerations (reply unions over possible reveals) never
+        // corrupt it. Undo then exposes exactly the pool this ply started from.
+        var pool = Pool.Copy();
+        if (moverDark) pool.Deduct(RedToMove, reveal);
+        if (victimDark && captured != '\0') pool.Deduct(!RedToMove, captured);
 
         _moves.Add(move);
         _captures.Add((victim == '\0' ? null : victim, !victimDark || captured != '\0'));
-        _positions.Add(new Position(board, !RedToMove, Pool.Copy(), move));
+        _positions.Add(new Position(board, !RedToMove, pool, move));
         _ply++;
         return true;
     }
