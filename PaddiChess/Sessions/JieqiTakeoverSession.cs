@@ -259,7 +259,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // Send-before re-verification: take a fresh frame and require the board to still
         // match the confirmed state before clicking.
         var verifyFrame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
-        var verifyObservation = BoardObservation.Read(verifyFrame, _calibration);
+        var verifyObservation = BoardObservation.Read(verifyFrame, _calibration!);
         if (_lastStable is not null && !verifyObservation.StableWith(_lastStable))
         {
             SetPhase(JieqiPhase.Observing, "落子前画面仍在变化，延后发送");
@@ -269,7 +269,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var b = _calibration.Point(to);
         SetPhase(JieqiPhase.InputPending, $"发送着法 {decision.BestMove}");
         Log("input", $"{decision.BestMove} @({a.X:F0},{a.Y:F0})->({b.X:F0},{b.Y:F0})");
-        await _desktop.MoveAsync(_target, a.X, a.Y, b.X, b.Y, ct).ConfigureAwait(false);
+        await _desktop.MoveAsync(_target!, a.X, a.Y, b.X, b.Y, ct).ConfigureAwait(false);
         _pendingBaseMove = decision.BestMove;
         _pendingSince = DateTime.Now;
         _moves.Reset();
@@ -299,7 +299,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         Stop();
-        return _engine.DisposeAsync();
+        return ValueTask.CompletedTask;
     }
 }
 
