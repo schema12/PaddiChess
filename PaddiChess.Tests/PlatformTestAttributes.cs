@@ -24,6 +24,14 @@ public sealed class WindowsRuntimeFactAttribute : FactAttribute
     }
 }
 
+public sealed class WindowsRuntimeTheoryAttribute : TheoryAttribute
+{
+    public WindowsRuntimeTheoryAttribute()
+    {
+        if (!OperatingSystem.IsWindows()) Skip = "Requires the Windows inference distribution.";
+    }
+}
+
 public sealed class MacClockFactAttribute : FactAttribute
 {
     public MacClockFactAttribute()
