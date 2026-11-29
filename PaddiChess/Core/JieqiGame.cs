@@ -414,7 +414,7 @@ public sealed class JieqiGame
         if (!IsMoveReachable(from, to)) return false;
 
         var reveal = moverDark ? revealedIdentity!.Value : '\0';
-        var captured = victimDark ? capturedIdentity : '\0';
+        char captured = victimDark && capturedIdentity is { } capturedValue ? capturedValue : '\0';
         if (moverDark && Pool[RedToMove, reveal] <= 0) return false;
         if (victimDark && captured != '\0' && Pool[!RedToMove, captured] <= 0) return false;
 
