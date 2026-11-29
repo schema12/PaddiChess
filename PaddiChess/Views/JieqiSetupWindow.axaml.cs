@@ -25,6 +25,13 @@ public partial class JieqiSetupWindow : Window
     private static readonly (char Type, string Label)[] RedPieces = [('R', "俥"), ('N', "傌"), ('B', "相"), ('A', "仕"), ('C', "炮"), ('P', "兵")];
     private static readonly (char Type, string Label)[] BlackPieces = [('r', "車"), ('n', "馬"), ('b', "象"), ('a', "士"), ('c', "砲"), ('p', "卒")];
 
+    // Parameterless construction supports the Avalonia designer/runtime XAML loader.
+    public JieqiSetupWindow()
+    {
+        InitializeComponent();
+        _board = new char[10, 9];
+    }
+
     public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove, bool allowSampleCollection = true,
         JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
     {

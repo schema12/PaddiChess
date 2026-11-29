@@ -232,6 +232,7 @@ public class JieqiSessionLoopTests
         public Task<IReadOnlyList<ExternalWindow>> ListAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<ExternalWindow>>([Window]);
         public Task CompleteSelectedMoveAsync(ExternalWindow window, double fromX, double fromY, double toX, double toY, CancellationToken ct) => Task.CompletedTask;
+        public bool EscapePressed() => false;
     }
 
     private sealed class FakeEngine : IJieqiEngine
