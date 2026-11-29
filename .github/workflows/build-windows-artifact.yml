@@ -1,0 +1,71 @@
+name: Build Windows x64 artifact (jieqi feature)
+
+# Builds a portable Windows x64 zip from the jieqi feature branch and uploads it as a
+# workflow artifact. Deliberately creates no release and no tag; the official
+# package-windows-release.yml remains the only release path.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-artifact-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify dependency and binary inventory
+        run: python scripts/verify-dependency-inventory.py
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install pinned native compiler
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile "$env:RUNNER_TEMP/zig.zip"
+          if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
+          Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
+          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-0.13.0" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Build and audit the self-contained bundle
+        shell: python {0}
+        run: |
+          import hashlib, pathlib, shutil, subprocess, zipfile
+          bundle = pathlib.Path('dist/artifact-windows/PaddiChess-Windows-x64')
+          subprocess.check_call(['python', 'scripts/audit-publication.py'])
+          subprocess.check_call(['dotnet', 'publish', 'PaddiChess/PaddiChess.csproj', '-p:RestoreLockedMode=true',
+              '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-o', str(bundle)])
+          for name in ['Engine/Pikafish-MacOS-universal', 'Engine/Pikafish-Linux-x86-64-universal', 'Native/PaddiBridge']:
+              assert not (bundle / name).exists(), 'Unexpected platform asset: ' + name
+          # The jieqi engine must ship with the bundle: engine, NNUE, license and source notes.
+          jieqi = bundle / 'Engine' / 'AB-JChess'
+          for name in ['abjchess-windows-x86-64.exe', 'abjchess-20261127.nnue', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'SOURCE.md']:
+              assert (jieqi / name).is_file(), 'Missing bundled jieqi asset: ' + name
+          shutil.copyfile('PaddiChess/Packaging/Windows-Usage-and-Recommended-Settings.txt', bundle / '使用说明与推荐设置.txt')
+          subprocess.check_call(['python', 'scripts/audit-publication.py', '--release', str(bundle)])
+          archive = bundle.parent / 'PaddiChess-Windows-x64-jieqi.zip'
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as package:
+              for path in sorted(bundle.rglob('*')):
+                  if path.is_file():
+                      package.write(path, path.relative_to(bundle.parent).as_posix())
+          with zipfile.ZipFile(archive) as package:
+              assert package.testzip() is None, 'ZIP integrity check failed'
+          digest = archive.with_name(archive.name + '.sha256')
+          digest.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n', encoding='utf8')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaddiChess-Windows-x64-jieqi
+          path: |
+            dist/artifact-windows/PaddiChess-Windows-x64-jieqi.zip
+            dist/artifact-windows/PaddiChess-Windows-x64-jieqi.zip.sha256
+          if-no-files-found: error
