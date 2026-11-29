@@ -51,7 +51,7 @@ public sealed record JieqiIdentityPool
         return true;
     }
 
-    public JieqiIdentityPool Clone() => new() { Red = (int[])Red.Clone(), Black = (int[])Black.Clone() };
+    public JieqiIdentityPool Copy() => new() { Red = (int[])Red.Clone(), Black = (int[])Black.Clone() };
 
     /// <summary>Serializes like "R2A2C2P5N2B2r2a2c2p5n2b2"; an all-zero pool becomes "-".</summary>
     public string Serialize()
@@ -427,7 +427,7 @@ public sealed class JieqiGame
 
         _moves.Add(move);
         _captures.Add((victim == '\0' ? null : victim, !victimDark || captured != '\0'));
-        _positions.Add(new Position(board, !RedToMove, Pool.Clone(), move));
+        _positions.Add(new Position(board, !RedToMove, Pool.Copy(), move));
         _ply++;
         return true;
     }
