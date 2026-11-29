@@ -67,7 +67,17 @@ public static class JieqiBoardClassifier
                 }
                 else if (confidence < LocalBoardClassifier.MinimumConfidence) uncertain.Add(square);
             }
-            else piece = predicted;
+            else
+            {
+                piece = predicted;
+                // Measured on real phone jieqi boards: a face-down back often comes back
+                // as a confident-but-wrong glyph, and the shipped model has no trained
+                // face-down class. A below-threshold piece prediction on a start square
+                // is therefore flagged for confirmation instead of being trusted; the
+                // unchanged-pixel reuse keeps already-confirmed cells stable afterwards.
+                if ((redStart || blackStart) && confidence < LocalBoardClassifier.MinimumConfidence)
+                    uncertain.Add(square);
+            }
             board[square.Rank, square.File] = piece;
         }
         var problem = ValidateBoard(board);
