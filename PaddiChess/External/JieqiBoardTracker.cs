@@ -108,6 +108,29 @@ public sealed class JieqiBoardTracker
         var scorer = new FrameScorer(_baseline, frame, _empty, _baselineEmpty, game.Board);
         var unchanged = scorer.Error([]);
         if (scorer.EssentiallyUnchanged) return new(true, [], unchanged, "等待落子");
+
+        // Face-down movers are scored structurally (vacated source, occupied or changed
+        // target); a reveal cannot be predicted from pixels. Their errors share the same
+        // [0,1] scale as the patch comparison, so the uniqueness margin stays meaningful.
+        ChessMove? darkBest = null;
+        double darkBestError = double.PositiveInfinity, darkRunnerUp = double.PositiveInfinity;
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: false))
+        {
+            if (moves.Length != 1) continue;
+            var move = moves[0];
+            if (!JieqiGame.IsDark(game.Board[move.From.Rank, move.From.File])) continue;
+            var error = scorer.ErrorFaceDown(move.From, move.To, _baselineEmpty[move.To.Rank * 9 + move.To.File]);
+            if (darkBest is null || error < darkBestError)
+            {
+                if (darkBest is not null) darkRunnerUp = darkBestError;
+                darkBest = move; darkBestError = error;
+            }
+            else if (error < darkRunnerUp) darkRunnerUp = error;
+        }
+        var darkMargin = darkRunnerUp - darkBestError;
+        if (darkBest is not null && darkBestError <= .085 && darkMargin >= .008)
+            return new(true, [darkBest.Value.Uci], darkBestError, "已核验暗子移动（待识别揭示身份）");
+
         (ChessMove[] Moves, double Error) best = ([], unchanged);
         double runnerUp = double.PositiveInfinity;
         foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair))

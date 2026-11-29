@@ -92,4 +92,21 @@ internal sealed class FrameScorer
                 best = Math.Min(best, BoardObservation.Distance(_baseline.Cells[i], _frame.Cells[to]));
         return _otherIdentities[(to, expected)] = best;
     }
+
+    /// <summary>
+    /// Scoring for a face-down mover: the arriving patch is the revealed identity, which
+    /// no candidate can predict, so source/target patch comparison is meaningless here.
+    /// Evidence is structural instead — the source must look vacated, an empty target must
+    /// have become occupied, and the rest of the board must be unchanged. A face-down
+    /// capture accepts any change at the target (the full recognition read still has to
+    /// resolve the revealed identity afterwards).
+    /// </summary>
+    public double ErrorFaceDown(Square from, Square to, bool targetWasEmpty)
+    {
+        int f = from.Rank * 9 + from.File, t = to.Rank * 9 + to.File;
+        double vacancy = _empty.Min(e => BoardObservation.EmptyDistance(e, _frame.Cells[f]));
+        double toTerm = targetWasEmpty ? Math.Max(0, .12 - _unchanged[t]) : 0;
+        double sum = _unchangedSum - _unchanged[f] - _unchanged[t];
+        return sum / 90 + vacancy * .6 + toTerm * .6;
+    }
 }

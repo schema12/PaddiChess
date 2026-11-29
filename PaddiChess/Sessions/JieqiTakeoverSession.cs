@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using PaddiXiangqi.Core;
 using PaddiXiangqi.Engine;
 using PaddiXiangqi.External;
@@ -21,6 +22,14 @@ public enum JieqiPhase
 /// </summary>
 public sealed record JieqiSessionEvent(DateTime Time, string Kind, string Detail);
 
+/// <summary>Search surface of the jieqi engine, abstracted for testing.</summary>
+public interface IJieqiEngine
+{
+    Task<SearchResult> SearchAsync(string startFen, string moveTokens, EngineSettings settings,
+        Action<EngineInfo>? onInfo, CancellationToken cancellationToken);
+    Task PrepareAsync(EngineSettings settings, CancellationToken ct);
+}
+
 /// <summary>
 /// Drives the jieqi external takeover loop: observe the target window, reconcile the
 /// player-known <see cref="JieqiGame"/>, ask the AB-JChess engine for a move on the
@@ -28,15 +37,19 @@ public sealed record JieqiSessionEvent(DateTime Time, string Kind, string Detail
 /// happened with a full recognition read before continuing. Every uncertain step pauses
 /// instead of guessing; a dark move's revealed identity always comes from the screen.
 /// </summary>
+
 public sealed class JieqiTakeoverSession : IAsyncDisposable
 {
     private readonly IExternalDesktop _desktop;
-    private readonly JieqiEngineClient _engine;
+    private readonly IJieqiEngine _engine;
     private readonly object _gate = new();
+    private readonly ExternalMoveConfirmation _moves = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly Func<CapturedPixels, CancellationToken, Task<JieqiRead>> _read;
     private JieqiGame _game = new();
     private JieqiBoardTracker? _tracker;
-    private BoardCalibration _calibration = null!;
-    private ExternalWindow _target = null!;
+    private BoardCalibration? _calibration;
+    private ExternalWindow? _target;
     private BoardObservation? _lastStable;
     private string? _pendingBaseMove;
     private DateTime _pendingSince;
@@ -59,10 +72,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public event Action<JieqiPhase, string>? PhaseChanged;
     public event Action? StateChanged;
 
-    public JieqiTakeoverSession(IExternalDesktop desktop, JieqiEngineClient engine)
+    public JieqiTakeoverSession(IExternalDesktop desktop, IJieqiEngine engine,
+        Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null)
     {
         _desktop = desktop;
         _engine = engine;
+        _read = fullReader ?? ((pixels, ct) => JieqiBoardClassifier.ReadAsync(pixels, _calibration!, false, ct));
     }
 
     private void SetPhase(JieqiPhase phase, string status)
@@ -93,7 +108,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _settings = settings;
         var frame = await _desktop.CaptureAsync(target, ct).ConfigureAwait(false);
         var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-        var read = await JieqiBoardClassifier.ReadAsync(pixels, calibration, detectOrientation: false, ct).ConfigureAwait(false);
+        var read = await _read(pixels, ct).ConfigureAwait(false);
         if (read.Problem is not null)
             throw new InvalidOperationException($"识别的揭棋局面无效：{read.Problem}（请在校对窗口修正后重试）");
 
@@ -168,25 +183,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             SetPhase(JieqiPhase.PausedVerification, "已发送的着法长时间未得到棋盘确认，已暂停以避免重复点击。");
             return StepResult.Paused;
         }
-        var frame = await _desktop.CaptureAsync(_target, ct).ConfigureAwait(false);
-        var observation = BoardObservation.Read(frame, _calibration);
-        if (_lastStable is not null && !observation.SettledWith(_lastStable))
-        {
-            // A move animation is in progress; wait for the board to settle.
-            return StepResult.WaitForFrame;
-        }
-        _lastStable = observation;
+        var frame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
+        var observation = BoardObservation.Read(frame, _calibration!);
         var game = _game;
 
-        // 1. Reconcile the board with the player-known state.
+        // 1. Reconcile the board with the player-known state. A matched change needs two
+        //    settled observations before anything is committed (animation protection).
         var match = _tracker!.Match(observation, game, _pendingBaseMove);
         if (match.Recognized && match.Moves.Count > 0)
         {
+            if (!_moves.Observe(match, observation, _clock.Elapsed, _pendingBaseMove))
+                return StepResult.WaitForFrame;
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-            var read = await JieqiBoardClassifier.ReadAsync(pixels, _calibration, detectOrientation: false, ct).ConfigureAwait(false);
+            var read = await _read(pixels, ct).ConfigureAwait(false);
             var position = _tracker.MatchRecognizedPosition(read, game, observation, _pendingBaseMove);
             if (!position.Recognized)
             {
+                _moves.Reset();
                 SetPhase(JieqiPhase.PausedAmbiguity, $"走棋变化无法确认：{position.Message}");
                 return StepResult.Paused;
             }
@@ -196,33 +209,38 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 // Only our own submitted move may complete a pending input.
                 if (move.From.Uci + move.To.Uci != _pendingBaseMove)
                 {
+                    _moves.Reset();
                     SetPhase(JieqiPhase.PausedVerification, "待确认输入期间出现了其他变化，请人工核对棋盘。");
                     return StepResult.Paused;
                 }
             }
             else if (game.RedToMove == _controllerRed)
             {
+                _moves.Reset();
                 SetPhase(JieqiPhase.PausedVerification, "轮到接管方时检测到外部落子，请人工核对棋盘。");
                 return StepResult.Paused;
             }
             var captured = game.Board[move.To.Rank, move.To.File];
             if (!game.TryMove(move.From, move.To, move.RevealedIdentity == '\0' ? null : move.RevealedIdentity, null, out var committed))
             {
+                _moves.Reset();
                 SetPhase(JieqiPhase.PausedVerification, $"合法变化提交失败：{move.Token}");
                 return StepResult.Paused;
             }
             _tracker.Accept(observation, game);
+            _lastStable = observation;
             _pendingBaseMove = null;
+            _moves.Reset();
             LastCommitted = committed.Token;
             var reveal = committed.RevealedIdentity == '\0' ? "" : $" 揭示 {committed.RevealedIdentity}";
-            var capture = captured == '\0' ? "" : captured == 'X' || captured == 'x'
+            var capture = captured == '\0' ? "" : JieqiGame.IsDark(captured)
                 ? " 吃未知暗子" : $" 吃 {captured}";
             SetPhase(JieqiPhase.Observing, $"已确认 {committed.Token}{reveal}{capture}");
             return StepResult.Progressed;
         }
         if (!match.Recognized)
         {
-            // Not settled into a known change yet; keep observing instead of acting.
+            // The change is not (yet) explainable by a legal continuation; keep observing.
             return StepResult.WaitForFrame;
         }
 
@@ -235,6 +253,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.Finished;
         }
 
+        SetPhase(JieqiPhase.Thinking, $"请求引擎搜索（{game.CurrentFen().Split(' ')[2]} 池）");
         var decision = await _engine.SearchAsync(game.CurrentFen(), game.UciMoveList, _settings, null, ct).ConfigureAwait(false);
         BestMove = decision.BestMove;
         if (string.IsNullOrEmpty(decision.BestMove) || decision.BestMove == "0000")
@@ -253,20 +272,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
         // Send-before re-verification: take a fresh frame and require the board to still
         // match the confirmed state before clicking.
-        var verifyFrame = await _desktop.CaptureAsync(_target, ct).ConfigureAwait(false);
+        var verifyFrame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
         var verifyObservation = BoardObservation.Read(verifyFrame, _calibration);
         if (_lastStable is not null && !verifyObservation.StableWith(_lastStable))
         {
             SetPhase(JieqiPhase.Observing, "落子前画面仍在变化，延后发送");
             return StepResult.WaitForFrame;
         }
-        var a = _calibration.Point(from);
+        var a = _calibration!.Point(from);
         var b = _calibration.Point(to);
         SetPhase(JieqiPhase.InputPending, $"发送着法 {decision.BestMove}");
         Log("input", $"{decision.BestMove} @({a.X:F0},{a.Y:F0})->({b.X:F0},{b.Y:F0})");
         await _desktop.MoveAsync(_target, a.X, a.Y, b.X, b.Y, ct).ConfigureAwait(false);
         _pendingBaseMove = decision.BestMove;
         _pendingSince = DateTime.Now;
+        _moves.Reset();
         return StepResult.Progressed;
     }
 
@@ -286,7 +306,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     }
 
     /// <summary>Serializable snapshot for save/restore across app restarts.</summary>
-    public JieqiSessionSnapshot? Snapshot() => _calibration is null ? null : new(
+    public JieqiSessionSnapshot? Snapshot() => _calibration is null || _target is null ? null : new(
         _game.StartFen, _game.UciMoveList, _controllerRed, _calibration with { },
         _target.Id, _target.Title, _settings, LastCommitted);
 

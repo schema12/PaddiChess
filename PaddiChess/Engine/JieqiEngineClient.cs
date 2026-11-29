@@ -13,7 +13,7 @@ namespace PaddiXiangqi.Engine;
 /// replay of confirmed move tokens; a face-down mover's token carries its revealed
 /// identity and, when observed, the captured dark piece's identity.
 /// </summary>
-public sealed partial class JieqiEngineClient : IAsyncDisposable
+public sealed partial class JieqiEngineClient : IJieqiEngine, IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _writeLock = new();

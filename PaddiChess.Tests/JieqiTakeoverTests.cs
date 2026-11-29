@@ -1,0 +1,345 @@
+using PaddiXiangqi.Core;
+using PaddiXiangqi.Engine;
+using PaddiXiangqi.External;
+using PaddiXiangqi.Sessions;
+using SkiaSharp;
+using Xunit;
+
+namespace PaddiXiangqi.Tests;
+
+public class JieqiRecognitionMappingTests
+{
+    private static LocalBoardClassifier.Prediction Prediction(char[] pieces, double[]? confidence = null)
+    {
+        confidence ??= Enumerable.Repeat(0.95, pieces.Length).ToArray();
+        return new(pieces, confidence, RedAtTop: false);
+    }
+
+    private static char[] Uniform(char c = '\0')
+    {
+        var pieces = new char[90];
+        if (c != '\0') Array.Fill(pieces, c);
+        return pieces;
+    }
+
+    [Fact]
+    public void UnknownClass_OnStartSquare_MapsToSideCorrectDark()
+    {
+        var pieces = Uniform();
+        pieces[6 * 9] = 'x';   // a3 (UCI): red pawn start
+        pieces[3 * 9 + 8] = 'x'; // i6 (UCI): black pawn start
+        var read = JieqiBoardClassifier.Map(Prediction(pieces), new BoardCalibration(40, 40, 440, 490, false));
+        Assert.Equal('X', read.ToBoard()[6, 0]);
+        Assert.Equal('x', read.ToBoard()[3, 8]);
+        Assert.Null(read.Problem);
+        Assert.Contains(new Square(0, 6), read.Uncertain);
+        Assert.Contains(new Square(8, 3), read.Uncertain);
+    }
+
+    [Fact]
+    public void UnknownClass_OffStartSquare_IsUncertainEmpty()
+    {
+        var pieces = Uniform();
+        pieces[5 * 9 + 4] = 'x'; // e4 (UCI): mid-board, cannot be face-down
+        var read = JieqiBoardClassifier.Map(Prediction(pieces), new BoardCalibration(40, 40, 440, 490, false));
+        Assert.Equal('\0', read.ToBoard()[5, 4]);
+        Assert.Contains(new Square(4, 5), read.Uncertain);
+    }
+
+    [Fact]
+    public void BoardValidation_RejectsImpossibleBoards()
+    {
+        // dark off start
+        var board = new char[10, 9];
+        board[0, 4] = 'k'; board[9, 4] = 'K'; board[5, 4] = 'x';
+        Assert.NotNull(JieqiBoardClassifier.ValidateBoard(board));
+        // missing king
+        board = new char[10, 9];
+        board[9, 4] = 'K';
+        Assert.NotNull(JieqiBoardClassifier.ValidateBoard(board));
+        // over-count rooks
+        board = new char[10, 9];
+        board[0, 4] = 'k'; board[9, 4] = 'K';
+        board[9, 0] = 'R'; board[9, 8] = 'R'; board[1, 4] = 'R';
+        Assert.NotNull(JieqiBoardClassifier.ValidateBoard(board));
+        // a revealed advisor outside the palace is legal in jieqi
+        board = new char[10, 9];
+        board[0, 4] = 'k'; board[9, 4] = 'K'; board[5, 4] = 'A';
+        Assert.Null(JieqiBoardClassifier.ValidateBoard(board));
+    }
+}
+
+public class JieqiBoardTrackerTests
+{
+    private static BoardCalibration Geometry() => new(40, 40, 440, 490, false);
+
+    private static char[,] ParseBoard(string fenBoard)
+    {
+        var board = new char[10, 9];
+        var ranks = fenBoard.Split('/');
+        for (var r = 0; r < 10; r++)
+        {
+            var f = 0;
+            foreach (var c in ranks[r])
+            {
+                if (c is >= '1' and <= '9') f += c - '0';
+                else board[r, f++] = c;
+            }
+        }
+        return board;
+    }
+
+    internal static byte[] RenderBoard(char[,] board)
+    {
+        using var bmp = new SKBitmap(480, 530);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(new SKColor(232, 201, 151));
+        using var grid = new SKPaint { Color = new SKColor(128, 92, 52), StrokeWidth = 1.3f, IsAntialias = true };
+        for (int i = 0; i < 9; i++) canvas.DrawLine(40 + i * 50, 40, 40 + i * 50, 490, grid);
+        for (int i = 0; i < 10; i++) canvas.DrawLine(40, 40 + i * 50, 440, 40 + i * 50, grid);
+        using var piece = new SKPaint { IsAntialias = true };
+        using var text = new SKPaint { IsAntialias = true, Color = SKColors.White };
+        using var font = new SKFont(SKTypeface.Default, 26);
+        for (int r = 0; r < 10; r++) for (int f = 0; f < 9; f++)
+        {
+            var c = board[r, f]; if (c == '\0') continue;
+            var (x, y) = Geometry().Point(new Square(f, r));
+            // Face-down backs: plain dark-wood discs with no glyph; revealed pieces carry glyphs.
+            piece.Color = c is 'X' or 'x' ? new SKColor(96, 74, 52)
+                : char.IsUpper(c) ? new SKColor(170, 42, 50) : new SKColor(32, 40, 45);
+            canvas.DrawCircle((float)x, (float)y, 22, piece);
+            if (c is not 'X' and not 'x')
+                canvas.DrawText(char.ToUpper(c).ToString(), (float)x, (float)y + 9, SKTextAlign.Center, font, text);
+        }
+        using var data = bmp.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    private static JieqiRead ReadOf(string fen, double error = 0)
+    {
+        var game = new JieqiGame();
+        game.LoadFen(fen);
+        return new JieqiRead(JieqiBoardClassifier.BoardFen(game.Board), [], error, null, [],
+            Enumerable.Repeat(0.99, 90).ToArray(), false);
+    }
+
+    private static JieqiGame GameOf(string fen)
+    {
+        var game = new JieqiGame();
+        game.LoadFen(fen);
+        return game;
+    }
+
+    private const string StartFen = "4k4/9/9/x7x/9/9/X7X/9/9/4K4 b R2r2 0 1";
+    private const string RevealFen = "4k4/9/9/x7x/9/r8/9/X7X/9/4K4 b R2r1 0 1";
+
+    [Fact]
+    public void DarkMove_PixelMatch_ReturnsBaseMoveWithoutIdentity()
+    {
+        var game = GameOf(StartFen);
+        var tracker = new JieqiBoardTracker(BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
+        var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
+        var match = tracker.Match(frame, game);
+        Assert.True(match.Recognized, match.Message);
+        Assert.Equal(new[] { "a6a5" }, match.Moves); // the reveal identity is not decided by pixels
+    }
+
+    [Fact]
+    public void DarkMove_FullRead_ResolvesRevealAndPoolDeduction()
+    {
+        var game = GameOf(StartFen);
+        var tracker = new JieqiBoardTracker(BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
+        var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
+        var position = tracker.MatchRecognizedPosition(ReadOf(RevealFen), game, frame);
+        Assert.True(position.Recognized, position.Message);
+        var move = Assert.Single(position.Moves);
+        Assert.Equal("a6a5r", move.Token);
+        Assert.True(game.TryMove(move.From, move.To, move.RevealedIdentity, null, out _));
+        Assert.Equal(1, game.Pool[false, 'R']);
+        Assert.Equal('r', game.Board[4, 0]);
+    }
+
+    [Fact]
+    public void RevealedCapture_OfUnknownDark_KeepsVictimPool()
+    {
+        var game = GameOf("4k4/9/9/4x4/9/9/9/4R4/9/4K4 w r1 0 1");
+        var tracker = new JieqiBoardTracker(BoardObservation.Read(RenderBoard(ParseBoard("4k4/9/9/4x4/9/9/9/4R4/9/4K4")), Geometry()), game);
+        const string after = "4k4/9/9/4R4/9/9/9/9/9/4K4";
+        var frame = BoardObservation.Read(RenderBoard(ParseBoard(after)), Geometry());
+        var match = tracker.Match(frame, game);
+        Assert.True(match.Recognized, match.Message);
+        Assert.Equal(new[] { "e2e6" }, match.Moves);
+        var position = tracker.MatchRecognizedPosition(ReadOf(after + " w r1 0 1"), game, frame);
+        Assert.True(position.Recognized, position.Message);
+        Assert.True(game.TryMoveToken("e2e6", out _));
+        Assert.Equal(1, game.Pool[false, 'R']);
+        Assert.Equal(1, game.CapturedBy(true).UnknownCount);
+    }
+
+    [Fact]
+    public void UncertainChangedCell_BlocksPositionMatch()
+    {
+        var game = GameOf(StartFen);
+        var tracker = new JieqiBoardTracker(BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
+        var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
+        var read = ReadOf(RevealFen) with { Uncertain = [new Square(0, 4)] }; // the arrival square is unresolved
+        var position = tracker.MatchRecognizedPosition(read, game, frame);
+        Assert.False(position.Recognized);
+        Assert.Contains("不能确定", position.Message);
+    }
+
+    [Fact]
+    public void UnchangedBoard_MatchesAsWaiting()
+    {
+        var game = GameOf(StartFen);
+        var observation = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
+        var tracker = new JieqiBoardTracker(observation, game);
+        var match = tracker.Match(observation, game);
+        Assert.True(match.Recognized);
+        Assert.Empty(match.Moves);
+    }
+}
+
+public class JieqiSessionLoopTests
+{
+    private const string StartFen = "4k4/9/9/x7x/9/9/X7X/9/9/4K4 b R2r2 0 1";
+
+    private sealed class FakeDesktop : IExternalDesktop
+    {
+        public ExternalWindow Window { get; } = new(1, 100, "jieqi-test", 0, 0, 480, 530);
+        private readonly Queue<byte[]> _frames = new();
+        public List<(double FX, double FY, double TX, double TY)> Inputs = [];
+
+        public void Enqueue(byte[] png) => _frames.Enqueue(png);
+        public void EnqueueBoard(char[,] board) => Enqueue(JieqiBoardTrackerTests.RenderBoard(board));
+
+        public Task<ExternalFrame> CaptureAsync(ExternalWindow window, CancellationToken ct)
+        {
+            while (_frames.Count == 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(5);
+            }
+            return Task.FromResult(new ExternalFrame(window, _frames.Dequeue()));
+        }
+
+        public Task MoveAsync(ExternalWindow window, double fromX, double fromY, double toX, double toY, CancellationToken ct)
+        {
+            Inputs.Add((fromX, fromY, toX, toY));
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<ExternalWindow>> ListAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<ExternalWindow>>([Window]);
+        public Task CompleteSelectedMoveAsync(ExternalWindow window, double fromX, double fromY, double toX, double toY, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class FakeEngine : IJieqiEngine
+    {
+        private readonly Queue<string> _moves;
+        public int SearchCalls;
+        public FakeEngine(params string[] moves) => _moves = new Queue<string>(moves);
+        public Task<SearchResult> SearchAsync(string startFen, string moveTokens, EngineSettings settings,
+            Action<EngineInfo>? onInfo, CancellationToken cancellationToken)
+        {
+            SearchCalls++;
+            return Task.FromResult(new SearchResult(_moves.Dequeue(), []));
+        }
+        public Task PrepareAsync(EngineSettings settings, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private static char[,] ParseBoard(string fenBoard)
+    {
+        var board = new char[10, 9];
+        var ranks = fenBoard.Split('/');
+        for (var r = 0; r < 10; r++)
+        {
+            var f = 0;
+            foreach (var c in ranks[r])
+            {
+                if (c is >= '1' and <= '9') f += c - '0';
+                else board[r, f++] = c;
+            }
+        }
+        return board;
+    }
+
+    [Fact]
+    public async Task Session_ConfirmsOpponentReveal_PlaysEngineMove_ConfirmsOwnReveal()
+    {
+        var desktop = new FakeDesktop();
+        var engine = new FakeEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(desktop, engine,
+            (pixels, ct) => Task.FromResult(ReadOfPng(pixels)));
+
+        char[,] BoardOf(string fen) => ParseBoard(fen.Split(' ')[0]);
+        desktop.EnqueueBoard(BoardOf(StartFen)); // connect
+        desktop.EnqueueBoard(BoardOf(StartFen)); // idle observation (opponent to move)
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // dark move seen once
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // dark move confirmed
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // idle, controller's turn -> engine
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // send-before verification frame
+        desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our dark move seen once
+        desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our dark move confirmed
+        desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // idle -> engine "0000" -> finished
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await session.ConnectAsync(desktop.Window, new BoardCalibration(40, 40, 440, 490, false),
+            controllerRed: true, redToMove: false,
+            JieqiIdentityPool.TryParse("R2r2")!, new EngineSettings(20, 1, 16, 1, 1) { UseDepthLimit = false }, cts.Token);
+        await session.RunAsync(cts.Token);
+
+        Assert.Equal("a6a5r a3a4P", session.Game.UciMoveList);
+        Assert.Equal(JieqiPhase.Finished, session.Phase);
+        Assert.Equal(2, engine.SearchCalls);
+        var input = Assert.Single(desktop.Inputs);
+        var geometry = new BoardCalibration(40, 40, 440, 490, false);
+        Assert.True(Square.TryParseUci("a3", out var a3));
+        Assert.True(Square.TryParseUci("a4", out var a4));
+        Assert.Equal(geometry.Point(a3).X, input.FX, 1);
+        Assert.Equal(geometry.Point(a3).Y, input.FY, 1);
+        Assert.Equal(geometry.Point(a4).X, input.TX, 1);
+        Assert.Equal(geometry.Point(a4).Y, input.TY, 1);
+        Assert.Equal(1, session.Game.Pool[false, 'R']);
+        Assert.Equal(1, session.Game.Pool[true, 'R']);
+        Assert.Equal(4, session.Game.Pool[true, 'P']);
+    }
+
+    private const string RevealFenBoard = "4k4/9/9/x7x/9/r8/9/X7X/9/4K4";
+    private const string OwnRevealBoard = "4k4/9/9/x7x/9/r8/9/8X/P8/4K4";
+
+    private static JieqiRead ReadOfPng(CapturedPixels pixels)
+    {
+        // The fake reader infers the board from the rendered test image: dark-wood discs
+        // map to face-down pieces, glyph discs to revealed identities.
+        var board = RecognizeSynthetic(pixels);
+        return new JieqiRead(JieqiBoardClassifier.BoardFen(board), [], 0, null, [],
+            Enumerable.Repeat(0.99, 90).ToArray(), false);
+    }
+
+    private static char[,] RecognizeSynthetic(CapturedPixels pixels)
+    {
+        var board = new char[10, 9];
+        var geometry = new BoardCalibration(40, 40, 440, 490, false);
+        using var bitmap = pixels.ToBitmap();
+        for (var r = 0; r < 10; r++) for (var f = 0; f < 9; f++)
+        {
+            var (x, y) = geometry.Point(new Square(f, r));
+            // Sample inside the disc rim but off the grid lines that cross the exact centre.
+            var color = bitmap.GetPixel((int)x + 4, (int)y + 4);
+            if (IsBoardColor(color)) continue;
+            if (IsDarkWood(color)) { board[r, f] = r >= 5 ? 'X' : 'x'; continue; }
+            // A glyph disc: its fill colour decides the side; the tests only reveal
+            // pawns (red) and rooks (black).
+            var red = color.Red > color.Green * 1.4;
+            board[r, f] = red ? 'P' : 'r';
+        }
+        return board;
+    }
+
+    private static bool IsBoardColor(SKColor color) =>
+        Math.Abs(color.Red - 232) < 14 && Math.Abs(color.Green - 201) < 14 && Math.Abs(color.Blue - 151) < 14;
+
+    private static bool IsDarkWood(SKColor color) =>
+        Math.Abs(color.Red - 96) < 14 && Math.Abs(color.Green - 74) < 14 && Math.Abs(color.Blue - 52) < 14;
+}
