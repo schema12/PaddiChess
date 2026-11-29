@@ -1,0 +1,223 @@
+using PaddiXiangqi.Core;
+
+namespace PaddiXiangqi.External;
+
+public sealed record JieqiPositionMatch(bool Recognized, IReadOnlyList<JieqiMove> Moves, double Error, string Message);
+
+/// <summary>
+/// Jieqi counterpart of <see cref="ExternalBoardTracker"/>: learns the confirmed board's
+/// pixel samples, scores new frames against legal successors of the player-known
+/// <see cref="JieqiGame"/>, and resolves a matched move's revealed identity from a full
+/// jieqi read. Pixel scoring is identity-agnostic (a patch moved from source to target),
+/// so a face-down move scores exactly like a revealed one; only the committed token
+/// carries the identity suffix, which the full read supplies.
+/// </summary>
+public sealed class JieqiBoardTracker
+{
+    private BoardObservation _baseline;
+    public BoardObservation ConfirmedFrame => _baseline;
+    private bool[] _baselineEmpty;
+    private readonly List<float[]> _empty;
+    private string? _candidateKey;
+    private readonly Dictionary<(string? PendingMove, bool RecoverPair), IReadOnlyList<ChessMove[]>> _candidates = new();
+
+    public JieqiBoardTracker(BoardObservation confirmedFrame, JieqiGame game)
+    {
+        _baseline = confirmedFrame;
+        _baselineEmpty = EmptyMask(game);
+        _empty = Enumerable.Range(0, 90).Where(i => _baselineEmpty[i]).Select(i => confirmedFrame.Cells[i]).ToList();
+        if (_empty.Count == 0) throw new InvalidOperationException("标定局面需要空交叉点");
+        var extremes = confirmedFrame.Cells.SelectMany(x => x).ToArray();
+        if (extremes.Max() - extremes.Min() < .1) throw new InvalidOperationException("截图没有可识别内容，请检查屏幕录制权限");
+    }
+
+    private static bool[] EmptyMask(JieqiGame game) =>
+        Enumerable.Range(0, 90).Select(i => game.Board[i / 9, i % 9] == '\0').ToArray();
+
+    public void Accept(BoardObservation frame, JieqiGame game)
+    {
+        _baseline = frame;
+        _baselineEmpty = EmptyMask(game);
+        foreach (var i in Enumerable.Range(0, 90).Where(i => _baselineEmpty[i]))
+            if (_empty.All(e => BoardObservation.Distance(e, frame.Cells[i]) > .025)) _empty.Add(frame.Cells[i]);
+        if (_empty.Count > 180) _empty.RemoveRange(0, _empty.Count - 180);
+    }
+
+    /// <summary>
+    /// Base-move candidates for pixel matching: one ply of the side to move, or a missed
+    /// pair (our move then the opponent's reply). A face-down mover contributes one
+    /// candidate per (from, to) pair — scoring ignores which identity it reveals. Pair
+    /// recovery enumerates every pool identity for face-down movers because the opponent's
+    /// legal replies depend on the reveal.
+    /// </summary>
+    private IReadOnlyList<ChessMove[]> Candidates(JieqiGame game, string? pendingBaseMove, bool recoverMissedPair)
+    {
+        var key = game.StartFen + "|" + game.UciMoveList;
+        if (_candidateKey != key)
+        {
+            _candidates.Clear();
+            _candidateKey = key;
+        }
+        var request = (pendingBaseMove, recoverMissedPair || pendingBaseMove != null);
+        if (_candidates.TryGetValue(request, out var cached)) return cached;
+        var candidates = new List<ChessMove[]>();
+        if (game.Result != GameResult.Ongoing) return _candidates[request] = candidates;
+
+        void AddOnePly(JieqiGame source, bool withReplies)
+        {
+            foreach (var move in source.AllLegalMoves().Select(m => m.Base)
+                         .GroupBy(m => m.Uci).Select(g => g.First()))
+            {
+                if (pendingBaseMove != null && move.Uci != pendingBaseMove) continue;
+                candidates.Add([move]);
+                if (!withReplies) continue;
+                var replies = ReplyUnion(source, move);
+                foreach (var reply in replies) candidates.Add([move, reply]);
+            }
+        }
+
+        if (request.Item2) AddOnePly(game, withReplies: true);
+        else AddOnePly(game, withReplies: false);
+        _candidates[request] = candidates;
+        return candidates;
+    }
+
+    /// <summary>Opponent replies after one of our moves, unioned over every possible
+    /// reveal of a face-down mover (deduplicated by UCI).</summary>
+    private static IReadOnlyList<ChessMove> ReplyUnion(JieqiGame game, ChessMove move)
+    {
+        var replies = new Dictionary<string, ChessMove>();
+        var dark = JieqiGame.IsDark(game.Board[move.From.Rank, move.From.File]);
+        foreach (var reveal in dark ? game.PoolIdentities(game.RedToMove).Cast<char?>().ToArray() : [(char?)null])
+        {
+            if (!game.TryMove(move.From, move.To, reveal, null, out _)) continue;
+            if (game.Result == GameResult.Ongoing)
+                foreach (var reply in game.AllLegalMoves().Select(m => m.Base).GroupBy(m => m.Uci).Select(g => g.First()))
+                    replies.TryAdd(reply.Uci, reply);
+            game.Undo();
+        }
+        return replies.Values.ToArray();
+    }
+
+    /// <summary>Pixel matching of a new frame. Returns base (four character) moves; the
+    /// caller resolves identities with a full read before committing.</summary>
+    public BoardMatch Match(BoardObservation frame, JieqiGame game, string? pendingBaseMove = null, bool recoverMissedPair = false)
+    {
+        if (frame.Width != _baseline.Width || frame.Height != _baseline.Height)
+            return new(false, [], 1, "截图尺寸改变，请重新标定");
+        var scorer = new FrameScorer(_baseline, frame, _empty, _baselineEmpty, game.Board);
+        var unchanged = scorer.Error([]);
+        if (scorer.EssentiallyUnchanged) return new(true, [], unchanged, "等待落子");
+        (ChessMove[] Moves, double Error) best = ([], unchanged);
+        double runnerUp = double.PositiveInfinity;
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair))
+        {
+            var error = scorer.Error(moves);
+            if (error < best.Error) { runnerUp = best.Error; best = (moves, error); }
+            else if (error < runnerUp) runnerUp = error;
+        }
+        var margin = runnerUp - best.Error;
+        if (best.Moves.Length == 0 && unchanged < .025)
+            return new(true, [], unchanged, "等待落子");
+        if (best.Error > .085 || margin < .008 || best.Moves.Length == 0)
+            return new(false, [], best.Error, "局面变化尚不能唯一对应合法揭棋着法；请等待动画结束或重新标定");
+        return new(true, best.Moves.Select(m => m.Uci).ToArray(), best.Error, "已核验合法变化");
+    }
+
+    /// <summary>
+    /// Matches a full jieqi read against the confirmed game and its legal successors,
+    /// resolving the revealed identity of a face-down mover from the read itself. Uncertain
+    /// squares whose pixels are unchanged reuse the confirmed identity; the rest must match.
+    /// </summary>
+    public JieqiPositionMatch MatchRecognizedPosition(JieqiRead observed, JieqiGame game,
+        BoardObservation? frame = null, string? pendingBaseMove = null)
+    {
+        if (!observed.Confident && frame != null && frame.Width == _baseline.Width && frame.Height == _baseline.Height)
+        {
+            // Unchanged, already-confirmed cells do not need re-identification; changed
+            // uncertain cells keep blocking the match.
+            var board = observed.ToBoard();
+            var remaining = new List<Square>();
+            foreach (var square in observed.Uncertain)
+            {
+                int i = square.Rank * 9 + square.File;
+                if (BoardObservation.Distance(_baseline.Cells[i], frame.Cells[i]) < .025)
+                    board[square.Rank, square.File] = game.Board[square.Rank, square.File];
+                else remaining.Add(square);
+            }
+            string? problem = JieqiBoardClassifier.ValidateBoard(board);
+            observed = new JieqiRead(JieqiBoardClassifier.BoardFen(board), remaining, observed.Error, problem,
+                observed.Darks, observed.Confidence, observed.RedAtTop);
+        }
+        if (!observed.Confident)
+            return new(false, [], observed.Error, "发生变化的格子尚不能确定（含暗子候选）");
+        if (observed.Problem is not null)
+            return new(false, [], observed.Error, $"识别局面不符合揭棋摆放：{observed.Problem}");
+
+        var target = observed.ToBoard();
+        if (SameBoard(target, game.Board))
+            return new(true, [], observed.Error, "整盘棋子一致");
+
+        JieqiMove? matched = null;
+        var ambiguous = false;
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: true))
+        {
+            if (moves.Length != 1) continue; // identity resolution needs a single observed ply
+            var move = moves[0];
+            var expected = ExpectedBoard(game, move, target);
+            if (expected is null || !SameBoard(expected, target)) continue;
+            var reveal = RevealOf(move, game, target);
+            var candidate = new JieqiMove(move.From, move.To, reveal ?? '\0', '\0');
+            if (matched is not null)
+            {
+                if (matched.Value.Token != candidate.Token) { ambiguous = true; break; }
+                continue; // different legal paths, identical committed event
+            }
+            matched = candidate;
+        }
+        if (ambiguous) return new(false, [], observed.Error, "多个合法着法对应同一局面，请人工核对");
+        if (matched is null)
+            return new(false, [], observed.Error, "当前棋子不能对应已记录局面的合法后继");
+        return new(true, [matched.Value], observed.Error, "已按棋子身份核验合法揭棋变化");
+    }
+
+    private static char? RevealOf(ChessMove move, JieqiGame game, char[,] target)
+    {
+        var mover = game.Board[move.From.Rank, move.From.File];
+        if (!JieqiGame.IsDark(mover)) return null;
+        var arriving = target[move.To.Rank, move.To.File];
+        return arriving != '\0' && !JieqiGame.IsDark(arriving) ? arriving : null;
+    }
+
+    /// <summary>The board expected after one move, taking the revealed identity from the
+    /// observation. Returns null when the move cannot produce what was observed.</summary>
+    private static char[,]? ExpectedBoard(JieqiGame game, ChessMove move, char[,] observed)
+    {
+        var mover = game.Board[move.From.Rank, move.From.File];
+        if (mover == '\0') return null;
+        var victim = game.Board[move.To.Rank, move.To.File];
+        var board = (char[,])game.Board.Clone();
+        char arriving;
+        if (JieqiGame.IsDark(mover))
+        {
+            arriving = observed[move.To.Rank, move.To.File];
+            // A face-down mover must reveal a colour-correct identity that is still in the pool.
+            if (arriving == '\0' || JieqiGame.IsDark(arriving) || JieqiGame.IsRed(arriving) != JieqiGame.IsRed(mover)) return null;
+            if (game.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arriving)] <= 0) return null;
+        }
+        else arriving = mover;
+        board[move.To.Rank, move.To.File] = arriving;
+        board[move.From.Rank, move.From.File] = '\0';
+        // The victim (revealed or face-down) leaves the board; an unknown face-down capture
+        // keeps its identity in the pool, which the committed token encodes by omission.
+        return board;
+    }
+
+    private static bool SameBoard(char[,] a, char[,] b)
+    {
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (a[r, f] != b[r, f]) return false;
+        return true;
+    }
+}
