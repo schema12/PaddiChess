@@ -123,6 +123,8 @@ public partial class JieqiSetupWindow : Window
         RefreshPool();
     }
 
+    private static int CapInt(NumericUpDown box) => (int)(box.Value ?? 0m);
+
     private JieqiIdentityPool ComputedPool()
     {
         var pool = new JieqiIdentityPool { Red = [2, 2, 2, 5, 2, 2], Black = [2, 2, 2, 5, 2, 2] };
@@ -133,9 +135,9 @@ public partial class JieqiSetupWindow : Window
             pool.Deduct(char.IsUpper(piece), char.ToUpperInvariant(piece));
         }
         foreach (var (slot, box) in new[] { (0, RedCapR), (1, RedCapA), (2, RedCapC), (3, RedCapP), (4, RedCapN), (5, RedCapB) })
-            pool.Red[slot] = Math.Max(0, pool.Red[slot] - (int)box.Value);
+            pool.Red[slot] = Math.Max(0, pool.Red[slot] - CapInt(box));
         foreach (var (slot, box) in new[] { (0, BlackCapR), (1, BlackCapA), (2, BlackCapC), (3, BlackCapP), (4, BlackCapN), (5, BlackCapB) })
-            pool.Black[slot] = Math.Max(0, pool.Black[slot] - (int)box.Value);
+            pool.Black[slot] = Math.Max(0, pool.Black[slot] - CapInt(box));
         return pool;
     }
 
@@ -157,11 +159,10 @@ public partial class JieqiSetupWindow : Window
     {
         var pool = ComputedPool();
         PoolText.Text = $"身份池：红 {RedPart(pool.Serialize())}　黑 {BlackPart(pool.Serialize())}" +
-            $"　（吃掉的未知暗子不参与扣减：红{RedCapUnknown.Value} 黑{BlackCapUnknown.Value}）";
+            $"　（吃掉的未知暗子不参与扣减：红{RedCapUnknown.Value ?? 0} 黑{BlackCapUnknown.Value ?? 0}）";
         var problem = ConsistencyProblem();
         ProblemText.Text = problem ?? "";
         ConfirmButton.IsEnabled = problem is null;
-        RenderPoolSummary();
     }
 
     private static string RedPart(string serialized) => serialized == "-" ? "-" :
@@ -178,14 +179,14 @@ public partial class JieqiSetupWindow : Window
         if (problem is not null) { ProblemText.Text = problem; return; }
         var redToMove = TurnBox.SelectedIndex == 0;
         var fen = $"{JieqiBoardClassifier.BoardFen(_board)} {(redToMove ? 'w' : 'b')} {ComputedPool().Serialize()} 0 1";
-        var captures = $"红吃 R{(int)RedCapR.Value} N{(int)RedCapN.Value} B{(int)RedCapB.Value} A{(int)RedCapA.Value} " +
-            $"C{(int)RedCapC.Value} P{(int)RedCapP.Value} 未知{(int)RedCapUnknown.Value}；" +
-            $"黑吃 R{(int)BlackCapR.Value} N{(int)BlackCapN.Value} B{(int)BlackCapB.Value} A{(int)BlackCapA.Value} " +
-            $"C{(int)BlackCapC.Value} P{(int)BlackCapP.Value} 未知{(int)BlackCapUnknown.Value}";
-        var redState = new JieqiCaptureState((int)RedCapR.Value, (int)RedCapN.Value, (int)RedCapB.Value,
-            (int)RedCapA.Value, (int)RedCapC.Value, (int)RedCapP.Value, (int)RedCapUnknown.Value);
-        var blackState = new JieqiCaptureState((int)BlackCapR.Value, (int)BlackCapN.Value, (int)BlackCapB.Value,
-            (int)BlackCapA.Value, (int)BlackCapC.Value, (int)BlackCapP.Value, (int)BlackCapUnknown.Value);
+        var captures = $"红吃 R{CapInt(RedCapR)} N{CapInt(RedCapN)} B{CapInt(RedCapB)} A{CapInt(RedCapA)} " +
+            $"C{CapInt(RedCapC)} P{CapInt(RedCapP)} 未知{CapInt(RedCapUnknown)}；" +
+            $"黑吃 R{CapInt(BlackCapR)} N{CapInt(BlackCapN)} B{CapInt(BlackCapB)} A{CapInt(BlackCapA)} " +
+            $"C{CapInt(BlackCapC)} P{CapInt(BlackCapP)} 未知{CapInt(BlackCapUnknown)}";
+        var redState = new JieqiCaptureState(CapInt(RedCapR), CapInt(RedCapN), CapInt(RedCapB),
+            CapInt(RedCapA), CapInt(RedCapC), CapInt(RedCapP), CapInt(RedCapUnknown));
+        var blackState = new JieqiCaptureState(CapInt(BlackCapR), CapInt(BlackCapN), CapInt(BlackCapB),
+            CapInt(BlackCapA), CapInt(BlackCapC), CapInt(BlackCapP), CapInt(BlackCapUnknown));
         Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkSlider.Value,
             SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState));
     }
