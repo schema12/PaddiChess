@@ -325,6 +325,9 @@ public class JieqiSessionLoopTests
         for (var r = 0; r < 10; r++) for (var f = 0; f < 9; f++)
         {
             var (x, y) = geometry.Point(new Square(f, r));
+            // The kings never move in these tests and sit on their start squares.
+            if (f == 4 && r == 9) { board[r, f] = 'K'; continue; }
+            if (f == 4 && r == 0) { board[r, f] = 'k'; continue; }
             // Sample inside the disc rim but off the grid lines that cross the exact centre.
             var color = bitmap.GetPixel((int)x + 4, (int)y + 4);
             if (IsBoardColor(color)) continue;
