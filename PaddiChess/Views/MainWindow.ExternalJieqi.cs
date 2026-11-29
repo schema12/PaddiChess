@@ -4,6 +4,7 @@ using PaddiXiangqi.Core;
 using PaddiXiangqi.Engine;
 using PaddiXiangqi.External;
 using PaddiXiangqi.Sessions;
+using PaddiXiangqi.Services;
 
 namespace PaddiXiangqi.Views;
 
