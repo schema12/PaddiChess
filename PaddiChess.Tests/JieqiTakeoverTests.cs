@@ -300,9 +300,9 @@ public class JieqiSessionLoopTests
         Assert.Equal(geometry.Point(a3).Y, input.FY, 1);
         Assert.Equal(geometry.Point(a4).X, input.TX, 1);
         Assert.Equal(geometry.Point(a4).Y, input.TY, 1);
-        Assert.Equal(1, session.Game.Pool[false, 'R']);
-        Assert.Equal(1, session.Game.Pool[true, 'R']);
-        Assert.Equal(4, session.Game.Pool[true, 'P']);
+        Assert.Equal(1, session.Game.Pool[false, 'R']); // black rook revealed from its pool
+        Assert.Equal(2, session.Game.Pool[true, 'R']);  // red rooks untouched by the pawn reveal
+        Assert.Equal(4, session.Game.Pool[true, 'P']);  // red pawn revealed from its pool
     }
 
     private const string RevealFenBoard = "4k4/9/9/x7x/9/r8/9/X7X/9/4K4";
