@@ -374,20 +374,20 @@
                       </Border>
                       <Button x:Name="ExternalHistoryButton" Content="接管记录" Click="ExternalHistory_Click" ToolTip.Tip="查看自动保存的棋谱、识别结果与落子事件" Padding="7,5" FontSize="11"/>
                     </StackPanel>
-                    <Button x:Name="ExternalStopButton" Grid.Column="1" Content="停止 · Esc" Click="ExternalStop_Click" Padding="9,7" FontSize="11" IsEnabled="False"/>
-                    <Button x:Name="ExternalDisconnectButton" Grid.Column="2" Content="断开" ToolTip.Tip="断开连接，返回本地棋局" Click="ExternalDisconnect_Click" Padding="8,7" FontSize="11" IsVisible="False"/>
+                    <Button x:Name="ExternalStopButton" Grid.Column="1" Content="停止 · Esc" Click="ExternalModeStop_Click" Padding="9,7" FontSize="11" IsEnabled="False"/>
+                    <Button x:Name="ExternalDisconnectButton" Grid.Column="2" Content="断开" ToolTip.Tip="断开连接，返回本地棋局" Click="ExternalModeDisconnect_Click" Padding="8,7" FontSize="11" IsVisible="False"/>
                     <Grid Grid.Row="1" Grid.ColumnSpan="3" ColumnDefinitions="*,34,Auto,Auto,Auto" ColumnSpacing="6">
                       <local:SafeComboBox x:Name="ExternalWindowBox" HorizontalAlignment="Stretch" MaxDropDownHeight="240" PlaceholderText="选择棋盘所在窗口" FontSize="12" MinHeight="32" Height="32"/>
                       <Button x:Name="ExternalRefreshButton" Grid.Column="1" Content="↻" ToolTip.Tip="刷新窗口" Click="ExternalRefresh_Click" Padding="5" FontSize="16"/>
-                      <Button x:Name="ExternalConnectButton" Grid.Column="2" Classes="primary" Content="① 连接并同步" Click="ExternalConnect_Click" Padding="9,5" FontSize="12" Height="34" IsEnabled="False"/>
+                      <Button x:Name="ExternalConnectButton" Grid.Column="2" Classes="primary" Content="① 连接并同步" Click="ExternalModeConnect_Click" Padding="9,5" FontSize="12" Height="34" IsEnabled="False"/>
                       <TextBlock Grid.Column="3" Text="→" Foreground="#8A98AC" VerticalAlignment="Center"/>
-                      <Button x:Name="ExternalStartButton" Grid.Column="4" Content="② 开始接管" Click="ExternalStart_Click" Padding="9,5" FontSize="12" Height="34" IsEnabled="False"/>
+                      <Button x:Name="ExternalStartButton" Grid.Column="4" Content="② 开始接管" Click="ExternalModeStart_Click" Padding="9,5" FontSize="12" Height="34" IsEnabled="False"/>
                     </Grid>
                     <TextBlock x:Name="ExternalFlowHint" Grid.Row="2" Grid.ColumnSpan="2" Text="先选择棋盘窗口，再点击「① 连接并同步」。" TextWrapping="Wrap" FontSize="11" Foreground="#536B8A" VerticalAlignment="Center"/>
                     <Button x:Name="ExternalStandardOpeningButton" Grid.Row="2" Grid.Column="2" Content="标准开局" Click="ExternalStandardOpening_Click" ToolTip.Tip="暂停接管，按当前朝向生成 32 子并打开摆棋" Padding="7,5" FontSize="11"/>
                   </Grid>
                   <Border x:Name="ExternalOptionsCard" Background="#F7F9FC" BorderBrush="#E8EDF4" BorderThickness="1" CornerRadius="12" Padding="10,8">
-                  <Grid x:Name="ExternalOptionsGrid" ColumnDefinitions="*,*" RowDefinitions="32,32,32,32" ColumnSpacing="14" RowSpacing="6">
+                  <Grid x:Name="ExternalOptionsGrid" ColumnDefinitions="*,*" RowDefinitions="32,32,32,32,32" ColumnSpacing="14" RowSpacing="6">
                     <Grid x:Name="ExternalConfigPanel" Grid.Column="1" ColumnDefinitions="32,72,*" ColumnSpacing="5">
                         <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center"/>
                         <local:SafeComboBox x:Name="ExternalSideBox" Grid.Column="1" SelectedIndex="0" FontSize="11" MinHeight="30" Height="30" HorizontalAlignment="Stretch"><ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/></local:SafeComboBox>
@@ -423,12 +423,17 @@
                         <TextBlock Text="落子" FontSize="11" VerticalAlignment="Center"/>
                         <local:SafeComboBox x:Name="ExternalInputBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="两次点击"/><ComboBoxItem Content="拖动棋子"/></local:SafeComboBox>
                         </Grid>
-                        <Button x:Name="ExternalResyncButton" Grid.Column="2" Content="重新同步" ToolTip.Tip="重新同步当前局面" Click="ExternalResync_Click" IsVisible="False" Padding="5" FontSize="11"/>
+                        <Button x:Name="ExternalResyncButton" Grid.Column="2" Content="重新同步" ToolTip.Tip="重新同步当前局面" Click="ExternalModeResync_Click" IsVisible="False" Padding="5" FontSize="11"/>
                       </Grid>
                     <Grid x:Name="ExternalTurnPanel" ColumnDefinitions="32,72,*" ColumnSpacing="5">
                       <TextBlock Text="轮到" FontSize="11" VerticalAlignment="Center"/>
                       <local:SafeComboBox x:Name="ExternalTurnBox" Grid.Column="1" SelectedIndex="0" PlaceholderText="待识别" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/></local:SafeComboBox>
                       <CheckBox x:Name="ExternalAutoTurnCheck" Grid.Column="2" Content="自动判断" IsChecked="True" MinWidth="82" FontSize="11" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Grid Grid.Row="4" ColumnDefinitions="32,*,86" ColumnSpacing="5">
+                      <TextBlock Text="模式" FontSize="11" VerticalAlignment="Center"/>
+                      <local:SafeComboBox x:Name="ExternalGameModeBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch" ToolTip.Tip="外部接管的棋类模式；揭棋模式使用 AB-JChess 引擎并维护暗子身份池"><ComboBoxItem Content="普通象棋"/><ComboBoxItem Content="揭棋（暗棋）"/></local:SafeComboBox>
+                      <TextBlock x:Name="JieqiEngineHint" Grid.Column="2" Text="AB-JChess" FontSize="10" Foreground="#718096" VerticalAlignment="Center" IsVisible="False"/>
                     </Grid>
                   </Grid>
                   </Border>

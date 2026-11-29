@@ -1,0 +1,91 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PaddiXiangqi.Views.JieqiSetupWindow"
+        Title="揭棋接管校对"
+        Width="960" Height="640" CanResize="True"
+        FontFamily="Microsoft YaHei, PingFang SC, Noto Sans SC">
+  <Grid ColumnDefinitions="420,*" Margin="12">
+    <Border Background="#F7F9FC" BorderBrush="#E8EDF4" BorderThickness="1" CornerRadius="10" Padding="10">
+      <StackPanel Spacing="8">
+        <TextBlock Text="棋盘校对（点击格子应用左侧选中内容）" FontWeight="SemiBold" FontSize="13"/>
+        <Canvas x:Name="BoardCanvas" Width="360" Height="400" Background="#E8C997" Cursor="Hand"/>
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <RadioButton x:Name="ToolDark" Content="暗子" GroupName="tool" IsChecked="True" Padding="6,3" FontSize="12"/>
+          <RadioButton x:Name="ToolEmpty" Content="空位" GroupName="tool" Padding="6,3" FontSize="12"/>
+          <RadioButton x:Name="ToolRed" Content="红方明子" GroupName="tool" Padding="6,3" FontSize="12"/>
+          <RadioButton x:Name="ToolBlack" Content="黑方明子" GroupName="tool" Padding="6,3" FontSize="12"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <ComboBox x:Name="RedPieceBox" SelectedIndex="0" MinWidth="86" FontSize="12">
+            <ComboBoxItem Content="俥 R"/><ComboBoxItem Content="傌 N"/><ComboBoxItem Content="相 B"/>
+            <ComboBoxItem Content="仕 A"/><ComboBoxItem Content="炮 C"/><ComboBoxItem Content="兵 P"/>
+          </ComboBox>
+          <ComboBox x:Name="BlackPieceBox" SelectedIndex="0" MinWidth="86" FontSize="12">
+            <ComboBoxItem Content="車 r"/><ComboBoxItem Content="馬 n"/><ComboBoxItem Content="象 b"/>
+            <ComboBoxItem Content="士 a"/><ComboBoxItem Content="砲 c"/><ComboBoxItem Content="卒 p"/>
+          </ComboBox>
+        </StackPanel>
+        <TextBlock x:Name="UncertainText" TextWrapping="Wrap" FontSize="11" Foreground="#8A5A18"/>
+        <TextBlock x:Name="ProblemText" TextWrapping="Wrap" FontSize="11" Foreground="#B23B3B"/>
+      </StackPanel>
+    </Border>
+    <Grid Grid.Column="1" Margin="12,0,0,0" RowDefinitions="Auto,Auto,*,Auto">
+      <StackPanel RowDefinitions="Auto,Auto,Auto,Auto" Spacing="6">
+        <Grid ColumnDefinitions="80,160,160" ColumnSpacing="8">
+          <TextBlock Text="轮到" VerticalAlignment="Center" FontSize="12"/>
+          <ComboBox x:Name="TurnBox" Grid.Column="1" SelectedIndex="0" FontSize="12">
+            <ComboBoxItem Content="红方行棋"/><ComboBoxItem Content="黑方行棋"/>
+          </ComboBox>
+          <ComboBox x:Name="ControllerBox" Grid.Column="2" SelectedIndex="0" FontSize="12">
+            <ComboBoxItem Content="接管红方"/><ComboBoxItem Content="接管黑方"/>
+          </ComboBox>
+        </Grid>
+        <Grid ColumnDefinitions="80,*,80" ColumnSpacing="8">
+          <TextBlock Text="思考时间" VerticalAlignment="Center" FontSize="12"/>
+          <Slider x:Name="ThinkSlider" Grid.Column="1" Minimum="1" Maximum="30" Value="3" TickFrequency="1" IsSnapToTickEnabled="True"/>
+          <TextBlock x:Name="ThinkText" Grid.Column="2" Text="3 秒" VerticalAlignment="Center" FontSize="12"/>
+        </Grid>
+      </StackPanel>
+      <Border Grid.Row="1" Background="#F7F9FC" BorderBrush="#E8EDF4" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,10,0,0">
+        <StackPanel Spacing="4">
+          <TextBlock Text="已吃棋子信息（决定身份池；未知暗子只记数量）" FontWeight="SemiBold" FontSize="12"/>
+          <Grid ColumnDefinitions="Auto,*,Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="红方被吃：" FontSize="12"/>
+            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="車" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="RedCapR" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="傌" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="RedCapN" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="相" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="RedCapB" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="（续）" FontSize="12"/>
+            <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="仕" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="RedCapA" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="炮" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="RedCapC" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="兵" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="RedCapP" Value="0" Minimum="0" Maximum="5" Increment="1" Width="86" FontSize="12" Height="30"/>
+            </StackPanel>
+            <TextBlock Grid.Row="0" Grid.Column="2" Text="黑方被吃：" FontSize="12"/>
+            <StackPanel Grid.Row="0" Grid.Column="3" Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="車" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="BlackCapR" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="馬" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="BlackCapN" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="象" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="BlackCapB" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Grid.Column="2" Text="（续）" FontSize="12"/>
+            <StackPanel Grid.Row="1" Grid.Column="3" Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="士" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="BlackCapA" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="砲" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="BlackCapC" Value="0" Minimum="0" Maximum="2" Increment="1" Width="86" FontSize="12" Height="30"/>
+              <TextBlock Text="卒" FontSize="12" VerticalAlignment="Center"/><NumericUpDown x:Name="BlackCapP" Value="0" Minimum="0" Maximum="5" Increment="1" Width="86" FontSize="12" Height="30"/>
+            </StackPanel>
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="红方未知暗子被吃：" FontSize="12" TextWrapping="Wrap"/>
+            <NumericUpDown x:Name="RedCapUnknown" Grid.Row="2" Grid.Column="1" Value="0" Minimum="0" Maximum="15" Increment="1" Width="86" FontSize="12" Height="30"/>
+            <TextBlock Grid.Row="2" Grid.Column="2" Text="黑方未知暗子被吃：" FontSize="12" TextWrapping="Wrap"/>
+            <NumericUpDown x:Name="BlackCapUnknown" Grid.Row="2" Grid.Column="3" Value="0" Minimum="0" Maximum="15" Increment="1" Width="86" FontSize="12" Height="30"/>
+          </Grid>
+          <TextBlock x:Name="PoolText" TextWrapping="Wrap" FontSize="11" Foreground="#345476"/>
+        </StackPanel>
+      </Border>
+      <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <Button x:Name="CancelButton" Content="取消" Click="Cancel_Click" Padding="12,6"/>
+        <Button x:Name="ConfirmButton" Classes="primary" Content="确认并连接" Click="Confirm_Click" Padding="12,6"/>
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>
