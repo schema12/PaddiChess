@@ -218,7 +218,6 @@ public sealed class JieqiBoardTracker
     {
         var mover = game.Board[move.From.Rank, move.From.File];
         if (mover == '\0') return null;
-        var victim = game.Board[move.To.Rank, move.To.File];
         var board = (char[,])game.Board.Clone();
         char arriving;
         if (JieqiGame.IsDark(mover))

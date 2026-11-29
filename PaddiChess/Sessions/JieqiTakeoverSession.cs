@@ -55,7 +55,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private DateTime _pendingSince;
     private EngineSettings _settings = new(20, 1, 64, 3, 40);
     private bool _controllerRed = true;
-    private volatile bool _running;
     private CancellationTokenSource? _loopCts;
 
     public JieqiPhase Phase { get; private set; } = JieqiPhase.Idle;
@@ -142,7 +141,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         if (_tracker is null) throw new InvalidOperationException("尚未连接棋盘。");
-        _running = true;
         _loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
@@ -160,10 +158,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         catch (Exception ex)
         {
             SetPhase(JieqiPhase.PausedVerification, $"接管中断：{ex.Message}");
-        }
-        finally
-        {
-            _running = false;
         }
     }
 
