@@ -22,14 +22,6 @@ public enum JieqiPhase
 /// </summary>
 public sealed record JieqiSessionEvent(DateTime Time, string Kind, string Detail);
 
-/// <summary>Search surface of the jieqi engine, abstracted for testing.</summary>
-public interface IJieqiEngine
-{
-    Task<SearchResult> SearchAsync(string startFen, string moveTokens, EngineSettings settings,
-        Action<EngineInfo>? onInfo, CancellationToken cancellationToken);
-    Task PrepareAsync(EngineSettings settings, CancellationToken ct);
-}
-
 /// <summary>
 /// Drives the jieqi external takeover loop: observe the target window, reconcile the
 /// player-known <see cref="JieqiGame"/>, ask the AB-JChess engine for a move on the

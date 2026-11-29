@@ -5,6 +5,14 @@ using PaddiXiangqi.Core;
 
 namespace PaddiXiangqi.Engine;
 
+/// <summary>Search surface of the jieqi engine, abstracted for testing.</summary>
+public interface IJieqiEngine
+{
+    Task<SearchResult> SearchAsync(string startFen, string moveTokens, EngineSettings settings,
+        Action<EngineInfo>? onInfo, CancellationToken cancellationToken);
+    Task PrepareAsync(EngineSettings settings, CancellationToken ct);
+}
+
 /// <summary>
 /// UCI client for the bundled AB-JChess jieqi engine. Process lifecycle mirrors
 /// PikafishClient (serial gate, lazy restart, abandon-on-failure) but keeps a separate
