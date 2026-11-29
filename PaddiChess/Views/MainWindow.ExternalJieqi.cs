@@ -18,6 +18,45 @@ public partial class MainWindow
     private JieqiTakeoverSession? _jieqiSession;
     private JieqiEngineClient? _jieqiEngine;
     private JieqiSampleStore? _jieqiSamples;
+
+    /// <summary>Snapshot of the last confirmed jieqi session for one target window, so an
+    /// app restart can restore the capture records and identity pools that a fresh board
+    /// read cannot recover by itself.</summary>
+    private sealed record JieqiSessionPersistence(
+        long WindowId, string WindowTitle, bool ControllerRed, int ThinkSeconds,
+        JieqiCaptureState RedCaptures, JieqiCaptureState BlackCaptures,
+        string StartFen, string MoveTokens, string Pool, DateTime SavedAt);
+
+    private static string PersistencePath(long windowId) =>
+        Path.Combine(PaddiXiangqi.Services.AppDataPaths.Current.DataDirectory, $"jieqi-session-{windowId}.json");
+
+    private void SaveJieqiPersistence(long windowId, string title, JieqiSetupResult result, JieqiGame game)
+    {
+        try
+        {
+            var record = new JieqiSessionPersistence(windowId, title, result.ControllerRed, result.ThinkSeconds,
+                result.RedCaptures, result.BlackCaptures, game.StartFen, game.UciMoveList,
+                game.Pool.Serialize(), DateTime.Now);
+            File.WriteAllText(PersistencePath(windowId),
+                System.Text.Json.JsonSerializer.Serialize(record));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static JieqiSessionPersistence? LoadJieqiPersistence(long windowId)
+    {
+        try
+        {
+            var path = PersistencePath(windowId);
+            if (!File.Exists(path)) return null;
+            return System.Text.Json.JsonSerializer.Deserialize<JieqiSessionPersistence>(File.ReadAllText(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
     private Task? _jieqiTask;
     private CancellationTokenSource? _jieqiCancellation;
     private bool ExternalJieqiMode => ExternalGameModeBox.SelectedIndex == 1;
@@ -73,7 +112,9 @@ public partial class MainWindow
             var read = await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
                 _externalPermissionLifetime.Token);
             Dispatcher.UIThread.Post(() => ExternalStatusText.Text = "[揭棋] 校对识别完成，请确认局面与吃子信息。");
-            var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection);
+            var restored = LoadJieqiPersistence(target.Id);
+            var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
+                restored?.RedCaptures, restored?.BlackCaptures);
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
             if (result is null) { ExternalStatusText.Text = "已取消揭棋连接。"; return; }
 
@@ -103,6 +144,12 @@ public partial class MainWindow
             await session.ConnectAsync(target, geometry, result.ControllerRed, redToMove, pool, settings,
                 _externalPermissionLifetime.Token);
             _jieqiSession = session;
+            SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
+            session.StateChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (_jieqiSession is { } live && live.Target is { } liveTarget)
+                    SaveJieqiPersistence(liveTarget.Id, liveTarget.Title, result, live.Game);
+            });
             ExternalConnectionText.Text = "已连接 · 揭棋";
             SetJieqiControls();
             ExternalStatusText.Text = $"[揭棋] 校对完成，可开始接管。暗子 红{JieqiGame.CountDark(session.Game.Board, true)}/黑{JieqiGame.CountDark(session.Game.Board, false)}。";

@@ -10,7 +10,7 @@ using PaddiXiangqi.External;
 namespace PaddiXiangqi.Views;
 
 public sealed record JieqiSetupResult(string Fen, bool ControllerRed, int ThinkSeconds,
-    bool SaveSamples, string CapturesSummary);
+    bool SaveSamples, string CapturesSummary, JieqiCaptureState RedCaptures, JieqiCaptureState BlackCaptures);
 
 /// <summary>
 /// Takeover confirmation for jieqi mode: shows what recognition found (revealed pieces,
@@ -25,10 +25,15 @@ public partial class JieqiSetupWindow : Window
     private static readonly (char Type, string Label)[] RedPieces = [('R', "俥"), ('N', "傌"), ('B', "相"), ('A', "仕"), ('C', "炮"), ('P', "兵")];
     private static readonly (char Type, string Label)[] BlackPieces = [('r', "車"), ('n', "馬"), ('b', "象"), ('a', "士"), ('c', "砲"), ('p', "卒")];
 
-    public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove, bool allowSampleCollection = true)
+    public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove, bool allowSampleCollection = true,
+        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
     {
         InitializeComponent();
         SampleCheck.IsEnabled = allowSampleCollection;
+        if (redCaptures is { } rc) { RedCapR.Value = rc.R; RedCapN.Value = rc.N; RedCapB.Value = rc.B;
+            RedCapA.Value = rc.A; RedCapC.Value = rc.C; RedCapP.Value = rc.P; RedCapUnknown.Value = rc.Unknown; }
+        if (blackCaptures is { } bc) { BlackCapR.Value = bc.R; BlackCapN.Value = bc.N; BlackCapB.Value = bc.B;
+            BlackCapA.Value = bc.A; BlackCapC.Value = bc.C; BlackCapP.Value = bc.P; BlackCapUnknown.Value = bc.Unknown; }
         _board = read.ToBoard();
         foreach (var square in read.Uncertain) _uncertain.Add(square);
         TurnBox.SelectedIndex = suggestRedToMove ? 0 : 1;
@@ -177,7 +182,11 @@ public partial class JieqiSetupWindow : Window
             $"C{(int)RedCapC.Value} P{(int)RedCapP.Value} 未知{(int)RedCapUnknown.Value}；" +
             $"黑吃 R{(int)BlackCapR.Value} N{(int)BlackCapN.Value} B{(int)BlackCapB.Value} A{(int)BlackCapA.Value} " +
             $"C{(int)BlackCapC.Value} P{(int)BlackCapP.Value} 未知{(int)BlackCapUnknown.Value}";
+        var redState = new JieqiCaptureState((int)RedCapR.Value, (int)RedCapN.Value, (int)RedCapB.Value,
+            (int)RedCapA.Value, (int)RedCapC.Value, (int)RedCapP.Value, (int)RedCapUnknown.Value);
+        var blackState = new JieqiCaptureState((int)BlackCapR.Value, (int)BlackCapN.Value, (int)BlackCapB.Value,
+            (int)BlackCapA.Value, (int)BlackCapC.Value, (int)BlackCapP.Value, (int)BlackCapUnknown.Value);
         Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkSlider.Value,
-            SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures));
+            SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState));
     }
 }

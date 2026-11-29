@@ -103,6 +103,13 @@ public sealed record JieqiIdentityPool
     }
 }
 
+/// <summary>Capture-editor state for one side: known captured pieces per identity type
+/// plus the count of face-down victims whose identity stayed unknown.</summary>
+public sealed record JieqiCaptureState(int R, int N, int B, int A, int C, int P, int Unknown)
+{
+    public int Slot(int index) => index switch { 0 => R, 1 => A, 2 => C, 3 => P, 4 => N, 5 => B, _ => 0 };
+}
+
 /// <summary>
 /// One confirmed jieqi event. <see cref="RevealedIdentity"/> is set when a face-down mover
 /// turned face-up (color-correct letter). <see cref="CapturedIdentity"/> is set only when
