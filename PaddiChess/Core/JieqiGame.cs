@@ -68,7 +68,9 @@ public sealed record JieqiIdentityPool
         {
             if (counts[i] <= 0) continue;
             text.Append(uppercase ? PoolOrder[i] : char.ToLowerInvariant(PoolOrder[i]));
-            if (counts[i] != 1) text.Append(counts[i]);
+            // The count is always emitted (even "1") so the canonical text is unambiguous;
+            // the parser additionally accepts a bare letter as one for engine-provided FENs.
+            text.Append(counts[i]);
         }
     }
 
@@ -386,7 +388,8 @@ public sealed class JieqiGame
         }
         // AB-JChess rejects tokens longer than the suffixes the position allows.
         if (token.Length > 4 + (moverDark ? 1 : 0) + (victimDark ? 1 : 0)) return false;
-        return TryMove(from, to, moverDark ? reveal : null, victimDark ? captured : null, out move);
+        return TryMove(from, to, moverDark ? reveal : null,
+            victimDark && captured != '\0' ? captured : null, out move);
     }
 
     private static bool IsValidIdentity(char identity) =>

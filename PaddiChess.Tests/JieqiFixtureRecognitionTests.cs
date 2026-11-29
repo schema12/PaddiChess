@@ -35,7 +35,7 @@ public class JieqiFixtureRecognitionTests
     public void JieqiPipeline_RunsOnRealScreenshots(string id, string path, int[] grid)
     {
         var fixture = Path.Combine(AppContext.BaseDirectory, path.Replace('/', Path.DirectorySeparatorChar));
-        Assert.True(File.Exists(fixture), $"fixture missing: {path}");
+        Assert.True(File.Exists(fixture), $"{id}: fixture missing: {path}");
         var pixels = CapturedPixels.DecodePng(File.ReadAllBytes(fixture));
         var geometry = new BoardCalibration(grid[0], grid[1], grid[2], grid[3], RedAtTop: false);
         var read = JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false, CancellationToken.None)

@@ -26,6 +26,8 @@ public class JieqiRecognitionMappingTests
     public void UnknownClass_OnStartSquare_MapsToSideCorrectDark()
     {
         var pieces = Uniform();
+        pieces[4] = 'k';       // e9 black king
+        pieces[85] = 'K';      // e0 red king
         pieces[6 * 9] = 'x';   // a3 (UCI): red pawn start
         pieces[3 * 9 + 8] = 'x'; // i6 (UCI): black pawn start
         var read = JieqiBoardClassifier.Map(Prediction(pieces), new BoardCalibration(40, 40, 440, 490, false));
@@ -130,8 +132,9 @@ public class JieqiBoardTrackerTests
         return game;
     }
 
-    private const string StartFen = "4k4/9/9/x7x/9/9/X7X/9/9/4K4 b R2r2 0 1";
-    private const string RevealFen = "4k4/9/9/x7x/9/r8/9/X7X/9/4K4 b R2r1 0 1";
+    // The black general sits on d9 so the two kings never face each other on an open file.
+    private const string StartFen = "3k5/9/9/x7x/9/9/X7X/9/9/4K4 b R2r2 0 1";
+    private const string RevealFen = "3k5/9/9/8x/r8/9/X7X/9/9/4K4 w R2r1 0 1";
 
     [Fact]
     public void DarkMove_PixelMatch_ReturnsBaseMoveWithoutIdentity()
@@ -202,7 +205,7 @@ public class JieqiBoardTrackerTests
 
 public class JieqiSessionLoopTests
 {
-    private const string StartFen = "4k4/9/9/x7x/9/9/X7X/9/9/4K4 b R2r2 0 1";
+    private const string StartFen = "3k5/9/9/x7x/9/9/X7X/9/9/4K4 b R2r2 0 1";
 
     private sealed class FakeDesktop : IExternalDesktop
     {
@@ -287,7 +290,7 @@ public class JieqiSessionLoopTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await session.ConnectAsync(desktop.Window, new BoardCalibration(40, 40, 440, 490, false),
             controllerRed: true, redToMove: false,
-            JieqiIdentityPool.TryParse("R2r2")!, new EngineSettings(20, 1, 16, 1, 1) { UseDepthLimit = false }, cts.Token);
+            JieqiIdentityPool.TryParse("R2P5r2")!, new EngineSettings(20, 1, 16, 1, 1) { UseDepthLimit = false }, cts.Token);
         await session.RunAsync(cts.Token);
 
         Assert.Equal("a6a5r a3a4P", session.Game.UciMoveList);
@@ -306,8 +309,8 @@ public class JieqiSessionLoopTests
         Assert.Equal(4, session.Game.Pool[true, 'P']);  // red pawn revealed from its pool
     }
 
-    private const string RevealFenBoard = "4k4/9/9/x7x/9/r8/9/X7X/9/4K4";
-    private const string OwnRevealBoard = "4k4/9/9/x7x/9/r8/9/8X/P8/4K4";
+    private const string RevealFenBoard = "3k5/9/9/8x/r8/9/X7X/9/9/4K4";
+    private const string OwnRevealBoard = "3k5/9/9/8x/r8/P8/8X/9/9/4K4";
 
     private static JieqiRead ReadOfPng(CapturedPixels pixels)
     {
@@ -328,7 +331,7 @@ public class JieqiSessionLoopTests
             var (x, y) = geometry.Point(new Square(f, r));
             // The kings never move in these tests and sit on their start squares.
             if (f == 4 && r == 9) { board[r, f] = 'K'; continue; }
-            if (f == 4 && r == 0) { board[r, f] = 'k'; continue; }
+            if (f == 3 && r == 0) { board[r, f] = 'k'; continue; }
             // Sample inside the disc rim but off the grid lines that cross the exact centre.
             var color = bitmap.GetPixel((int)x + 4, (int)y + 4);
             if (IsBoardColor(color)) continue;
