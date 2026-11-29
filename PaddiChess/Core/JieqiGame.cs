@@ -1,0 +1,664 @@
+using System.Text;
+
+namespace PaddiXiangqi.Core;
+
+/// <summary>
+/// Per-side multiset of piece identities that are still face-down (unrevealed).
+/// Serialized in the AB-JChess pool order R A C P N B; uppercase letters are red,
+/// lowercase black. Counts never exceed the initial jieqi composition (R2 A2 C2 P5 N2 B2).
+/// Instances are snapshots: callers clone before mutating so history navigation can
+/// expose the pool of any past ply.
+/// </summary>
+public sealed record JieqiIdentityPool
+{
+    public const string PoolOrder = "RACPNB";
+
+    // Index by PoolOrder: Rook, Advisor, Cannon, Pawn, kNight, (elephant)_B.
+    public int[] Red { get; init; } = [2, 2, 2, 5, 2, 2];
+    public int[] Black { get; init; } = [2, 2, 2, 5, 2, 2];
+
+    public static int SlotOf(char pieceType) => char.ToUpperInvariant(pieceType) switch
+    {
+        'R' => 0, 'A' => 1, 'C' => 2, 'P' => 3, 'N' => 4, 'B' => 5, _ => -1
+    };
+
+    /// <summary>Remaining count for one side and identity type; -1 slot yields 0.</summary>
+    public int this[bool red, char pieceType]
+    {
+        get
+        {
+            var slot = SlotOf(pieceType);
+            return slot < 0 ? 0 : (red ? Red : Black)[slot];
+        }
+    }
+
+    public static int InitialCount(char pieceType) => char.ToUpperInvariant(pieceType) switch
+    {
+        'R' => 2, 'A' => 2, 'C' => 2, 'P' => 5, 'N' => 2, 'B' => 2, _ => 0
+    };
+
+    /// <summary>Total remaining identities for one side; must stay >= face-down count.</summary>
+    public int Total(bool red) => (red ? Red : Black).Sum();
+
+    /// <summary>Deducts one identity of the given type; returns false when absent.</summary>
+    public bool Deduct(bool red, char pieceType)
+    {
+        var slot = SlotOf(pieceType);
+        if (slot < 0) return false;
+        var side = red ? Red : Black;
+        if (side[slot] <= 0) return false;
+        side[slot]--;
+        return true;
+    }
+
+    public JieqiIdentityPool Clone() => new() { Red = (int[])Red.Clone(), Black = (int[])Black.Clone() };
+
+    /// <summary>Serializes like "R2A2C2P5N2B2r2a2c2p5n2b2"; an all-zero pool becomes "-".</summary>
+    public string Serialize()
+    {
+        var text = new StringBuilder();
+        Append(text, Red, uppercase: true);
+        Append(text, Black, uppercase: false);
+        return text.Length == 0 ? "-" : text.ToString();
+    }
+
+    private static void Append(StringBuilder text, int[] counts, bool uppercase)
+    {
+        for (var i = 0; i < counts.Length; i++)
+        {
+            if (counts[i] <= 0) continue;
+            text.Append(uppercase ? PoolOrder[i] : char.ToLowerInvariant(PoolOrder[i]));
+            if (counts[i] != 1) text.Append(counts[i]);
+        }
+    }
+
+    /// <summary>Parses the AB-JChess pool field. Any letter order is accepted; a letter
+    /// without a count means one. Returns null on malformed input or out-of-range counts.</summary>
+    public static JieqiIdentityPool? TryParse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text == "-")
+            return new JieqiIdentityPool { Red = [0, 0, 0, 0, 0, 0], Black = [0, 0, 0, 0, 0, 0] };
+
+        var pool = new JieqiIdentityPool { Red = [0, 0, 0, 0, 0, 0], Black = [0, 0, 0, 0, 0, 0] };
+        var seen = new bool[2, 6];
+        for (var i = 0; i < text.Length;)
+        {
+            var ch = text[i++];
+            var slot = SlotOf(ch);
+            if (slot < 0) return null;
+            var red = char.IsUpper(ch);
+            if (seen[red ? 0 : 1, slot]) return null;
+            seen[red ? 0 : 1, slot] = true;
+            var count = 1;
+            if (i < text.Length && char.IsDigit(text[i]))
+            {
+                var start = i;
+                while (i < text.Length && char.IsDigit(text[i])) i++;
+                if (!int.TryParse(text[start..i], out count) || count < 0) return null;
+            }
+            if (count > InitialCount(PoolOrder[slot])) return null;
+            (red ? pool.Red : pool.Black)[slot] = count;
+        }
+        return pool;
+    }
+}
+
+/// <summary>
+/// One confirmed jieqi event. <see cref="RevealedIdentity"/> is set when a face-down mover
+/// turned face-up (color-correct letter). <see cref="CapturedIdentity"/> is set only when
+/// the captured piece was face-down AND its identity became observable; an unknown-identity
+/// capture leaves it unset and does not deduct the victim's pool.
+/// </summary>
+public readonly record struct JieqiMove(Square From, Square To, char RevealedIdentity = '\0', char CapturedIdentity = '\0')
+{
+    /// <summary>AB-JChess move token: four coordinates plus optional identity suffixes.</summary>
+    public string Token
+    {
+        get
+        {
+            var token = From.Uci + To.Uci;
+            if (RevealedIdentity != '\0') token += RevealedIdentity;
+            if (CapturedIdentity != '\0') token += CapturedIdentity;
+            return token;
+        }
+    }
+
+    public ChessMove Base => new(From, To);
+}
+
+/// <summary>
+/// Player-known jieqi state: the visible board (face-down pieces as X/x), both identity
+/// pools, and the confirmed event history. Mirrors AB-JChess rules so the engine can be
+/// fed an exact FEN + move replay at any point. Face-down pieces move with the role of
+/// their starting square and reveal an identity from the pool when they move.
+/// </summary>
+public sealed class JieqiGame
+{
+    public const string InitialFen =
+        "xxxxkxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXKXXXX w R2A2C2P5N2B2r2a2c2p5n2b2 0 1";
+
+    private const string PieceChars = "rnbakcpxRNBAKCPX";
+
+    private sealed record Position(char[,] Board, bool RedToMove, JieqiIdentityPool Pool, JieqiMove? LastMove);
+    private readonly List<Position> _positions = [];
+    private readonly List<JieqiMove> _moves = [];
+    private readonly List<(char? Victim, bool VictimKnown)> _captures = [];
+    private int _ply;
+    private int _initialHalfmoves;
+    private int _initialFullmove = 1;
+    private bool _initialRedToMove = true;
+
+    public JieqiGame() => LoadFen(InitialFen);
+
+    public string StartFen { get; private set; } = InitialFen;
+    public char[,] Board => _positions[_ply].Board;
+    public JieqiIdentityPool Pool => _positions[_ply].Pool;
+    public bool RedToMove => _positions[_ply].RedToMove;
+    public JieqiMove? LastMove => _positions[_ply].LastMove;
+    public int Ply => _ply;
+    public int TotalPly => _moves.Count;
+    public int FullmoveNumber => _initialFullmove + (_initialRedToMove ? _ply / 2 : (_ply + 1) / 2);
+    public bool CanUndo => _ply > 0;
+    public bool CanRedo => _ply < _moves.Count;
+    public IReadOnlyList<JieqiMove> AppliedMoves => _moves.Take(_ply).ToArray();
+    public IReadOnlyList<JieqiMove> History => _moves;
+    public string UciMoveList => string.Join(' ', _moves.Take(_ply).Select(m => m.Token));
+
+    public void NewGame() => LoadFen(InitialFen);
+
+    /// <summary>
+    /// Loads an AB-JChess FEN: <c>&lt;board&gt; &lt;w|b&gt; &lt;pool|-&gt; [halfmove] [fullmove]</c>.
+    /// Face-down pieces may only sit on their side's start squares, each side needs exactly
+    /// one revealed king, and each pool must cover its face-down count.
+    /// </summary>
+    public void LoadFen(string fen)
+    {
+        var fields = fen.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length is < 4 or > 6)
+            throw new FormatException("揭棋 FEN 需要 4-6 个字段（棋盘、行棋方、身份池、计数）。");
+        var poolText = fields.Length == 4 ? "-" : fields[2];
+        var pool = JieqiIdentityPool.TryParse(poolText)
+            ?? throw new FormatException($"身份池字段无效：{poolText}");
+        var halfmoves = fields.Length >= 5 && int.TryParse(fields[^2], out var half) ? Math.Max(0, half) : 0;
+        var fullmove = fields.Length >= 6 && int.TryParse(fields[^1], out var full) ? Math.Max(1, full) : 1;
+
+        var ranks = fields[0].Split('/');
+        if (ranks.Length != 10) throw new FormatException("揭棋 FEN 必须有 10 横行。");
+        var board = new char[10, 9];
+        for (var rank = 0; rank < 10; rank++)
+        {
+            var file = 0;
+            foreach (var c in ranks[rank])
+            {
+                if (c is >= '1' and <= '9') { file += c - '0'; continue; }
+                if (IsValidPiece(c))
+                {
+                    if (file >= 9) throw new FormatException("FEN 横行超出 9 路。");
+                    if (c is 'X' or 'x' && DarkRole(new Square(file, rank), char.IsUpper(c)) == '\0')
+                        throw new FormatException($"暗子不在本方起始格：{c}@{file},{rank}");
+                    board[rank, file++] = c;
+                }
+                else throw new FormatException($"FEN 中有未知棋子：{c}");
+            }
+            if (file != 9) throw new FormatException("FEN 每横行必须恰好有 9 路。");
+        }
+        if (CountPieces(board, 'K') != 1 || CountPieces(board, 'k') != 1)
+            throw new FormatException("揭棋 FEN 必须各有一枚明置的红帅和黑将。");
+        foreach (var red in new[] { true, false })
+            if (pool.Total(red) < CountDark(board, red))
+                throw new FormatException("身份池总数必须不少于该方面上的暗子数。");
+
+        StartFen = NormalizeFen(fields);
+        _initialRedToMove = fields[1] == "w";
+        _initialHalfmoves = halfmoves;
+        _initialFullmove = fullmove;
+        _moves.Clear();
+        _captures.Clear();
+        _positions.Clear();
+        _positions.Add(new Position(board, fields[1] == "w", pool, null));
+        _ply = 0;
+    }
+
+    private static string NormalizeFen(string[] fields) => fields.Length == 4
+        ? $"{fields[0]} {fields[1]} - {fields[2]} {fields[3]}"
+        : string.Join(' ', fields);
+
+    /// <summary>Current position as an AB-JChess FEN (board, side, pool, counters).</summary>
+    public string CurrentFen()
+    {
+        var parts = new List<string>();
+        for (var rank = 0; rank < 10; rank++)
+        {
+            var line = new StringBuilder();
+            var empty = 0;
+            for (var file = 0; file < 9; file++)
+            {
+                var piece = Board[rank, file];
+                if (piece == '\0') { empty++; continue; }
+                if (empty != 0) { line.Append(empty); empty = 0; }
+                line.Append(piece);
+            }
+            if (empty != 0) line.Append(empty);
+            parts.Add(line.ToString());
+        }
+        var halfmoves = _initialHalfmoves;
+        for (var i = 0; i < _ply; i++)
+            if (_captures[i].Victim is not null) halfmoves = 0; else halfmoves++;
+        return $"{string.Join('/', parts)} {(RedToMove ? 'w' : 'b')} {Pool.Serialize()} {halfmoves} {FullmoveNumber}";
+    }
+
+    public static bool IsValidPiece(char piece) => PieceChars.Contains(piece);
+
+    public static bool IsDark(char piece) => piece is 'X' or 'x';
+
+    public static int CountDark(char[,] board, bool red)
+    {
+        var count = 0;
+        foreach (var p in board) if (p == (red ? 'X' : 'x')) count++;
+        return count;
+    }
+
+    private static int CountPieces(char[,] board, char piece)
+    {
+        var count = 0;
+        foreach (var p in board) if (p == piece) count++;
+        return count;
+    }
+
+    /// <summary>
+    /// The role of a start square: the piece type that begins there and therefore the way a
+    /// face-down piece on that square moves. Rank indexing matches XiangqiGame (rank 0 is the
+    /// FEN's first row, black's back rank; rank 9 is red's back rank). '\0' for non-start
+    /// squares (the king square never hosts a face-down piece because the king is revealed
+    /// from the start).
+    /// </summary>
+    public static char DarkRole(Square square, bool red)
+    {
+        if (!square.IsValid) return '\0';
+        var (file, rank) = (square.File, square.Rank);
+        if (red)
+        {
+            if (rank == 9) return "RNBAKABNR"[file] == 'K' ? '\0' : "RNBAKABNR"[file];
+            if (rank == 7 && file is 1 or 7) return 'C';
+            if (rank == 6 && file is 0 or 2 or 4 or 6 or 8) return 'P';
+            return '\0';
+        }
+        if (rank == 0) return "RNBAKABNR"[file] == 'K' ? '\0' : "RNBAKABNR"[file];
+        if (rank == 2 && file is 1 or 7) return 'C';
+        if (rank == 3 && file is 0 or 2 or 4 or 6 or 8) return 'P';
+        return '\0';
+    }
+
+    /// <summary>The char that represents a piece's movement role: its own type, or the
+    /// start-square role for face-down pieces ('\0' for a face-down piece off start).</summary>
+    public static char ApparentType(char[,] board, Square square)
+    {
+        var piece = board[square.Rank, square.File];
+        if (piece == '\0') return '\0';
+        if (IsDark(piece)) return DarkRole(square, char.IsUpper(piece));
+        return char.ToUpperInvariant(piece);
+    }
+
+    public static bool IsRed(char piece) => char.IsUpper(piece);
+
+    /// <summary>
+    /// All legal moves for the side to move. Face-down movers yield one candidate per
+    /// (from, to, possible revealed identity) so pixel matching can pick the reveal that
+    /// matches the screen; known-piece moves carry no identity suffix.
+    /// </summary>
+    public IReadOnlyList<JieqiMove> AllLegalMoves()
+    {
+        if (Result != GameResult.Ongoing) return [];
+        var result = new List<JieqiMove>();
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+        {
+            var piece = Board[rank, file];
+            if (piece == '\0' || IsRed(piece) != RedToMove) continue;
+            var from = new Square(file, rank);
+            foreach (var to in PseudoMoves(Board, from))
+            {
+                if (!IsLegal(Board, from, to, RedToMove)) continue;
+                if (IsDark(piece))
+                {
+                    foreach (var identity in PoolIdentities(RedToMove))
+                        result.Add(new JieqiMove(from, to, identity));
+                }
+                else result.Add(new JieqiMove(from, to));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Distinct identities still available in one side's pool, as color-correct chars.</summary>
+    public IEnumerable<char> PoolIdentities(bool red)
+    {
+        var side = red ? Pool.Red : Pool.Black;
+        for (var slot = 0; slot < side.Length; slot++)
+            if (side[slot] > 0)
+                yield return red ? JieqiIdentityPool.PoolOrder[slot] : char.ToLowerInvariant(JieqiIdentityPool.PoolOrder[slot]);
+    }
+
+    /// <summary>Basic reachability check without a revealed identity (engine move pre-validation).</summary>
+    public bool IsMoveReachable(Square from, Square to)
+    {
+        if (!from.IsValid || !to.IsValid || Result != GameResult.Ongoing) return false;
+        var piece = Board[from.Rank, from.File];
+        if (piece == '\0' || IsRed(piece) != RedToMove) return false;
+        return PseudoMoves(Board, from).Contains(to) && IsLegal(Board, from, to, RedToMove);
+    }
+
+    /// <summary>
+    /// Applies a move token (<c>e3e4</c>, <c>e3e4C</c>, <c>e3e4Cp</c>). A face-down mover
+    /// requires its revealed identity; a captured face-down piece may carry its observed
+    /// identity, which deducts the victim pool. Unknown-identity captures omit the suffix.
+    /// </summary>
+    public bool TryMoveToken(string token, out JieqiMove move)
+    {
+        move = default;
+        if (string.IsNullOrEmpty(token) || token.Length is < 4 or > 6) return false;
+        if (!Square.TryParseUci(token[..2], out var from) || !Square.TryParseUci(token[2..4], out var to))
+            return false;
+        var mover = Board[from.Rank, from.File];
+        if (mover == '\0' || IsRed(mover) != RedToMove) return false;
+        var moverDark = IsDark(mover);
+        var victim = Board[to.Rank, to.File];
+        var victimDark = victim != '\0' && IsDark(victim);
+
+        char reveal = '\0', captured = '\0';
+        if (moverDark)
+        {
+            if (token.Length < 5) return false;
+            reveal = token[4];
+            if (!IsValidIdentity(reveal) || IsRed(reveal) != IsRed(mover)) return false;
+        }
+        if (victimDark && token.Length >= (moverDark ? 6 : 5))
+        {
+            captured = token[moverDark ? 5 : 4];
+            if (!IsValidIdentity(captured) || IsRed(captured) != IsRed(victim)) return false;
+        }
+        // AB-JChess rejects tokens longer than the suffixes the position allows.
+        if (token.Length > 4 + (moverDark ? 1 : 0) + (victimDark ? 1 : 0)) return false;
+        return TryMove(from, to, moverDark ? reveal : null, victimDark ? captured : null, out move);
+    }
+
+    private static bool IsValidIdentity(char identity) =>
+        identity is not ('K' or 'X' or 'x') && JieqiIdentityPool.SlotOf(identity) >= 0;
+
+    /// <summary>Applies a move with an optional reveal/captured identity observation.
+    /// Identity deductions are validated before any mutation, so a rejected move leaves
+    /// the pool untouched.</summary>
+    public bool TryMove(Square from, Square to, char? revealedIdentity, char? capturedIdentity, out JieqiMove move)
+    {
+        move = default;
+        if (!from.IsValid || !to.IsValid || Result != GameResult.Ongoing) return false;
+        var mover = Board[from.Rank, from.File];
+        if (mover == '\0' || IsRed(mover) != RedToMove) return false;
+        var moverDark = IsDark(mover);
+        var victim = Board[to.Rank, to.File];
+        var victimDark = victim != '\0' && IsDark(victim);
+
+        if (moverDark && revealedIdentity is null) return false;
+        if (!moverDark && revealedIdentity is not null) return false;
+        if (revealedIdentity is { } revealCheck &&
+            (!IsValidIdentity(revealCheck) || IsRed(revealCheck) != IsRed(mover))) return false;
+        if (capturedIdentity is { } capturedCheck &&
+            (!victimDark || !IsValidIdentity(capturedCheck) || IsRed(capturedCheck) != IsRed(victim))) return false;
+        if (!IsMoveReachable(from, to)) return false;
+
+        var reveal = moverDark ? revealedIdentity!.Value : '\0';
+        var captured = victimDark ? capturedIdentity : '\0';
+        if (moverDark && Pool[RedToMove, reveal] <= 0) return false;
+        if (victimDark && captured != '\0' && Pool[!RedToMove, captured] <= 0) return false;
+
+        var board = (char[,])Board.Clone();
+        board[to.Rank, to.File] = moverDark ? reveal : mover;
+        board[from.Rank, from.File] = '\0';
+
+        move = new JieqiMove(from, to, reveal, captured);
+        if (_ply < _moves.Count)
+        {
+            _moves.RemoveRange(_ply, _moves.Count - _ply);
+            _captures.RemoveRange(_ply, _captures.Count - _ply);
+            _positions.RemoveRange(_ply + 1, _positions.Count - _ply - 1);
+        }
+        if (moverDark) Pool.Deduct(RedToMove, reveal);
+        if (victimDark && captured != '\0') Pool.Deduct(!RedToMove, captured);
+
+        _moves.Add(move);
+        _captures.Add((victim == '\0' ? null : victim, !victimDark || captured != '\0'));
+        _positions.Add(new Position(board, !RedToMove, Pool.Clone(), move));
+        _ply++;
+        return true;
+    }
+
+    /// <summary>
+    /// Cross-checks the board's revealed pieces against both pools: every revealed piece
+    /// must be covered by initial composition minus the pool count of its type, and the
+    /// pools must cover the face-down counts. Returns a description of the first violation,
+    /// or null when the state is consistent.
+    /// </summary>
+    public string? ValidateIdentityBookkeeping()
+    {
+        foreach (var red in new[] { true, false })
+        {
+            if (Pool.Total(red) < CountDark(Board, red))
+                return $"身份池总数少于{(red ? "红" : "黑")}方面上暗子数。";
+            var revealed = new Dictionary<char, int>();
+            for (var rank = 0; rank < 10; rank++)
+            for (var file = 0; file < 9; file++)
+            {
+                var piece = Board[rank, file];
+                if (piece == '\0' || IsDark(piece) || IsRed(piece) != red) continue;
+                var type = char.ToUpperInvariant(piece);
+                if (type == 'K') continue;
+                revealed.TryGetValue(type, out var count);
+                revealed[type] = count + 1;
+            }
+            foreach (var (type, count) in revealed)
+                if (JieqiIdentityPool.InitialCount(type) - Pool[red, type] < count)
+                    return $"{(red ? "红" : "黑")}方{(char)(red ? type : char.ToLowerInvariant(type))}的已揭示数量超过初始数减去身份池。";
+        }
+        return null;
+    }
+
+    /// <summary>Known captures made by one side: color-correct victim letters; unknown
+    /// face-down victims count as '?'.</summary>
+    public (IReadOnlyList<char> Known, int UnknownCount) CapturedBy(bool red)
+    {
+        var known = new List<char>();
+        var unknown = 0;
+        for (var i = 0; i < _ply; i++)
+        {
+            var (victim, knownIdentity) = _captures[i];
+            if (victim is null) continue;
+            if (IsRed(victim.Value) == red) continue; // victim belongs to the capturing side
+            if (!knownIdentity) { unknown++; continue; }
+            known.Add(IsDark(victim.Value) ? _moves[i].CapturedIdentity : victim.Value);
+        }
+        return (known, unknown);
+    }
+
+    public bool Undo()
+    {
+        if (!CanUndo) return false;
+        _ply--;
+        return true;
+    }
+
+    public bool Redo()
+    {
+        if (!CanRedo) return false;
+        _ply++;
+        return true;
+    }
+
+    public bool GoToPly(int ply)
+    {
+        if (ply < 0 || ply > _moves.Count) return false;
+        _ply = ply;
+        return true;
+    }
+
+    public bool SideInCheck => IsInCheck(Board, RedToMove);
+
+    public GameResult Result
+    {
+        get
+        {
+            if (FindKing(Board, true) is null) return GameResult.BlackWins;
+            if (FindKing(Board, false) is null) return GameResult.RedWins;
+            for (var rank = 0; rank < 10; rank++)
+            for (var file = 0; file < 9; file++)
+            {
+                var piece = Board[rank, file];
+                if (piece == '\0' || IsRed(piece) != RedToMove) continue;
+                var from = new Square(file, rank);
+                if (PseudoMoves(Board, from).Any(to => IsLegal(Board, from, to, RedToMove)))
+                    return GameResult.Ongoing;
+            }
+            return RedToMove ? GameResult.BlackWins : GameResult.RedWins;
+        }
+    }
+
+    /// <summary>Check status using apparent types: a face-down attacker strikes with the
+    /// role of its square. Committed positions only hold face-down pieces on start squares.</summary>
+    public static bool IsInCheck(char[,] board, bool red)
+    {
+        var king = FindKing(board, red);
+        if (king is null) return true;
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+        {
+            var piece = board[rank, file];
+            if (piece == '\0' || IsRed(piece) == red) continue;
+            if (PseudoMoves(board, new Square(file, rank)).Contains(king.Value)) return true;
+        }
+        return false;
+    }
+
+    public static Square? FindKing(char[,] board, bool red)
+    {
+        var target = red ? 'K' : 'k';
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+            if (board[rank, file] == target) return new Square(file, rank);
+        return null;
+    }
+
+    /// <summary>
+    /// King-safety filter for a candidate move. After a face-down piece moves it will
+    /// reveal some identity, but own-king safety depends only on opponent attacks and on
+    /// the moved piece blocking lines, so the piece can stay face-down here.
+    /// </summary>
+    private static bool IsLegal(char[,] board, Square from, Square to, bool red)
+    {
+        if (!to.IsValid || !PseudoMoves(board, from).Contains(to)) return false;
+        var next = (char[,])board.Clone();
+        next[to.Rank, to.File] = next[from.Rank, from.File];
+        next[from.Rank, from.File] = '\0';
+        return !IsInCheck(next, red);
+    }
+
+    private static IEnumerable<Square> PseudoMoves(char[,] board, Square from)
+    {
+        var role = ApparentType(board, from);
+        if (role == '\0') yield break;
+        var red = IsRed(board[from.Rank, from.File]);
+        var f = from.File;
+        var r = from.Rank;
+        bool CanLand(int nf, int nr) => nf is >= 0 and < 9 && nr is >= 0 and < 10 &&
+            (board[nr, nf] == '\0' || IsRed(board[nr, nf]) != red);
+
+        switch (role)
+        {
+            case 'R':
+            case 'C':
+                foreach (var (df, dr) in Orthogonal)
+                {
+                    var screen = false;
+                    for (int nf = f + df, nr = r + dr; nf is >= 0 and < 9 && nr is >= 0 and < 10; nf += df, nr += dr)
+                    {
+                        var target = board[nr, nf];
+                        if (role == 'R')
+                        {
+                            if (CanLand(nf, nr)) yield return new Square(nf, nr);
+                            if (target != '\0') break;
+                        }
+                        else if (!screen)
+                        {
+                            if (target == '\0') yield return new Square(nf, nr);
+                            else screen = true;
+                        }
+                        else if (target != '\0')
+                        {
+                            if (IsRed(target) != red) yield return new Square(nf, nr);
+                            break;
+                        }
+                    }
+                }
+                break;
+
+            case 'N':
+                foreach (var (df, dr, lf, lr) in HorseJumps)
+                {
+                    var nf = f + df; var nr = r + dr;
+                    if (CanLand(nf, nr) && board[r + lr, f + lf] == '\0')
+                        yield return new Square(nf, nr);
+                }
+                break;
+
+            case 'B':
+                foreach (var (df, dr) in Diagonal)
+                {
+                    var nf = f + 2 * df; var nr = r + 2 * dr;
+                    if (CanLand(nf, nr) && (red ? nr >= 5 : nr <= 4) && board[r + dr, f + df] == '\0')
+                        yield return new Square(nf, nr);
+                }
+                break;
+
+            case 'A':
+                foreach (var (df, dr) in Diagonal)
+                {
+                    var nf = f + df; var nr = r + dr;
+                    if (CanLand(nf, nr) && InPalace(nf, nr, red)) yield return new Square(nf, nr);
+                }
+                break;
+
+            case 'K':
+                foreach (var (df, dr) in Orthogonal)
+                {
+                    var nf = f + df; var nr = r + dr;
+                    if (CanLand(nf, nr) && InPalace(nf, nr, red)) yield return new Square(nf, nr);
+                }
+                for (var nr = r + (red ? -1 : 1); nr is >= 0 and < 10; nr += red ? -1 : 1)
+                {
+                    if (board[nr, f] == '\0') continue;
+                    if (board[nr, f] == (red ? 'k' : 'K')) yield return new Square(f, nr);
+                    break;
+                }
+                break;
+
+            case 'P':
+                var nextRank = r + (red ? -1 : 1);
+                if (CanLand(f, nextRank)) yield return new Square(f, nextRank);
+                if (red ? r <= 4 : r >= 5)
+                {
+                    if (CanLand(f - 1, r)) yield return new Square(f - 1, r);
+                    if (CanLand(f + 1, r)) yield return new Square(f + 1, r);
+                }
+                break;
+        }
+    }
+
+    private static bool InPalace(int file, int rank, bool red) =>
+        file is >= 3 and <= 5 && (red ? rank is >= 7 and <= 9 : rank is >= 0 and <= 2);
+
+    private static readonly (int df, int dr)[] Orthogonal = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    private static readonly (int df, int dr)[] Diagonal = [(1, 1), (-1, 1), (1, -1), (-1, -1)];
+    private static readonly (int df, int dr, int lf, int lr)[] HorseJumps =
+    [
+        (2, 1, 1, 0), (2, -1, 1, 0), (-2, 1, -1, 0), (-2, -1, -1, 0),
+        (1, 2, 0, 1), (-1, 2, 0, 1), (1, -2, 0, -1), (-1, -2, 0, -1)
+    ];
+}

@@ -1,0 +1,170 @@
+[
+  {
+    "id": "jieqi-ttxq-01",
+    "path": "Fixtures/jieqi-ttxq-01.png",
+    "grid": [
+      73,
+      670,
+      999,
+      1714
+    ],
+    "flipped": false,
+    "fen": "xxxxkxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXKXXXX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-02",
+    "path": "Fixtures/jieqi-ttxq-02.png",
+    "grid": [
+      76,
+      678,
+      999,
+      1712
+    ],
+    "flipped": false,
+    "fen": "1bxxkxxp1/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/9/9/XXXXKXXXX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-03",
+    "path": "Fixtures/jieqi-ttxq-03.png",
+    "grid": [
+      76,
+      681,
+      1001,
+      1712
+    ],
+    "flipped": false,
+    "fen": "1b1xk2p1/2c6/4p4/1RC6/4p4/2P6/X3naA2/9/1b5r1/XXXXKX1XX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-04",
+    "path": "Fixtures/jieqi-ttxq-04.png",
+    "grid": [
+      76,
+      681,
+      1001,
+      1712
+    ],
+    "flipped": false,
+    "fen": "1b1xk2p1/2c6/4p4/1RC6/4p4/2P6/X3aA3/9/1bn1P2r1/XXXK1X1XX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-05",
+    "path": "Fixtures/jieqi-ttxq-05.png",
+    "grid": [
+      79,
+      681,
+      999,
+      1709
+    ],
+    "flipped": false,
+    "fen": "1b1xk2p1/2c6/4p4/1RCr5/2P1p4/2P6/X3aA3/9/1bn1P2r1/XXXK1X1XX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-06",
+    "path": "Fixtures/jieqi-ttxq-06.png",
+    "grid": [
+      76,
+      670,
+      999,
+      1709
+    ],
+    "flipped": false,
+    "fen": "xx1xkxxxx/9/4c4/x1x1x1x1x/9/9/X1X3X1X/1x5x1/9/XXXXKXXXX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-07",
+    "path": "Fixtures/jieqi-ttxq-07.png",
+    "grid": [
+      76,
+      673,
+      996,
+      1709
+    ],
+    "flipped": false,
+    "fen": "xx2kx1xx/4c4/1x6a/2x5x/a3pn3/2C4C1/X5X2/9/9/XX2K1XXX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-08",
+    "path": "Fixtures/jieqi-ttxq-08.png",
+    "grid": [
+      76,
+      675,
+      996,
+      1706
+    ],
+    "flipped": false,
+    "fen": "xx2kx1xx/4c4/1x6a/1P7/a3pnpNr/2C5C/b5X2/4P3A/4A4/1P2KXX1X",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-09",
+    "path": "Fixtures/jieqi-ttxq-09.png",
+    "grid": [
+      79,
+      681,
+      1001,
+      1712
+    ],
+    "flipped": false,
+    "fen": "1nxxk2a1/4a4/4n4/4A4/P1b1p1p1r/2B5C/2n3X2/9/1c5b1/1XXXKX1XX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-10",
+    "path": "Fixtures/jieqi-ttxq-10.png",
+    "grid": [
+      79,
+      675,
+      999,
+      1706
+    ],
+    "flipped": false,
+    "fen": "x3k1xxx/1R1aa4/9/6x1x/2p6/p3P4/6X1X/3X3X1/9/2XXKXXXX",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-11",
+    "path": "Fixtures/jieqi-ttxq-11.png",
+    "grid": [
+      84,
+      686,
+      996,
+      1706
+    ],
+    "flipped": false,
+    "fen": "x4k3/3Ra4/3n1B3/6x2/9/p1N1P1r2/9/4R4/6c2/2XXK1X1X",
+    "group": "jieqi",
+    "sideToMove": "w"
+  },
+  {
+    "id": "jieqi-ttxq-12",
+    "path": "Fixtures/jieqi-ttxq-12.png",
+    "grid": [
+      86,
+      686,
+      996,
+      1704
+    ],
+    "flipped": false,
+    "fen": "x4k3/3Ra4/3n1B3/6x2/9/p1N1P1r2/9/4R4/6c2/2XXK1X1X",
+    "group": "jieqi",
+    "sideToMove": "w"
+  }
+]
