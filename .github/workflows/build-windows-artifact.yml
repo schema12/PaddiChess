@@ -6,6 +6,14 @@ name: Build Windows x64 artifact (jieqi feature)
 
 on:
   workflow_dispatch:
+  # workflow_dispatch is only dispatchable for workflows present on the default
+  # branch; while this feature branch is unmerged, every code push rebuilds the
+  # artifact so the latest commit always has a current portable zip.
+  push:
+    branches:
+      - feature/jieqi-external-takeover
+    paths-ignore:
+      - '**.md'
 
 permissions:
   contents: read
