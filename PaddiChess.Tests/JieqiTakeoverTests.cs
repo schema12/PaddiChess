@@ -295,7 +295,7 @@ public class JieqiSessionLoopTests
             JieqiIdentityPool.TryParse("R2P5r2")!, new EngineSettings(20, 1, 16, 1, 1) { UseDepthLimit = false }, cts.Token);
         await session.RunAsync(cts.Token);
 
-        Assert.Equal("a6a5r a3a4P", session.Game.UciMoveList);
+        Assert.Equal("a6a5r a3a4P a5b5", session.Game.UciMoveList);
         Assert.Equal(JieqiPhase.Finished, session.Phase);
         Assert.Equal(2, engine.SearchCalls);
         var input = Assert.Single(desktop.Inputs);
