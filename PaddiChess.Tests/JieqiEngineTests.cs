@@ -29,7 +29,8 @@ public class JieqiEngineTests
         Assert.False(string.IsNullOrEmpty(best) || best == "0000");
         Assert.Equal(4, best.Length);
         var game = new JieqiGame();
-        Assert.True(Square.TryParseUci(best[..2], out var from) && Square.TryParseUci(best[2..], out var to));
+        Assert.True(Square.TryParseUci(best[..2], out var from), best);
+        Assert.True(Square.TryParseUci(best[2..], out var to), best);
         Assert.True(game.IsMoveReachable(from, to), $"引擎着法 {best} 不是合法揭棋着法");
     }
 
@@ -47,7 +48,8 @@ public class JieqiEngineTests
             new EngineSettings(20, 1, 16, 1, 1) { MoveTimeOverrideMs = 400, UseDepthLimit = false }, null, timeout.Token);
         var best = result.BestMove;
         Assert.False(string.IsNullOrEmpty(best) || best == "0000");
-        Assert.True(Square.TryParseUci(best[..2], out var from) && Square.TryParseUci(best[2..], out var to));
+        Assert.True(Square.TryParseUci(best[..2], out var from), best);
+        Assert.True(Square.TryParseUci(best[2..], out var to), best);
         Assert.True(mid.IsMoveReachable(from, to), $"引擎着法 {best} 与回放后的局面不符");
     }
 }
