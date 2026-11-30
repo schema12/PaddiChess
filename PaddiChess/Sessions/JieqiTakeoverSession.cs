@@ -64,11 +64,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public event Action? StateChanged;
 
     public JieqiTakeoverSession(IExternalDesktop desktop, IJieqiEngine engine,
-        Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null)
+        Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null,
+        bool useV2Model = true, bool rescueDarks = true)
     {
         _desktop = desktop;
         _engine = engine;
-        _read = fullReader ?? ((pixels, ct) => JieqiBoardClassifier.ReadAsync(pixels, _calibration!, false, ct));
+        _read = fullReader ?? ((pixels, ct) => useV2Model
+            ? JieqiBoardClassifier.ReadV2Async(pixels, _calibration!, false, rescueDarks, ct)
+            : JieqiBoardClassifier.ReadAsync(pixels, _calibration!, false, ct));
     }
 
     private void SetPhase(JieqiPhase phase, string status)

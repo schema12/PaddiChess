@@ -69,6 +69,80 @@ public class JieqiRecognitionMappingTests
         board[0, 4] = 'k'; board[9, 4] = 'K'; board[5, 4] = 'A';
         Assert.Null(JieqiBoardClassifier.ValidateBoard(board));
     }
+
+    private static JieqiBoardClassifierV2.Prediction V2Prediction(char[] pieces, double[]? confidence = null)
+    {
+        confidence ??= Enumerable.Repeat(0.95, pieces.Length).ToArray();
+        return new(pieces, confidence, RedAtTop: false, new double[90]);
+    }
+
+    [Fact]
+    public void V2_ExplicitDarkClasses_MapDirectly()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k';       // e9 black general
+        pieces[85] = 'K';      // e0 red general
+        pieces[0] = 'X';       // a9 red start square: red dark
+        pieces[9 * 9] = 'x';   // a0 black start square: black dark
+        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces));
+        Assert.Equal('X', read.ToBoard()[0, 0]);
+        Assert.Equal('x', read.ToBoard()[9, 0]);
+        Assert.Null(read.Problem);
+    }
+
+    [Fact]
+    public void V2_DarkOnNonStartSquare_IsRejected()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[5 * 9 + 4] = 'x'; // e4: a face-down piece can never stand there
+        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces));
+        Assert.Equal('\0', read.ToBoard()[5, 4]);
+        Assert.Contains(new Square(4, 5), read.Uncertain);
+    }
+
+    [Fact]
+    public void V2_RescueDarks_TurnsStartSquareRoleIntoDark()
+    {
+        // The web client's plain discs make the model answer "the role of this square".
+        // With rescue on, a start-square rook prediction becomes a face-down rook.
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[0] = 'R';        // a9 is a red rook start square
+        var conf = Enumerable.Repeat(0.99, 90).ToArray();
+        conf[0] = 0.88;         // below the rescue ceiling
+
+        var rescued = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: true);
+        Assert.Equal('X', rescued.ToBoard()[0, 0]);
+
+        var plain = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: false);
+        Assert.Equal('R', plain.ToBoard()[0, 0]);
+    }
+
+    [Fact]
+    public void V2_RescueDarks_LeavesConfidentRevealedPieceAlone()
+    {
+        // A genuinely revealed rook on its start square (confidence above the ceiling)
+        // must survive: jieqi lets a piece stay where it was revealed.
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[0] = 'R';
+        var conf = Enumerable.Repeat(0.99, 90).ToArray();
+        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: true);
+        Assert.Equal('R', read.ToBoard()[0, 0]);
+    }
+
+    [Fact]
+    public void V2_ExplicitDarkOnStartSquare_IsNotRescuedAgain()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[6 * 9] = 'X';   // a3 red pawn start
+        pieces[3 * 9 + 8] = 'x'; // i6 black pawn start
+        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces), rescueDarks: true);
+        Assert.Equal('X', read.ToBoard()[6, 0]);
+        Assert.Equal('x', read.ToBoard()[3, 8]);
+    }
 }
 
 public class JieqiBoardTrackerTests

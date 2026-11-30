@@ -71,5 +71,12 @@
       "AB-JChess.20261127/SOURCE.md",
       "AB-JChess.20261127/THIRD_PARTY_NOTICES.md"
     ]
+  },
+  {
+    "file": "PaddiChess/Assets/Recognition/jieqi17-v2.onnx",
+    "sha256": "e1b3c6dd70d18568eb7f8b13ed53cf51bb9e39f2da108b5271ce4ff746f2834a",
+    "notices": [
+      "PaddiChess/Assets/Recognition/JIEQI-V2-SOURCE.md"
+    ]
   }
 ]

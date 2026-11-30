@@ -21,6 +21,77 @@ public static class JieqiBoardClassifier
         return Map(prediction, geometry, pixels);
     }
 
+    /// <summary>
+    /// Reads a frame with the phone-side v2 (C1) 17-class jieqi model. Unlike the
+    /// ordinary 16-class model this one has explicit red/black face-down classes, so
+    /// face-down pieces come straight from the network instead of the structural
+    /// fallback. Measured on web screenshots the model still mistakes many
+    /// face-down pieces for the role of their start square; <see cref="RescueDarks"/>
+    /// restores those cells when the caller opts in.
+    /// </summary>
+    public static async Task<JieqiRead> ReadV2Async(CapturedPixels pixels, BoardCalibration geometry,
+        bool detectOrientation, bool rescueDarks, CancellationToken ct)
+    {
+        var prediction = await JieqiBoardClassifierV2.ReadAsync(pixels, geometry, detectOrientation, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return MapV2(prediction, rescueDarks);
+    }
+
+    /// <summary>Maps a 17-class v2 prediction onto a jieqi board.</summary>
+    public static JieqiRead MapV2(JieqiBoardClassifierV2.Prediction prediction, bool rescueDarks = true)
+    {
+        var board = new char[10, 9];
+        var uncertain = new List<Square>();
+        var darks = new List<Square>();
+        for (var i = 0; i < 90; i++)
+        {
+            var square = new Square(i % 9, i / 9);
+            var piece = prediction.Pieces[i];
+            var confidence = prediction.Confidence[i];
+            if (piece == 'X' || piece == 'x')
+            {
+                // Trust the network's face-down call, but keep it on a legal start square:
+                // a face-down piece can never stand anywhere else.
+                if (JieqiGame.DarkRole(square, piece == 'X') == '\0')
+                {
+                    board[square.Rank, square.File] = '\0';
+                    uncertain.Add(square);
+                    continue;
+                }
+                board[square.Rank, square.File] = piece;
+                darks.Add(square);
+                if (confidence < JieqiBoardClassifierV2.MinimumConfidence) uncertain.Add(square);
+            }
+            else if (piece == '.')
+            {
+                board[square.Rank, square.File] = '\0';
+                if (confidence < JieqiBoardClassifierV2.MinimumConfidence) uncertain.Add(square);
+            }
+            else
+            {
+                // A revealed identity predicted on a start square is exactly where the
+                // model confuses a face-down back with that square's role. When the
+                // caller allows it, re-read such a cell as the matching dark.
+                var role = JieqiGame.DarkRole(square, char.IsUpper(piece));
+                if (rescueDarks && role != '\0' && char.ToUpperInvariant(piece) == role &&
+                    confidence < JieqiBoardClassifierV2.MinimumConfidence + .15)
+                {
+                    var dark = char.IsUpper(piece) ? 'X' : 'x';
+                    board[square.Rank, square.File] = dark;
+                    darks.Add(square);
+                    uncertain.Add(square);
+                    continue;
+                }
+                board[square.Rank, square.File] = piece;
+                if (confidence < JieqiBoardClassifierV2.MinimumConfidence) uncertain.Add(square);
+            }
+        }
+        var problem = ValidateBoard(board);
+        return new JieqiRead(BoardFen(board), uncertain.OrderBy(s => s.Rank * 9 + s.File).ToArray(),
+            1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(1).Min(), problem, darks.ToArray(),
+            prediction.Confidence, prediction.RedAtTop);
+    }
+
     /// <summary>Maps a raw model prediction onto a jieqi board with dark-piece routing.</summary>
     public static JieqiRead Map(LocalBoardClassifier.Prediction prediction, BoardCalibration geometry, CapturedPixels? pixels = null)
     {

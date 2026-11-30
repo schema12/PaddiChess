@@ -47,6 +47,15 @@ public sealed class AppPreferences
     /// <summary>Whether user-corrected jieqi recognitions are saved locally as failure
     /// samples for future model work. Local only; never uploaded anywhere.</summary>
     public bool JieqiSampleCollection { get; set; } = true;
+    /// <summary>Use the phone-side v2 (C1) 17-class jieqi model instead of the
+    /// ordinary 16-class classifier for jieqi recognition. Default on: the 17-class
+    /// model has explicit face-down classes and is the model the phone app ships.</summary>
+    public bool JieqiUseV2Model { get; set; } = true;
+    /// <summary>Re-read a start-square cell as face-down when the model predicted the
+    /// revealed role of that square. The web client draws plain wood discs without the
+    /// phone's colour rings, so the model often guesses the start-square role instead of
+    /// a face-down piece; this restores those cells. On by default.</summary>
+    public bool JieqiRescueDarks { get; set; } = true;
     public string LlmBaseUrl { get; set; } = "";
     public string LlmModel { get; set; } = "";
     public string RedLlmBaseUrl { get; set; } = "";

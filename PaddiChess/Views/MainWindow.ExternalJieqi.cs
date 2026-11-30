@@ -110,8 +110,11 @@ public partial class MainWindow
             var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
                 ?? throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-            var read = await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
-                _externalPermissionLifetime.Token);
+            var read = _preferences.JieqiUseV2Model
+                ? await JieqiBoardClassifier.ReadV2Async(pixels, geometry, detectOrientation: false,
+                    _preferences.JieqiRescueDarks, _externalPermissionLifetime.Token)
+                : await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
+                    _externalPermissionLifetime.Token);
             Dispatcher.UIThread.Post(() => ExternalStatusText.Text = "[揭棋] 校对识别完成，请确认局面与吃子信息。");
             var restored = LoadJieqiPersistence(target.Id);
             var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
@@ -129,11 +132,12 @@ public partial class MainWindow
                 _ = _jieqiSamples.SaveAsync(new JieqiSample(frame.Png,
                     JieqiBoardClassifier.BoardFen(read.ToBoard()), result.Fen.Split(' ')[0],
                     corrections, read.Uncertain.Count, read.Error,
-                    LocalBoardClassifier.ModelSha256, result.CapturesSummary, DateTime.Now));
+                    _preferences.JieqiUseV2Model ? JieqiBoardClassifierV2.ModelSha256 : LocalBoardClassifier.ModelSha256, result.CapturesSummary, DateTime.Now));
             }
 
             _jieqiEngine ??= new JieqiEngineClient();
-            var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine);
+            var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
+                useV2Model: _preferences.JieqiUseV2Model, rescueDarks: _preferences.JieqiRescueDarks);
             session.PhaseChanged += (_, status) => Dispatcher.UIThread.Post(() =>
                 ExternalStatusText.Text = $"[揭棋] {status}");
             var fields = result.Fen.Split(' ');
