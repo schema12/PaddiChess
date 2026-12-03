@@ -434,9 +434,11 @@
                       <local:SafeComboBox x:Name="ExternalTurnBox" Grid.Column="1" SelectedIndex="0" PlaceholderText="待识别" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/></local:SafeComboBox>
                       <CheckBox x:Name="ExternalAutoTurnCheck" Grid.Column="2" Content="自动判断" IsChecked="True" MinWidth="82" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                     </Grid>
-                    <Grid Grid.Row="4" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                       <TextBlock Text="模式" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                       <local:SafeComboBox x:Name="ExternalGameModeBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch" ToolTip.Tip="外部接管的棋类模式；揭棋模式自动使用电脑版 Web16 揭棋模型与 AB-JChess 引擎"><ComboBoxItem Content="普通象棋"/><ComboBoxItem Content="揭棋（暗棋）"/></local:SafeComboBox>
+                      <Button x:Name="JieqiRelocateButton" Grid.Column="2" Content="重新定位" ToolTip.Tip="重新定位棋盘并同步当前局面（窗口尺寸变化或整排错位时使用）"
+                              Click="ExternalCalibrate_Click" Padding="7,5" FontSize="11" HorizontalAlignment="Right"/>
                     </Grid>
                   </Grid>
                   </Border>
