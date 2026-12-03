@@ -48,6 +48,78 @@ public class JieqiRecognitionMappingTests
         Assert.Contains(new Square(4, 5), read.Uncertain);
     }
 
+    private static JieqiBoardClassifierWeb16.Prediction Web16Prediction(char[] pieces, double[]? confidence = null)
+    {
+        confidence ??= Enumerable.Repeat(0.95, pieces.Length).ToArray();
+        return new(pieces, confidence, Enumerable.Repeat(0.5, pieces.Length).ToArray(), RedAtTop: false);
+    }
+
+    [Fact]
+    public void Web16_UnifiedDark_ResolvedByDarkRole()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k';             // black general
+        pieces[85] = 'K';            // red general
+        pieces[6 * 9] = 'x';         // a3: red pawn start
+        pieces[3 * 9 + 8] = 'x';     // i6: black pawn start
+        var read = JieqiBoardClassifier.MapWeb16(Web16Prediction(pieces));
+        Assert.Equal('X', read.ToBoard()[6, 0]);
+        Assert.Equal('x', read.ToBoard()[3, 8]);
+        Assert.Null(read.Problem);
+        Assert.Empty(read.Rejected);
+        Assert.Equal(2, read.Darks.Count);
+    }
+
+    [Fact]
+    public void Web16_DarkOnNonStartSquare_IsRejectedNotGuessed()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[5 * 9 + 4] = 'x';     // mid-board: impossible for a face-down piece
+        var read = JieqiBoardClassifier.MapWeb16(Web16Prediction(pieces));
+        Assert.Equal('\0', read.ToBoard()[5, 4]);
+        Assert.Contains(new Square(4, 5), read.Rejected);
+        Assert.Contains(new Square(4, 5), read.Uncertain);
+        Assert.Empty(read.Darks);
+    }
+
+    [Fact]
+    public void Web16_RevealedAndEmpty_KeptAsPredicted()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[5 * 9 + 2] = 'R';     // revealed red rook off its start square
+        pieces[0] = 'N';             // revealed piece even on a start square stays revealed
+        var read = JieqiBoardClassifier.MapWeb16(Web16Prediction(pieces));
+        Assert.Equal('R', read.ToBoard()[5, 2]);
+        Assert.Equal('N', read.ToBoard()[0, 0]);
+        Assert.Empty(read.Rejected);
+    }
+
+    [Fact]
+    public void Web16_LowConfidence_IsFlaggedForHumanCheck()
+    {
+        var pieces = Uniform();
+        pieces[4] = 'k'; pieces[85] = 'K';
+        pieces[5 * 9 + 4] = 'P';
+        var conf = Enumerable.Repeat(0.95, 90).ToArray();
+        conf[5 * 9 + 4] = 0.5;
+        var read = JieqiBoardClassifier.MapWeb16(Web16Prediction(pieces, conf));
+        Assert.Contains(new Square(4, 5), read.Uncertain);
+        Assert.Equal('P', read.ToBoard()[5, 4]);
+    }
+
+    [Fact]
+    public void Web16_ClassifierConstants_AreIsolated()
+    {
+        Assert.Equal("618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a",
+            JieqiBoardClassifierWeb16.ModelSha256);
+        Assert.NotEqual(JieqiBoardClassifierWeb16.ModelSha256, JieqiBoardClassifierV2.ModelSha256);
+        Assert.NotEqual(JieqiBoardClassifierWeb16.ModelSha256, LocalBoardClassifier.ModelSha256);
+        Assert.Equal(16, JieqiBoardClassifierWeb16.Classes.Length);
+        Assert.Equal('x', JieqiBoardClassifierWeb16.Classes[1]); // unified dark, not "other"
+    }
+
     [Fact]
     public void BoardValidation_RejectsImpossibleBoards()
     {
@@ -82,11 +154,11 @@ public class JieqiRecognitionMappingTests
         var pieces = Uniform();
         pieces[4] = 'k';       // e9 black general
         pieces[85] = 'K';      // e0 red general
-        pieces[0] = 'X';       // a9 red start square: red dark
-        pieces[9 * 9] = 'x';   // a0 black start square: black dark
+        pieces[81] = 'X';      // a0 red start square (rank 9): red dark
+        pieces[8] = 'x';       // i9 black start square (rank 0): black dark
         var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces));
-        Assert.Equal('X', read.ToBoard()[0, 0]);
-        Assert.Equal('x', read.ToBoard()[9, 0]);
+        Assert.Equal('X', read.ToBoard()[9, 0]);
+        Assert.Equal('x', read.ToBoard()[0, 8]);
         Assert.Null(read.Problem);
     }
 
@@ -108,15 +180,15 @@ public class JieqiRecognitionMappingTests
         // With rescue on, a start-square rook prediction becomes a face-down rook.
         var pieces = Uniform();
         pieces[4] = 'k'; pieces[85] = 'K';
-        pieces[0] = 'R';        // a9 is a red rook start square
+        pieces[0] = 'r';        // a9 is a black rook start square (rank 0)
         var conf = Enumerable.Repeat(0.99, 90).ToArray();
         conf[0] = 0.88;         // below the rescue ceiling
 
         var rescued = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: true);
-        Assert.Equal('X', rescued.ToBoard()[0, 0]);
+        Assert.Equal('x', rescued.ToBoard()[0, 0]);
 
         var plain = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: false);
-        Assert.Equal('R', plain.ToBoard()[0, 0]);
+        Assert.Equal('r', plain.ToBoard()[0, 0]);
     }
 
     [Fact]
@@ -137,8 +209,8 @@ public class JieqiRecognitionMappingTests
     {
         var pieces = Uniform();
         pieces[4] = 'k'; pieces[85] = 'K';
-        pieces[6 * 9] = 'X';   // a3 red pawn start
-        pieces[3 * 9 + 8] = 'x'; // i6 black pawn start
+        pieces[6 * 9] = 'X';   // a3 red pawn start (rank 6)
+        pieces[3 * 9 + 8] = 'x'; // i6 black pawn start (rank 3)
         var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces), rescueDarks: true);
         Assert.Equal('X', read.ToBoard()[6, 0]);
         Assert.Equal('x', read.ToBoard()[3, 8]);

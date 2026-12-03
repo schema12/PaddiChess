@@ -1,0 +1,9 @@
+{
+ "comparison.json": "4e71b480e0182e98044ad9284865feef1a5231539d358bf13bb5a883f39fd1fc",
+ "confusion_matrix.json": "a0137963475854227c959f64d780ad1feaea01708ff2d07537087f78eb144c4a",
+ "evaluation_report.md": "1ae9787c2136d8ca14fd528dd94fab9f13edbefdaf0647a85d12c3075b66f95d",
+ "jieqi_web16_stage2.onnx": "618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a",
+ "jieqi_web16_stage2_best.pth": "478236d4b34c1f3660008271468e75c7ac579347cdb91852bda6894dfcd27ace",
+ "jieqi_web16_stage2_last.pth": "fa51b5996d58f0f0f01e60c2826b4f0c3d4d5a969137928b54c4eefc6e584bbd",
+ "training_history.json": "31bbd1457f3173b1eeb2bea6f130c2bb8a02e00921232a99b8c00de50a4ea88e"
+}

@@ -1,14 +1,11 @@
-name: Build Windows x64 artifact (jieqi feature)
+name: Build Windows x64 artifact (jieqi Web16 Beta)
 
-# Builds a portable Windows x64 zip from the jieqi feature branch and uploads it as a
-# workflow artifact. Deliberately creates no release and no tag; the official
-# package-windows-release.yml remains the only release path.
+# Portable Windows x64 build for the Web16 Beta.
+# The 112.9 MiB Web16 ONNX is NOT tracked by Git (GitHub's 100 MiB hard limit):
+# it is downloaded from a pinned Beta release asset and hash-verified before use.
 
 on:
   workflow_dispatch:
-  # workflow_dispatch is only dispatchable for workflows present on the default
-  # branch; while this feature branch is unmerged, every code push rebuilds the
-  # artifact so the latest commit always has a current portable zip.
   push:
     branches:
       - feature/jieqi-external-takeover
@@ -16,35 +13,102 @@ on:
       - '**.md'
 
 permissions:
-  contents: read
+  contents: write   # required to attach the Windows Beta artifact to the release
 
 concurrency:
   group: windows-artifact-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  PYTHONUTF8: '1'
+  WEB16_MODEL_TAG: 'v1.0.19-beta.1'
+  WEB16_MODEL_ASSET: 'jieqi_web16_stage2.onnx'
+  WEB16_MODEL_SHA256: '618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a'
+  ZIG_VERSION: '0.13.0'
+
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-      PYTHONUTF8: '1'
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      # ---- NuGet / .NET dependency cache ----
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.nuget/packages
+            ~/.local/share/NuGet/http-cache
+          key: ${{ runner.os }}-nuget-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', '**/*.csproj', '**/packages.*.lock.json') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      # ---- Zig toolchain cache (pinned 0.13.0) ----
+      - name: Cache Zig toolchain
+        id: cache-zig
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
+
+      - name: Install pinned native compiler (Zig)
+        shell: pwsh
+        run: |
+          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
+          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
+            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
+          } else {
+            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
+            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
+            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
+          }
+          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      # ---- Web16 ONNX cache + pinned Release asset + SHA256 gate ----
+      - name: Cache Web16 ONNX model
+        id: cache-model
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/web16-model
+          key: web16-onnx-${{ env.WEB16_MODEL_SHA256 }}
+
+      - name: Obtain and verify Web16 ONNX
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = '${{ github.repository }}'
+          $destDir = 'PaddiChess/Assets/Recognition/web16'
+          $dest = Join-Path $destDir $env:WEB16_MODEL_ASSET
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'web16-model'
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          $cached = Join-Path $cacheDir $env:WEB16_MODEL_ASSET
+          if (Test-Path -LiteralPath $cached -PathType Leaf) {
+            Write-Host 'Web16 ONNX restored from cache; SHA256 will still be verified.'
+          } else {
+            Write-Host "Downloading $env:WEB16_MODEL_ASSET from release $env:WEB16_MODEL_TAG ..."
+            gh release download $env:WEB16_MODEL_TAG --repo $repo --pattern $env:WEB16_MODEL_ASSET --dir $cacheDir --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:WEB16_MODEL_ASSET from release $env:WEB16_MODEL_TAG" }
+          }
+          if (-not (Test-Path -LiteralPath $cached -PathType Leaf)) { throw 'Web16 ONNX not present after cache/download step' }
+          Copy-Item -LiteralPath $cached -Destination $dest -Force
+          $actual = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:WEB16_MODEL_SHA256) { throw "Web16 ONNX SHA256 mismatch: expected $env:WEB16_MODEL_SHA256, got $actual" }
+          Write-Host "Web16 ONNX verified: $actual"
+          Write-Host "Web16 ONNX size: $((Get-Item -LiteralPath $dest).Length) bytes"
+
       - name: Verify dependency and binary inventory
         run: python scripts/verify-dependency-inventory.py
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Install pinned native compiler
-        shell: pwsh
-        run: |
-          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile "$env:RUNNER_TEMP/zig.zip"
-          if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
-          Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
-          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-0.13.0" | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Build and audit the self-contained bundle
         shell: python {0}
         run: |
@@ -55,10 +119,17 @@ jobs:
               '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-o', str(bundle)])
           for name in ['Engine/Pikafish-MacOS-universal', 'Engine/Pikafish-Linux-x86-64-universal', 'Native/PaddiBridge']:
               assert not (bundle / name).exists(), 'Unexpected platform asset: ' + name
-          # The jieqi engine must ship with the bundle: engine, NNUE, license and source notes.
           jieqi = bundle / 'Engine' / 'AB-JChess'
           for name in ['abjchess-windows-x86-64.exe', 'abjchess-20261127.nnue', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'SOURCE.md']:
               assert (jieqi / name).is_file(), 'Missing bundled jieqi asset: ' + name
+          # Web16 ONNX must ship inside the bundle and match the pinned release asset exactly.
+          web16 = bundle / 'Assets' / 'Recognition' / 'web16' / 'jieqi_web16_stage2.onnx'
+          assert web16.is_file(), 'Missing bundled Web16 ONNX'
+          expected = '618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a'
+          actual = hashlib.sha256(web16.read_bytes()).hexdigest()
+          assert actual == expected, f'Bundled Web16 ONNX SHA256 mismatch: {actual}'
+          assert not (bundle / 'Assets' / 'Recognition' / 'web16' / 'jieqi_web16_stage2_best.pth').exists(), 'Checkpoint must not ship'
+          assert not (bundle / 'Assets' / 'Recognition' / 'web16' / 'jieqi_web16_stage2_last.pth').exists(), 'Checkpoint must not ship'
           shutil.copyfile('PaddiChess/Packaging/Windows-Usage-and-Recommended-Settings.txt', bundle / '使用说明与推荐设置.txt')
           subprocess.check_call(['python', 'scripts/audit-publication.py', '--release', str(bundle)])
           archive = bundle.parent / 'PaddiChess-Windows-x64-jieqi.zip'
@@ -70,6 +141,7 @@ jobs:
               assert package.testzip() is None, 'ZIP integrity check failed'
           digest = archive.with_name(archive.name + '.sha256')
           digest.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n', encoding='utf8')
+
       - uses: actions/upload-artifact@v4
         with:
           name: PaddiChess-Windows-x64-jieqi
@@ -77,3 +149,18 @@ jobs:
             dist/artifact-windows/PaddiChess-Windows-x64-jieqi.zip
             dist/artifact-windows/PaddiChess-Windows-x64-jieqi.zip.sha256
           if-no-files-found: error
+
+      # ---- Attach the built Windows Beta artifact to the same release ----
+      - name: Attach Windows Beta artifact to Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = '${{ github.repository }}'
+          gh release upload $env:WEB16_MODEL_TAG `
+            dist/artifact-windows/PaddiChess-Windows-x64-jieqi.zip `
+            dist/artifact-windows/PaddiChess-Windows-x64-jieqi.zip.sha256 `
+            --repo $repo --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to attach Windows artifact to release' }
+          Write-Host "Attached Windows Beta artifact to release $env:WEB16_MODEL_TAG"

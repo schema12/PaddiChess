@@ -33,7 +33,8 @@ public partial class JieqiSetupWindow : Window
     }
 
     public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove, bool allowSampleCollection = true,
-        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
+        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null,
+        string? modelName = null)
     {
         InitializeComponent();
         SampleCheck.IsEnabled = allowSampleCollection;
@@ -55,6 +56,9 @@ public partial class JieqiSetupWindow : Window
         UncertainText.Text = read.Uncertain.Count == 0
             ? "识别结果无待确认格。"
             : $"待确认格 {read.Uncertain.Count} 个（橙色圈标记），请逐个修正后再确认。";
+        if (!string.IsNullOrEmpty(modelName)) ModelText.Text = $"识别模型：{modelName}";
+        if (read.Rejected.Count > 0)
+            ProblemText.Text = $"规则拒识暗子 {read.Rejected.Count} 格（暗子红黑无法唯一确定，已按空位处理，必须人工确认）。";
         RenderBoard();
         RefreshPool();
     }

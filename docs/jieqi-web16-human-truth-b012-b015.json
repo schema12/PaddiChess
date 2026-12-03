@@ -1,0 +1,69 @@
+{
+  "schema": "paddi-web16-human-confirmed-truth-v1",
+  "purpose": "Final independent evaluation truth for B012/B015, confirmed by the user on 2026-12-03. This file is NOT training data and NOT derived from model predictions.",
+  "source_comparison_html": "F:/dev/web16_precheck/B012_B015_预测对照.html",
+  "source_predictions": "F:/dev/web16_precheck/holdout_predictions.json",
+  "original_truth_files": "F:/dev/web_dataset_b2/truth/QQ20261202-141848.json etc. (left untouched; legacy alphabet, reviewed=false)",
+  "notes": [
+    "The six frames were individually reviewed by the user in the comparison HTML. All cells were confirmed correct except one.",
+    "Only correction: g015 / QQ20261202-143926, screen row 5, column 7 (1-based): model predicted N (red horse), human truth is R (red rook). Correct screen row 5 is '......R..'.",
+    "All other cells in all six frames are exactly as shown in the comparison HTML.",
+    "Full-string format: 90 chars, index 0 = screen bottom row, index 89 = screen top row (matches the original annotation format and the deployed tensor order).",
+    "Dark glyphs are unified 'x' (class index 1); red/black side is determined by JieqiGame.DarkRole(), not by this file.",
+    "B012/B015 were never used for training or parameter tuning; this truth is used only for the final independent evaluation."
+  ],
+  "correction": {
+    "game_id": "g015",
+    "file": "QQ20261202-143926.png",
+    "screen_row_1based": 5,
+    "screen_col_1based": 7,
+    "full_string_index": 51,
+    "predicted": "N",
+    "human_truth": "R",
+    "corrected_screen_row": "......R.."
+  },
+  "frames": [
+    {
+      "file": "QQ20261202-141848.png",
+      "game_id": "g012",
+      "red_at_top": true,
+      "cells": "xAxxk..xx....a.....x...r.x...x.P.x..p.......p..B...B..x.......x.......x..........xxxxKxxxx",
+      "screen_rows": ["xxxxKxxxx", ".........", ".......x.", "x.......x", "..B...B..", "p.......p", "..x.P.x..", ".x...r.x.", "....a....", "xAxxk..xx"]
+    },
+    {
+      "file": "QQ20261202-141958.png",
+      "game_id": "g012",
+      "red_at_top": true,
+      "cells": "xAxx.k.xx....a.........r.x.....P....p.b...p.p..B......x.......x....B.P...b.....R.xxxxKxx.x",
+      "screen_rows": ["xxxxKxx.x", ".b.....R.", "....B.P..", "x.......x", "..B......", "p.b...p.p", "....P....", ".....r.x.", "....a....", "xAxx.k.xx"]
+    },
+    {
+      "file": "QQ20261202-143506.png",
+      "game_id": "g015",
+      "red_at_top": false,
+      "cells": "xxxxKxxxx..........x.....x.....x.x....P.C........c.p..x.x...B.xn...a..x..........xxxxkx.xx",
+      "screen_rows": ["xxxxkx.xx", ".........", "n...a..x.", "x.x...B.x", "....c.p..", "..P.C....", "....x.x..", ".x.....x.", ".........", "xxxxKxxxx"]
+    },
+    {
+      "file": "QQ20261202-143619.png",
+      "game_id": "g015",
+      "red_at_top": false,
+      "cells": "xx.xKxxxx.............N..x.......x....P.P...C....c.p..x.x...B.x....an..p.Bn.a....xxxxk...x",
+      "screen_rows": ["xxxxk...x", ".Bn.a....", "....an..p", "x.x...B.x", "....c.p..", "..P.P...C", "......x..", "....N..x.", ".........", "xx.xKxxxx"]
+    },
+    {
+      "file": "QQ20261202-143741.png",
+      "game_id": "g015",
+      "red_at_top": false,
+      "cells": "xx.xK.x.x.............N.Ax.......x....P.P..C....R..p..xnx.c.B.x....an..p.Ba.p....xxx.k...x",
+      "screen_rows": ["xxx.k...x", ".Ba.p....", "....an..p", "xnx.c.B.x", "...R..p..", "..P.P..C.", "......x..", "....N.Ax.", ".........", "xx.xK.x.x"]
+    },
+    {
+      "file": "QQ20261202-143926.png",
+      "game_id": "g015",
+      "red_at_top": false,
+      "cells": "xx.xK...x.............P.Ax.......x....P....C.......R..x.xa.PB.x...ap...p.Bn.p....xx..k.n.x",
+      "screen_rows": ["xx..k.n.x", ".Bn.p....", "...ap...p", "x.xa.PB.x", "......R..", "..P....C.", "......x..", "....P.Ax.", ".........", "xx.xK...x"]
+    }
+  ]
+}

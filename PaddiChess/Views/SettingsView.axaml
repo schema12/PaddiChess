@@ -87,6 +87,11 @@
             <Image x:Name="ExternalPreviewImage" Height="130" Stretch="Uniform" IsVisible="False"/>
           </Border>
           <TextBlock Text="自动识别棋子文字与红黑双方，支持不同客户端和皮肤；已识别样式用于加速，少数不确定棋子可直接修正。" Classes="muted" FontSize="11" TextWrapping="Wrap"/>
+          <Border Height="1" Background="#DFE6EF"/>
+          <TextBlock Text="揭棋识别模型" Classes="sectionTitle"/>
+          <CheckBox x:Name="JieqiWeb16Check" Content="揭棋模式使用电脑版网页专用 16 类模型" FontSize="12"
+                    ToolTip.Tip="仅影响揭棋接管模式。模型只输出统一暗子，红黑归属由揭棋规则代码确定，无法唯一确定的格子进入人工校对。默认关闭，不改变普通象棋和原17类实验路径。"/>
+          <TextBlock x:Name="JieqiModelStatusText" Classes="muted" FontSize="11" TextWrapping="Wrap"/>
           <local:SafeComboBox x:Name="ExternalSkinBox" HorizontalAlignment="Stretch"/>
           <TextBox x:Name="ExternalSkinNameBox" PlaceholderText="样式名称，如：木纹棋盘" Text="默认棋盘"/>
           <Button Content="学习已核对的完整开局" Click="Action_Click" Tag="{x:Static views:WorkspaceAction.ExternalLearnSkin}"/>

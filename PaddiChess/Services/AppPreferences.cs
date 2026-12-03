@@ -48,14 +48,22 @@ public sealed class AppPreferences
     /// samples for future model work. Local only; never uploaded anywhere.</summary>
     public bool JieqiSampleCollection { get; set; } = true;
     /// <summary>Use the phone-side v2 (C1) 17-class jieqi model instead of the
-    /// ordinary 16-class classifier for jieqi recognition. Default on: the 17-class
-    /// model has explicit face-down classes and is the model the phone app ships.</summary>
-    public bool JieqiUseV2Model { get; set; } = true;
+    /// ordinary 16-class classifier for jieqi recognition. Off by default: on the
+    /// Tiantian web client the model's mean top-1 confidence is only ~0.14 against a
+    /// 0.059 random baseline (55 screenshots), i.e. it does not transfer to the web
+    /// skin; enable only for experiments or after a web-finetuned model ships.</summary>
+    public bool JieqiUseV2Model { get; set; }
     /// <summary>Re-read a start-square cell as face-down when the model predicted the
-    /// revealed role of that square. The web client draws plain wood discs without the
-    /// phone's colour rings, so the model often guesses the start-square role instead of
-    /// a face-down piece; this restores those cells. On by default.</summary>
-    public bool JieqiRescueDarks { get; set; } = true;
+    /// revealed role of that square. This raises dark recall by overriding the network
+    /// with the start-square rule, so it hides rather than fixes the domain gap. Off by
+    /// default; only meaningful together with <see cref="JieqiUseV2Model"/>.</summary>
+    public bool JieqiRescueDarks { get; set; }
+    /// <summary>Use the PC/web-only 16-class jieqi model instead of the ordinary 16-class
+    /// classifier or the phone-side 17-class jieqi model. Off by default: it is an
+    /// opt-in mode and never changes normal xiangqi or the 17-class experimental path.
+    /// The model emits a unified face-down class; red/black side is resolved by
+    /// AB-JChess rules, and ambiguous cells are routed to human confirmation.</summary>
+    public bool JieqiUseWeb16Model { get; set; }
     public string LlmBaseUrl { get; set; } = "";
     public string LlmModel { get; set; } = "";
     public string RedLlmBaseUrl { get; set; } = "";

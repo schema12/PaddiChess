@@ -8,7 +8,7 @@
       "PaddiXiangqi.Engine": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )"
         }
       }
     }

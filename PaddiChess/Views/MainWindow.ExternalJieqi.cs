@@ -110,15 +110,35 @@ public partial class MainWindow
             var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
                 ?? throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-            var read = _preferences.JieqiUseV2Model
-                ? await JieqiBoardClassifier.ReadV2Async(pixels, geometry, detectOrientation: false,
-                    _preferences.JieqiRescueDarks, _externalPermissionLifetime.Token)
-                : await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
-                    _externalPermissionLifetime.Token);
-            Dispatcher.UIThread.Post(() => ExternalStatusText.Text = "[揭棋] 校对识别完成，请确认局面与吃子信息。");
+            // Path selection is explicit and exclusive: Web16 > V2 > ordinary.
+            // A missing or invalid Web16 model throws (no silent fallback to the
+            // ordinary model, whose 'x' means something else entirely).
+            JieqiRead read;
+            var web16 = _preferences.JieqiUseWeb16Model;
+            try
+            {
+                read = web16
+                    ? await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: false,
+                        _externalPermissionLifetime.Token)
+                    : _preferences.JieqiUseV2Model
+                        ? await JieqiBoardClassifier.ReadV2Async(pixels, geometry, detectOrientation: false,
+                            _preferences.JieqiRescueDarks, _externalPermissionLifetime.Token)
+                        : await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
+                            _externalPermissionLifetime.Token);
+            }
+            catch (IOException ex) when (web16)
+            {
+                ExternalStatusText.Text = "电脑版揭棋模型加载失败：" + ex.Message + "（未回退到普通象棋模型）";
+                return;
+            }
+            var modelName = web16 ? JieqiBoardClassifierWeb16.ModelName
+                : _preferences.JieqiUseV2Model ? "phone v2 17-class (experimental)"
+                : "ordinary xiangqi 16-class";
+            Dispatcher.UIThread.Post(() => ExternalStatusText.Text =
+                $"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
             var restored = LoadJieqiPersistence(target.Id);
             var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
-                restored?.RedCaptures, restored?.BlackCaptures);
+                restored?.RedCaptures, restored?.BlackCaptures, modelName);
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
             if (result is null) { ExternalStatusText.Text = "已取消揭棋连接。"; return; }
 
@@ -132,12 +152,15 @@ public partial class MainWindow
                 _ = _jieqiSamples.SaveAsync(new JieqiSample(frame.Png,
                     JieqiBoardClassifier.BoardFen(read.ToBoard()), result.Fen.Split(' ')[0],
                     corrections, read.Uncertain.Count, read.Error,
-                    _preferences.JieqiUseV2Model ? JieqiBoardClassifierV2.ModelSha256 : LocalBoardClassifier.ModelSha256, result.CapturesSummary, DateTime.Now));
+                    web16 ? JieqiBoardClassifierWeb16.ModelSha256
+                        : _preferences.JieqiUseV2Model ? JieqiBoardClassifierV2.ModelSha256
+                        : LocalBoardClassifier.ModelSha256, result.CapturesSummary, DateTime.Now));
             }
 
             _jieqiEngine ??= new JieqiEngineClient();
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
-                useV2Model: _preferences.JieqiUseV2Model, rescueDarks: _preferences.JieqiRescueDarks);
+                useV2Model: _preferences.JieqiUseV2Model, rescueDarks: _preferences.JieqiRescueDarks,
+                useWeb16Model: web16);
             session.PhaseChanged += (_, status) => Dispatcher.UIThread.Post(() =>
                 ExternalStatusText.Text = $"[揭棋] {status}");
             var fields = result.Fen.Split(' ');

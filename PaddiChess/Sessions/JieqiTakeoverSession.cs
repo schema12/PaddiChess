@@ -65,13 +65,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
     public JieqiTakeoverSession(IExternalDesktop desktop, IJieqiEngine engine,
         Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null,
-        bool useV2Model = true, bool rescueDarks = true)
+        bool useV2Model = false, bool rescueDarks = false, bool useWeb16Model = false)
     {
         _desktop = desktop;
         _engine = engine;
-        _read = fullReader ?? ((pixels, ct) => useV2Model
-            ? JieqiBoardClassifier.ReadV2Async(pixels, _calibration!, false, rescueDarks, ct)
-            : JieqiBoardClassifier.ReadAsync(pixels, _calibration!, false, ct));
+        // Model precedence is explicit: Web16 > V2 > ordinary. Enabling one mode
+        // never silently changes the behaviour of the other two.
+        _read = fullReader ?? ((pixels, ct) => useWeb16Model
+            ? JieqiBoardClassifier.ReadWeb16Async(pixels, _calibration!, detectOrientation: false, ct)
+            : useV2Model
+                ? JieqiBoardClassifier.ReadV2Async(pixels, _calibration!, false, rescueDarks, ct)
+                : JieqiBoardClassifier.ReadAsync(pixels, _calibration!, false, ct));
     }
 
     private void SetPhase(JieqiPhase phase, string status)

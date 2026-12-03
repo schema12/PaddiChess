@@ -245,30 +245,30 @@
       "PaddiXiangqi.Engine": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )"
         }
       },
       "PaddiXiangqi.External": {
         "type": "Project",
         "dependencies": {
           "Microsoft.ML.OnnxRuntime.Managed": "[1.24.4, )",
-          "PaddiXiangqi.Core": "[1.0.4, )",
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
           "SkiaSharp": "[3.119.4, )"
         }
       },
       "PaddiXiangqi.Services": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )",
-          "PaddiXiangqi.Engine": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Engine": "[1.0.19-beta.1, )"
         }
       },
       "PaddiXiangqi.Sessions": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )",
-          "PaddiXiangqi.Engine": "[1.0.4, )",
-          "PaddiXiangqi.External": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Engine": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.External": "[1.0.19-beta.1, )"
         }
       }
     },

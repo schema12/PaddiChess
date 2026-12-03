@@ -92,6 +92,80 @@ public static class JieqiBoardClassifier
             prediction.Confidence, prediction.RedAtTop);
     }
 
+    /// <summary>
+    /// Reads a frame with the PC/web-only 16-class jieqi model. This is a separate
+    /// model from both the ordinary xiangqi 16-class classifier and the phone-side
+    /// 17-class jieqi model; it is only used when the user explicitly opts in.
+    /// </summary>
+    public static async Task<JieqiRead> ReadWeb16Async(CapturedPixels pixels, BoardCalibration geometry,
+        bool detectOrientation, CancellationToken ct)
+    {
+        var prediction = await JieqiBoardClassifierWeb16.ReadAsync(pixels, geometry, detectOrientation, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return MapWeb16(prediction);
+    }
+
+    /// <summary>
+    /// Maps a Web16 prediction onto a jieqi board. Revealed pieces and empty cells are
+    /// taken directly. A unified dark 'x' is routed by <see cref="JieqiGame.DarkRole"/>:
+    /// only a square that is a start square for exactly one side can hold a face-down
+    /// piece, and that side determines the AB-JChess X/x glyph. Ambiguous or impossible
+    /// dark cells become uncertain/empty and are never guessed or silently imported.
+    /// </summary>
+    public static JieqiRead MapWeb16(JieqiBoardClassifierWeb16.Prediction prediction)
+    {
+        var board = new char[10, 9];
+        var uncertain = new List<Square>();
+        var darks = new List<Square>();
+        var rejectedDarks = new List<Square>();
+        for (var i = 0; i < 90; i++)
+        {
+            var square = new Square(i % 9, i / 9);
+            var piece = prediction.Pieces[i];
+            var confidence = prediction.Confidence[i];
+            var lowConfidence = !double.IsFinite(confidence) ||
+                                confidence < JieqiBoardClassifierWeb16.MinimumConfidence;
+
+            if (piece == 'x')
+            {
+                var redRole = JieqiGame.DarkRole(square, true);
+                var blackRole = JieqiGame.DarkRole(square, false);
+                var redOnly = redRole != '\0' && blackRole == '\0';
+                var blackOnly = blackRole != '\0' && redRole == '\0';
+                if (redOnly || blackOnly)
+                {
+                    board[square.Rank, square.File] = redOnly ? 'X' : 'x';
+                    darks.Add(square);
+                    if (lowConfidence) uncertain.Add(square);
+                }
+                else
+                {
+                    // Rule conflict or impossible position. Never turn a dark into a
+                    // revealed piece, an empty cell, or an arbitrarily chosen side.
+                    board[square.Rank, square.File] = '\0';
+                    uncertain.Add(square);
+                    rejectedDarks.Add(square);
+                }
+                continue;
+            }
+
+            if (piece == '.')
+            {
+                board[square.Rank, square.File] = '\0';
+            }
+            else
+            {
+                board[square.Rank, square.File] = piece;
+            }
+            if (lowConfidence) uncertain.Add(square);
+        }
+        var problem = ValidateBoard(board);
+        return new JieqiRead(BoardFen(board), uncertain.OrderBy(s => s.Rank * 9 + s.File).ToArray(),
+            1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(0).Min(), problem,
+            darks.OrderBy(s => s.Rank * 9 + s.File).ToArray(), prediction.Confidence,
+            prediction.RedAtTop, rejectedDarks.OrderBy(s => s.Rank * 9 + s.File).ToArray());
+    }
+
     /// <summary>Maps a raw model prediction onto a jieqi board with dark-piece routing.</summary>
     public static JieqiRead Map(LocalBoardClassifier.Prediction prediction, BoardCalibration geometry, CapturedPixels? pixels = null)
     {
@@ -228,8 +302,11 @@ public sealed record JieqiRead(
     string? Problem,
     IReadOnlyList<Square> Darks,
     double[] Confidence,
-    bool RedAtTop)
+    bool RedAtTop,
+    IReadOnlyList<Square>? RejectedDarks = null)
 {
+    /// <summary>Web16 dark cells that the rule engine could not uniquely assign to a side.</summary>
+    public IReadOnlyList<Square> Rejected => RejectedDarks ?? [];
     public bool Confident => Uncertain.Count == 0 && Problem == null;
 
     public char[,] ToBoard()

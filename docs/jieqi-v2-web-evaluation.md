@@ -204,10 +204,18 @@
 | `PaddiChess/External/JieqiRecognition.cs` | 新增 `ReadV2Async` / `MapV2`(含暗子补救) |
 | `PaddiChess/Assets/Recognition/jieqi17-v2.onnx` | 新增:v2 模型(31.3MB,SHA256 校验) |
 | `PaddiChess/Assets/Recognition/JIEQI-V2-SOURCE.md` | 新增:模型来源与验收记录 |
-| `PaddiChess/Services/AppPreferences.cs` | 新增 `JieqiUseV2Model`、`JieqiRescueDarks`(默认开启) |
+| `PaddiChess/Services/AppPreferences.cs` | 新增 `JieqiUseV2Model`、`JieqiRescueDarks`(**默认关闭**,需手动开启) |
 | `PaddiChess/Sessions/JieqiTakeoverSession.cs` | 会话默认使用 v2 读取器 |
 | `PaddiChess/Views/MainWindow.ExternalJieqi.cs` | 初始识别与样本记录走 v2 |
 | `PaddiChess.Tests/JieqiTakeoverTests.cs` | 新增 5 个 v2 映射测试 |
 | `PaddiChess/Packaging/runtime-assets.json` | 注册 v2 模型 SHA256 |
 
-**普通象棋 16 类路径完全未改动**;v2 仅在揭棋模式启用,可通过偏好关闭回退。
+**普通象棋 16 类路径完全未改动**;v2 在揭棋模式下需手动开启(偏好 `JieqiUseV2Model`,默认关闭),
+未开启时揭棋模式沿用原 16 类分类器 + 结构暗子推断。
+
+### 6.1 默认关闭的理由
+
+用 55 张真实网页截图测得:暗子格平均 top-1 置信度 **0.136**(中位数 0.142),明子格 0.128,
+而 17 类随机基线为 0.059。置信度接近随机说明模型对网页皮肤是**整体域不适应**,
+不是个别格子判断错误。此时启用 v2 只会让校对窗口出现更多低置信度格子;`JieqiRescueDarks` 虽能把暗子检出刷到 100%,但那是用起始格规则覆盖网络输出,
+属于掩盖症状而非修复。两者均默认关闭,待网页数据微调的模型验证通过后再切换默认值。
