@@ -24,8 +24,11 @@ public sealed class BoardView : Control
     private static readonly Dictionary<string, IBrush> Brushes = [];
     private static readonly Dictionary<(string Color, double Width), Pen> Pens = [];
     private static readonly Dictionary<(string Text, double Size, string Color, bool Bold), FormattedText> Texts = [];
-    private static readonly Dictionary<char, string> PieceLabels = "RNBAKCP rnbakcp".Where(c => c != ' ')
-        .ToDictionary(c => c, c => XiangqiGame.DisplayBoardPiece(c).ToString());
+    // Revealed pieces plus the two jieqi face-down glyphs (X/x). Dark pieces use
+    // a neutral disc and the shared "暗" label so a jieqi SetupBoard never throws
+    // KeyNotFoundException while rendering a unified dark piece.
+    private static readonly Dictionary<char, string> PieceLabels = "RNBAKCPXrnbakcpx"
+        .ToDictionary(c => c, c => c is 'X' or 'x' ? "暗" : XiangqiGame.DisplayBoardPiece(c).ToString());
     private static readonly Pen RecommendationArrowPen = CreateArrowPen("#C73179C6", 3.2);
     private static readonly Pen ResponseArrowPen = CreateArrowPen("#C7C6555B", 3.2);
     private static readonly Pen SecondaryRecommendationArrowPen = CreateArrowPen("#833179C6", 2.2);
@@ -417,11 +420,12 @@ public sealed class BoardView : Control
 
     private static void DrawPiece(DrawingContext context, Point center, char piece, bool selected, double lift = 0)
     {
-        var red = XiangqiGame.IsRed(piece);
+        var dark = piece is 'X' or 'x';
+        var red = !dark && XiangqiGame.IsRed(piece);
         context.DrawEllipse(Brush("#39553B29"), null, new Point(center.X + 2, center.Y + 4 + lift), 26 + lift * .25, 26 + lift * .25);
-        context.DrawEllipse(Brush(red ? "#9F3338" : "#232D34"),
-            CachedPen(red ? "#7D252A" : "#11191E", 1.7), center, 25, 25);
-        context.DrawEllipse(null, CachedPen(red ? "#E59A8D" : "#778087", 1.3), center, 20.5, 20.5);
+        context.DrawEllipse(Brush(dark ? "#6B5B49" : red ? "#9F3338" : "#232D34"),
+            CachedPen(dark ? "#4A3E32" : red ? "#7D252A" : "#11191E", 1.7), center, 25, 25);
+        context.DrawEllipse(null, CachedPen(dark ? "#8B7A64" : red ? "#E59A8D" : "#778087", 1.3), center, 20.5, 20.5);
         DrawCentered(context, PieceLabels[piece],
             new Point(center.X, center.Y - 1), 30, "#FFF9EE", true);
         if (selected) context.DrawEllipse(null, CachedPen("#3F9EFF", 3.5), center, 29, 29);
