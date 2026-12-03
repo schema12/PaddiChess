@@ -152,6 +152,28 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
+    /// <summary>
+    /// Override the side to move after connecting. The ordinary-chess "轮到红方/黑方"
+    /// buttons never affected the jieqi game (they bail out on !_externalLinked), so a
+    /// wrong turn from the review window left the takeover loop waiting forever.
+    /// Rebuilds the game from its current FEN with the flipped side and refreshes the
+    /// pixel tracker baseline so the next StepAsync can reach the engine search.
+    /// </summary>
+    public void SetTurn(bool redToMove)
+    {
+        if (_game is null || _lastStable is null || _calibration is null) return;
+        var fen = _game.CurrentFen();
+        var fields = fen.Split(' ');
+        if (fields.Length < 5) return;
+        fields[1] = redToMove ? "w" : "b";
+        _game.LoadFen(string.Join(' ', fields));
+        _tracker = new JieqiBoardTracker(_lastStable, _game);
+        _pendingBaseMove = null;
+        SetPhase(JieqiPhase.Observing, redToMove ? "轮到红方" : "轮到黑方");
+        Log("turn", redToMove ? "轮到红方" : "轮到黑方");
+        StateChanged?.Invoke();
+    }
+
     /// <summary>Runs the takeover loop until cancelled or the game ends.</summary>
     public async Task RunAsync(CancellationToken ct)
     {

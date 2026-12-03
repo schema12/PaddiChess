@@ -133,6 +133,16 @@ public partial class MainWindow
         ExternalTurnBox.SelectionChanged += (_, _) =>
         {
             if (_externalChangingTurn) return;
+            // Jieqi has its own game; the ordinary-chess turn logic below does nothing.
+            // Apply the selected side to the live jieqi session so the takeover loop
+            // stops waiting for the wrong side to move.
+            if (_jieqiSession is not null && ExternalTurnBox.SelectedIndex >= 0)
+            {
+                _jieqiSession.SetTurn(ExternalTurnBox.SelectedIndex == 0);
+                ExternalStatusText.Text = ExternalTurnBox.SelectedIndex == 0
+                    ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方";
+                return;
+            }
             if (_externalLinked && !_externalTurnKnown && _game.Ply == 0)
             {
                 ConfirmExternalTurn(ExternalTurnBox.SelectedIndex == 0, "已手动指定行棋方", manual: true);
@@ -247,8 +257,17 @@ public partial class MainWindow
     }
     private void ExternalChooseTurn_Click(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || !_externalLinked || _externalTracker == null) return;
-        ConfirmExternalTurn((string?)button.Tag == "red", "已手动指定行棋方", manual: true);
+        if (sender is not Button button) return;
+        var red = (string?)button.Tag == "red";
+        // Jieqi takeover keeps its own game; the ordinary-chess path bails out below.
+        if (_jieqiSession is not null)
+        {
+            _jieqiSession.SetTurn(red);
+            ExternalStatusText.Text = red ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方";
+            return;
+        }
+        if (!_externalLinked || _externalTracker == null) return;
+        ConfirmExternalTurn(red, "已手动指定行棋方", manual: true);
     }
     private void ExternalShowAnalysis_Click(object? sender, RoutedEventArgs e) => MainTabs.SelectedIndex = 0;
     private void ExternalSelectModel_Click(object? sender, RoutedEventArgs e) => MainTabs.SelectedIndex = 2;
