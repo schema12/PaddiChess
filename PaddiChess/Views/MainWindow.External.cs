@@ -127,6 +127,13 @@ public partial class MainWindow
         ExternalSideBox.SelectionChanged += (_, _) =>
         {
             if (!_externalChangingSide) ExternalAutoSideCheck.IsChecked = false;
+            // Jieqi takeover controls its own side; mirror the "接管" selector into it.
+            if (_jieqiSession is not null && ExternalSideBox.SelectedIndex >= 0)
+            {
+                _jieqiSession.SetControllerSide(ExternalSideBox.SelectedIndex == 0);
+                ExternalStatusText.Text = ExternalSideBox.SelectedIndex == 0
+                    ? "[揭棋] 已切换为接管红方" : "[揭棋] 已切换为接管黑方";
+            }
             UpdateExternalModelLabel();
         };
         ExternalAutoSideCheck.IsCheckedChanged += (_, _) => SelectLowerExternalSide();

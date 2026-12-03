@@ -167,6 +167,19 @@ public partial class MainWindow
             await session.ConnectAsync(target, geometry, result.ControllerRed, redToMove, pool, settings,
                 _externalPermissionLifetime.Token, correctedFen: result.Fen);
             _jieqiSession = session;
+            // The review window's ControllerBox/TurnBox are the source of truth used by
+            // ConnectAsync. Mirror them into the main-window selectors so the UI matches
+            // the live session and later manual changes take effect.
+            _externalChangingSide = true;
+            _externalChangingTurn = true;
+            try
+            {
+                ExternalSideBox.SelectedIndex = result.ControllerRed ? 0 : 1;
+                ExternalTurnBox.SelectedIndex = redToMove ? 0 : 1;
+                ExternalAutoTurnCheck.IsChecked = true;
+                ExternalAutoSideCheck.IsChecked = false;
+            }
+            finally { _externalChangingSide = false; _externalChangingTurn = false; }
             SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
             session.StateChanged += () => Dispatcher.UIThread.Post(() =>
             {

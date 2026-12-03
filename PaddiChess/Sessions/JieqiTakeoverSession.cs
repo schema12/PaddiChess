@@ -174,6 +174,19 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
+    /// <summary>
+    /// Change which side the takeover controls after connecting. The main-window
+    /// "接管" selector only updated ordinary-chess state; the jieqi session kept the
+    /// side chosen in the review window, so a mismatch left StepAsync waiting forever.
+    /// </summary>
+    public void SetControllerSide(bool controllerRed)
+    {
+        _controllerRed = controllerRed;
+        SetPhase(JieqiPhase.Observing, controllerRed ? "接管红方" : "接管黑方");
+        Log("side", controllerRed ? "接管红方" : "接管黑方");
+        StateChanged?.Invoke();
+    }
+
     /// <summary>Runs the takeover loop until cancelled or the game ends.</summary>
     public async Task RunAsync(CancellationToken ct)
     {
