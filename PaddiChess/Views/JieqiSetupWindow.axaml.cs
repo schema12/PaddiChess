@@ -1,6 +1,5 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -13,192 +12,310 @@ public sealed record JieqiSetupResult(string Fen, bool ControllerRed, int ThinkS
     bool SaveSamples, string CapturesSummary, JieqiCaptureState RedCaptures, JieqiCaptureState BlackCaptures);
 
 /// <summary>
-/// Takeover confirmation for jieqi mode: shows what recognition found (revealed pieces,
-/// face-down candidates, uncertain cells), lets the user correct every cell, record
-/// captured pieces (including unknown-identity darks), derives the identity pools from
-/// board minus captures, and refuses inconsistent states before the engine starts.
+/// Jieqi review window. Layout and controls mirror ExternalPositionEditorWindow
+/// (ordinary-chess review): status / tool row / original image + board / shared piece
+/// palette / capture chips / actions. Additions: one unified dark token, double-tap to
+/// erase, DarkRole-based dark resolution, and jieqi-specific validation.
+/// Capture chips use desktop gestures: left-click +1 (wrap to 0 at cap), right-click -1.
 /// </summary>
 public partial class JieqiSetupWindow : Window
 {
-    private char[,] _board;
-    private readonly HashSet<Square> _uncertain = [];
-    private static readonly (char Type, string Label)[] RedPieces = [('R', "俥"), ('N', "傌"), ('B', "相"), ('A', "仕"), ('C', "炮"), ('P', "兵")];
-    private static readonly (char Type, string Label)[] BlackPieces = [('r', "車"), ('n', "馬"), ('b', "象"), ('a', "士"), ('c', "砲"), ('p', "卒")];
+    private sealed class CaptureChip
+    {
+        public char Piece;           // revealed piece char, or '\0' for dark
+        public int Value;
+        public int Max;
+        public Border Badge = null!;
+        public TextBlock Count = null!;
+        public Border Root = null!;
+    }
 
-    // Parameterless construction supports the Avalonia designer/runtime XAML loader.
+    private readonly PositionEditorState _editor;
+    private readonly HashSet<Square> _uncertain = [];
+    private readonly Dictionary<char, CaptureChip> _redChips = [];
+    private readonly Dictionary<char, CaptureChip> _blackChips = [];
+    private readonly CaptureChip _redDarkChip = new() { Piece = '\0', Max = 15 };
+    private readonly CaptureChip _blackDarkChip = new() { Piece = '\0', Max = 15 };
+    private const char DarkToken = '\u0001';
+    private byte[]? _png;
+    private BoardCalibration? _geometry;
+    private bool _darkSelected;
+    private Square? _lastClicked;
+
+    // Pool order is R A C P N B (JieqiIdentityPool.PoolOrder).
+    private static readonly char[] PoolOrder = "RACPNB".ToCharArray();
+
     public JieqiSetupWindow()
     {
         InitializeComponent();
-        _board = new char[10, 9];
+        _editor = new(new char[10, 9]);
+        WireCommon();
+        BuildCaptureChips();
     }
 
     public JieqiSetupWindow(JieqiRead read, bool suggestRedToMove, bool allowSampleCollection = true,
         JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null,
-        string? modelName = null)
+        string? modelName = null, byte[]? png = null, BoardCalibration? geometry = null)
     {
         InitializeComponent();
-        SampleCheck.IsEnabled = allowSampleCollection;
-        if (redCaptures is { } rc) { RedCapR.Value = rc.R; RedCapN.Value = rc.N; RedCapB.Value = rc.B;
-            RedCapA.Value = rc.A; RedCapC.Value = rc.C; RedCapP.Value = rc.P; RedCapUnknown.Value = rc.Unknown; }
-        if (blackCaptures is { } bc) { BlackCapR.Value = bc.R; BlackCapN.Value = bc.N; BlackCapB.Value = bc.B;
-            BlackCapA.Value = bc.A; BlackCapC.Value = bc.C; BlackCapP.Value = bc.P; BlackCapUnknown.Value = bc.Unknown; }
-        _board = read.ToBoard();
+        _png = png;
+        _geometry = geometry;
+        _editor = new(read.ToBoard());
         foreach (var square in read.Uncertain) _uncertain.Add(square);
+        if (redCaptures is { } rc) ApplyCaptures(_redChips, rc);
+        if (blackCaptures is { } bc) ApplyCaptures(_blackChips, bc);
+
+        var view = Board;
+        view.SetupBoard = _editor.Board;
+        view.Flipped = read.RedAtTop;
+        if (read.Uncertain.Count > 0) view.Selected = read.Uncertain[0];
         TurnBox.SelectedIndex = suggestRedToMove ? 0 : 1;
-        ThinkSlider.PropertyChanged += (_, e) =>
-        {
-            if (e.Property.Name == nameof(Slider.Value)) ThinkText.Text = $"{(int)ThinkSlider.Value} 秒";
-        };
-        foreach (var box in new NumericUpDown[] { RedCapR, RedCapN, RedCapB, RedCapA, RedCapC, RedCapP,
-            BlackCapR, BlackCapN, BlackCapB, BlackCapA, BlackCapC, BlackCapP, RedCapUnknown, BlackCapUnknown })
-            box.ValueChanged += (_, _) => RefreshPool();
-        BoardCanvas.PointerPressed += OnBoardClick;
-        UncertainText.Text = read.Uncertain.Count == 0
-            ? "识别结果无待确认格。"
-            : $"待确认格 {read.Uncertain.Count} 个（橙色圈标记），请逐个修正后再确认。";
+        SampleCheck.IsEnabled = allowSampleCollection;
         if (!string.IsNullOrEmpty(modelName)) ModelText.Text = $"识别模型：{modelName}";
-        if (read.Rejected.Count > 0)
-            ProblemText.Text = $"规则拒识暗子 {read.Rejected.Count} 格（暗子红黑无法唯一确定，已按空位处理，必须人工确认）。";
-        RenderBoard();
-        RefreshPool();
+        Validation.Text = read.Rejected.Count > 0
+            ? $"规则拒识暗子 {read.Rejected.Count} 格（红黑无法唯一确定，已按空位处理，必须人工确认）。"
+            : "";
+        EditorStatus.Text = read.Uncertain.Count == 0
+            ? "识别结果无待确认格，可直接核对吃子信息后采用。"
+            : $"有 {read.Uncertain.Count} 个待确认格（橙色圈标记），请逐格修正。";
+
+        if (_png is not null)
+        {
+            Preview.SetImage(_png);
+            if (_geometry is not null) Preview.Set(_geometry);
+            NoImage.IsVisible = false;
+        }
+        else NoImage.IsVisible = true;
+
+        WireCommon();
+        BuildCaptureChips();
+        view.SquareClicked += OnBoardClick;
+        view.DoubleTapped += OnBoardDoubleTapped;
+        RefreshStatus();
+        SyncTool();
     }
 
-    private static string Glyph(char piece) => char.ToUpperInvariant(piece) switch
+    private void WireCommon()
     {
-        'R' => char.IsUpper(piece) ? "俥" : "車", 'N' => char.IsUpper(piece) ? "傌" : "馬",
-        'B' => char.IsUpper(piece) ? "相" : "象", 'A' => char.IsUpper(piece) ? "仕" : "士",
-        'C' => char.IsUpper(piece) ? "炮" : "砲", 'P' => char.IsUpper(piece) ? "兵" : "卒",
-        'K' => char.IsUpper(piece) ? "帥" : "將", _ => "?"
-    };
-
-    private void RenderBoard()
-    {
-        var canvas = BoardCanvas;
-        canvas.Children.Clear();
-        var dx = canvas.Width / 9; var dy = canvas.Height / 10;
-        var grid = new Pen(new SolidColorBrush(Color.FromRgb(128, 92, 52)), 1.2);
-        for (var f = 0; f < 9; f++) canvas.Children.Add(new Line { StartPoint = new Point((f + 0.5) * dx, 0), EndPoint = new Point((f + 0.5) * dx, canvas.Height), Stroke = grid.Brush, StrokeThickness = 1.2 });
-        for (var r = 0; r < 10; r++) canvas.Children.Add(new Line { StartPoint = new Point(0, (r + 0.5) * dy), EndPoint = new Point(canvas.Width, (r + 0.5) * dy), Stroke = grid.Brush, StrokeThickness = 1.2 });
-        for (var r = 0; r < 10; r++) for (var f = 0; f < 9; f++)
+        Palette.Attach(_editor);
+        MoveButton.Click += (_, _) => { _editor.SelectMove(); SyncTool(); };
+        EraseButton.Click += (_, _) => { _editor.SelectErase(); SyncTool(); };
+        UndoButton.Click += (_, _) => { _editor.Undo(); SyncBoard(); };
+        ClearButton.Click += (_, _) => { _editor.ClearKeepingKings(); SyncBoard(); };
+        DarkButton.Click += (_, _) =>
         {
-            var piece = _board[r, f];
-            var center = new Point((f + 0.5) * dx, (r + 0.5) * dy);
-            if (piece != '\0')
-            {
-                var dark = JieqiGame.IsDark(piece);
-                var brush = new SolidColorBrush(dark ? Color.FromRgb(96, 74, 52)
-                    : char.IsUpper(piece) ? Color.FromRgb(170, 42, 50) : Color.FromRgb(32, 40, 45));
-                canvas.Children.Add(new Ellipse { Width = dx * .55, Height = dy * .44, Margin = new Thickness(center.X - dx * .275, center.Y - dy * .22, 0, 0), Fill = brush });
-                if (!dark)
-                    canvas.Children.Add(new TextBlock
-                    {
-                        Text = Glyph(piece), Foreground = Brushes.White, FontSize = 16, FontWeight = FontWeight.Bold,
-                        Margin = new Thickness(center.X - 9, center.Y - 12, 0, 0)
-                    });
-            }
-            if (_uncertain.Contains(new Square(f, r)))
-                canvas.Children.Add(new Ellipse
-                {
-                    Width = dx * .62, Height = dy * .5,
-                    Margin = new Thickness(center.X - dx * .31, center.Y - dy * .25, 0, 0),
-                    Stroke = new SolidColorBrush(Color.FromRgb(230, 145, 30)), StrokeThickness = 2.2
-                });
+            _darkSelected = true;
+            ToolHint.Text = "已选暗子：点击棋盘起始格放置；红黑由揭棋规则按坐标确定，无法确定时拒识。";
+        };
+        StandardButton.Click += (_, _) => StandardOpening();
+        TurnButton.Click += (_, _) => TurnBox.SelectedIndex = TurnBox.SelectedIndex == 0 ? 1 : 0;
+        CancelButton.Click += (_, _) => Close(null);
+        ConfirmButton.Click += Confirm;
+    }
+
+    // ---- capture chips (desktop gesture: left +1 / right -1) ----
+    private void BuildCaptureChips()
+    {
+        BuildRow(RedCapturesPanel, _redChips, black: true);   // red side captured black pieces
+        BuildRow(BlackCapturesPanel, _blackChips, black: false); // black side captured red pieces
+        BuildDarkChip(DarkCapturesPanel, _redDarkChip, "红暗子");
+        BuildDarkChip(DarkCapturesPanel, _blackDarkChip, "黑暗子");
+        RefreshAllChips();
+    }
+
+    private void BuildRow(WrapPanel host, Dictionary<char, CaptureChip> map, bool black)
+    {
+        foreach (var type in PoolOrder)
+        {
+            var piece = black ? char.ToLowerInvariant(type) : type; // captured colour is opponent's
+            var chip = new CaptureChip { Piece = piece, Max = JieqiIdentityPool.InitialCount(type) };
+            AddChip(host, chip, $"{(black ? "黑方被吃" : "红方被吃")} {XiangqiGame.DisplayBoardPiece(piece)} · 左键+1 / 右键-1");
+            map[type] = chip;
         }
     }
 
-    private void OnBoardClick(object? sender, PointerPressedEventArgs e)
+    private void BuildDarkChip(WrapPanel host, CaptureChip chip, string label)
     {
-        var point = e.GetCurrentPoint(BoardCanvas);
-        var dx = BoardCanvas.Width / 9; var dy = BoardCanvas.Height / 10;
-        var file = (int)(point.Position.X / dx); var rank = (int)(point.Position.Y / dy);
-        if (file is < 0 or > 8 || rank is < 0 or > 9) return;
-        var square = new Square(file, rank);
-        char value;
-        if (ToolDark.IsChecked == true)
+        AddChip(host, chip, $"{label} · 左键+1 / 右键-1", dark: true);
+    }
+
+    private void AddChip(WrapPanel host, CaptureChip chip, string tip, bool dark = false)
+    {
+        var icon = new PieceIcon { Width = 40, Height = 40, Piece = dark ? 'X' : chip.Piece };
+        if (dark) icon.Opacity = .55;
+        var count = new TextBlock { Text = "0", FontSize = 11, FontWeight = FontWeight.Bold,
+            Foreground = Brushes.White, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+        var badge = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Color.Parse("#9F3338")), HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top, Margin = new Thickness(0, -4, -4, 0),
+            IsVisible = false, Child = count };
+        var root = new Border { Width = 46, Height = 46, Margin = new Thickness(0, 2, 10, 2),
+            Cursor = new Cursor(StandardCursorType.Hand) };
+        Avalonia.Controls.ToolTip.SetTip(root, tip);
+        var grid = new Grid();
+        grid.Children.Add(icon);
+        grid.Children.Add(badge);
+        root.Child = grid;
+        root.PointerPressed += (_, e) =>
         {
-            var role = JieqiGame.DarkRole(square, true) != '\0' ? 'X' : JieqiGame.DarkRole(square, false) != '\0' ? 'x' : '\0';
+            var inc = e.GetCurrentPoint(root).Properties.IsLeftButtonPressed;
+            var dec = e.GetCurrentPoint(root).Properties.IsRightButtonPressed;
+            if (inc) chip.Value = chip.Value >= chip.Max ? 0 : chip.Value + 1;
+            else if (dec) chip.Value = Math.Max(0, chip.Value - 1);
+            else return;
+            RefreshChip(chip);
+            RefreshStatus();
+        };
+        chip.Root = root; chip.Badge = badge; chip.Count = count;
+        host.Children.Add(root);
+    }
+
+    private static void RefreshChip(CaptureChip chip)
+    {
+        chip.Count.Text = chip.Value.ToString();
+        chip.Badge.IsVisible = chip.Value > 0;
+    }
+
+    private void RefreshAllChips()
+    {
+        foreach (var chip in _redChips.Values.Concat(_blackChips.Values).Append(_redDarkChip).Append(_blackDarkChip))
+            RefreshChip(chip);
+    }
+
+    private static void ApplyCaptures(Dictionary<char, CaptureChip> map, JieqiCaptureState state)
+    {
+        foreach (var c in PoolOrder)
+        {
+            var n = c switch { 'R' => state.R, 'N' => state.N, 'B' => state.B, 'A' => state.A, 'C' => state.C, 'P' => state.P, _ => 0 };
+            if (map.TryGetValue(c, out var chip)) chip.Value = Math.Clamp(n, 0, chip.Max);
+        }
+    }
+
+    private void OnBoardDoubleTapped(object? sender, RoutedEventArgs e)
+    {
+        if (_lastClicked is not { } square) return;
+        _editor.SelectErase();
+        _editor.Click(square);
+        _uncertain.Remove(square);
+        SyncBoard();
+    }
+
+    private void OnBoardClick(Square square)
+    {
+        _lastClicked = square;
+        if (_darkSelected)
+        {
+            var role = JieqiGame.DarkRole(square, true) != '\0' ? 'X'
+                : JieqiGame.DarkRole(square, false) != '\0' ? 'x' : '\0';
             if (role == '\0')
             {
-                ProblemText.Text = "暗子只能放在本方起始格（揭棋规则）。";
+                Validation.Text = "暗子只能放在本方起始格；该格无法唯一确定红黑，已拒识。";
                 return;
             }
-            value = role;
+            _editor.Board[square.Rank, square.File] = role;
+            _darkSelected = false;
         }
-        else if (ToolEmpty.IsChecked == true) value = '\0';
-        else if (ToolRed.IsChecked == true) value = RedPieces[RedPieceBox.SelectedIndex].Type;
-        else value = BlackPieces[BlackPieceBox.SelectedIndex].Type;
-        _board[rank, file] = value;
+        else _editor.Click(square);
         _uncertain.Remove(square);
-        ProblemText.Text = "";
-        RenderBoard();
-        RefreshPool();
+        SyncBoard();
     }
 
-    private static int CapInt(NumericUpDown box) => (int)(box.Value ?? 0m);
+    private void StandardOpening()
+    {
+        var board = new char[10, 9];
+        const string back = "RNBAKABNR";
+        for (var f = 0; f < 9; f++)
+        {
+            board[9, f] = back[f];
+            board[0, f] = char.ToLowerInvariant(back[f]);
+            if (f is 1 or 7) { board[7, f] = 'C'; board[2, f] = 'c'; }
+            if (f % 2 == 0) { board[6, f] = 'P'; board[3, f] = 'p'; }
+        }
+        _editor.ReplaceBoard(board);
+        SyncBoard();
+        ToolHint.Text = "已按标准揭棋开局摆子（将帅明置，其余为暗子起始格）。";
+    }
+
+    private void SyncBoard()
+    {
+        Board.SetupBoard = _editor.Board;
+        Board.Selected = _uncertain.Count > 0 ? _uncertain.First() : null;
+        Board.Refresh();
+        RefreshStatus();
+    }
+
+    private void SyncTool()
+    {
+        ToolHint.Text = _editor.Tool switch
+        {
+            PositionEditorTool.Place => $"正在放置 {XiangqiGame.DisplayBoardPiece(_editor.PlacementPiece)}：点击格子连续放置。",
+            PositionEditorTool.Erase => "擦除工具：点击棋子移除；也可直接双击格子。",
+            _ => "选择/移动：先点棋子，再点目标格。",
+        };
+        RefreshStatus();
+    }
 
     private JieqiIdentityPool ComputedPool()
     {
-        var pool = new JieqiIdentityPool { Red = [2, 2, 2, 5, 2, 2], Black = [2, 2, 2, 5, 2, 2] };
-        for (var r = 0; r < 10; r++) for (var f = 0; f < 9; f++)
+        var pool = new JieqiIdentityPool();
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
         {
-            var piece = _board[r, f];
+            var piece = _editor.Board[r, f];
             if (piece == '\0' || JieqiGame.IsDark(piece)) continue;
-            pool.Deduct(char.IsUpper(piece), char.ToUpperInvariant(piece));
+            pool.Deduct(char.IsUpper(piece), piece);
         }
-        foreach (var (slot, box) in new[] { (0, RedCapR), (1, RedCapA), (2, RedCapC), (3, RedCapP), (4, RedCapN), (5, RedCapB) })
-            pool.Red[slot] = Math.Max(0, pool.Red[slot] - CapInt(box));
-        foreach (var (slot, box) in new[] { (0, BlackCapR), (1, BlackCapA), (2, BlackCapC), (3, BlackCapP), (4, BlackCapN), (5, BlackCapB) })
-            pool.Black[slot] = Math.Max(0, pool.Black[slot] - CapInt(box));
+        foreach (var type in PoolOrder)
+        {
+            var slot = JieqiIdentityPool.SlotOf(type);
+            pool.Red[slot] = Math.Max(0, pool.Red[slot] - ChipValue(_redChips, type));
+            pool.Black[slot] = Math.Max(0, pool.Black[slot] - ChipValue(_blackChips, type));
+        }
         return pool;
     }
 
+    private static int ChipValue(Dictionary<char, CaptureChip> map, char type)
+        => map.TryGetValue(type, out var chip) ? chip.Value : 0;
+
     private string? ConsistencyProblem()
     {
-        if (JieqiGame.FindKing(_board, true) is null || JieqiGame.FindKing(_board, false) is null)
+        if (JieqiGame.FindKing(_editor.Board, true) is null || JieqiGame.FindKing(_editor.Board, false) is null)
             return "棋盘必须各有一枚明置的红帅和黑将。";
-        if (JieqiGame.CountDark(_board, true) > 0 && ComputedPool().Total(true) < JieqiGame.CountDark(_board, true))
+        if (JieqiGame.CountDark(_editor.Board, true) > 0 && ComputedPool().Total(true) < JieqiGame.CountDark(_editor.Board, true))
             return "红方身份池少于棋盘上的红暗子数。";
-        if (JieqiGame.CountDark(_board, false) > 0 && ComputedPool().Total(false) < JieqiGame.CountDark(_board, false))
+        if (JieqiGame.CountDark(_editor.Board, false) > 0 && ComputedPool().Total(false) < JieqiGame.CountDark(_editor.Board, false))
             return "黑方身份池少于棋盘上的黑暗子数。";
-        var problem = JieqiBoardClassifier.ValidateBoard(_board);
+        var problem = JieqiBoardClassifier.ValidateBoard(_editor.Board);
         if (problem is not null) return problem;
         if (_uncertain.Count > 0) return $"还有 {_uncertain.Count} 个待确认格未处理。";
         return null;
     }
 
-    private void RefreshPool()
+    private void RefreshStatus()
     {
-        var pool = ComputedPool();
-        PoolText.Text = $"身份池：红 {RedPart(pool.Serialize())}　黑 {BlackPart(pool.Serialize())}" +
-            $"　（吃掉的未知暗子不参与扣减：红{RedCapUnknown.Value ?? 0} 黑{BlackCapUnknown.Value ?? 0}）";
+        var serialized = ComputedPool().Serialize().Split(' ');
+        PoolText.Text = $"身份池：红 {serialized.ElementAtOrDefault(0) ?? "-"}　黑 {serialized.ElementAtOrDefault(1) ?? "-"}" +
+            $"（未知暗子：红{_redDarkChip.Value} 黑{_blackDarkChip.Value}）";
         var problem = ConsistencyProblem();
-        ProblemText.Text = problem ?? "";
+        Validation.Text = problem ?? "";
         ConfirmButton.IsEnabled = problem is null;
     }
 
-    private static string RedPart(string serialized) => serialized == "-" ? "-" :
-        serialized.TakeWhile(char.IsUpper).Count() == 0 ? "-" : new string(serialized.TakeWhile(char.IsUpper).ToArray());
-
-    private static string BlackPart(string serialized) => serialized == "-" ? "-" :
-        new string(serialized.SkipWhile(char.IsUpper).ToArray());
-
-    private void Cancel_Click(object? sender, RoutedEventArgs e) => Close(null);
-
-    private void Confirm_Click(object? sender, RoutedEventArgs e)
+    private void Confirm(object? sender, RoutedEventArgs e)
     {
         var problem = ConsistencyProblem();
-        if (problem is not null) { ProblemText.Text = problem; return; }
+        if (problem is not null) { Validation.Text = problem; return; }
         var redToMove = TurnBox.SelectedIndex == 0;
-        var fen = $"{JieqiBoardClassifier.BoardFen(_board)} {(redToMove ? 'w' : 'b')} {ComputedPool().Serialize()} 0 1";
-        var captures = $"红吃 R{CapInt(RedCapR)} N{CapInt(RedCapN)} B{CapInt(RedCapB)} A{CapInt(RedCapA)} " +
-            $"C{CapInt(RedCapC)} P{CapInt(RedCapP)} 未知{CapInt(RedCapUnknown)}；" +
-            $"黑吃 R{CapInt(BlackCapR)} N{CapInt(BlackCapN)} B{CapInt(BlackCapB)} A{CapInt(BlackCapA)} " +
-            $"C{CapInt(BlackCapC)} P{CapInt(BlackCapP)} 未知{CapInt(BlackCapUnknown)}";
-        var redState = new JieqiCaptureState(CapInt(RedCapR), CapInt(RedCapN), CapInt(RedCapB),
-            CapInt(RedCapA), CapInt(RedCapC), CapInt(RedCapP), CapInt(RedCapUnknown));
-        var blackState = new JieqiCaptureState(CapInt(BlackCapR), CapInt(BlackCapN), CapInt(BlackCapB),
-            CapInt(BlackCapA), CapInt(BlackCapC), CapInt(BlackCapP), CapInt(BlackCapUnknown));
-        Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkSlider.Value,
+        var fen = $"{JieqiBoardClassifier.BoardFen(_editor.Board)} {(redToMove ? 'w' : 'b')} {ComputedPool().Serialize()} 0 1";
+        int V(Dictionary<char, CaptureChip> m, char t) => ChipValue(m, t);
+        var redState = new JieqiCaptureState(V(_redChips, 'R'), V(_redChips, 'N'), V(_redChips, 'B'),
+            V(_redChips, 'A'), V(_redChips, 'C'), V(_redChips, 'P'), _redDarkChip.Value);
+        var blackState = new JieqiCaptureState(V(_blackChips, 'R'), V(_blackChips, 'N'), V(_blackChips, 'B'),
+            V(_blackChips, 'A'), V(_blackChips, 'C'), V(_blackChips, 'P'), _blackDarkChip.Value);
+        var captures = $"红吃 {redState.R}/{redState.N}/{redState.B}/{redState.A}/{redState.C}/{redState.P} 未知{redState.Unknown}；" +
+            $"黑吃 {blackState.R}/{blackState.N}/{blackState.B}/{blackState.A}/{blackState.C}/{blackState.P} 未知{blackState.Unknown}";
+        Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkBox.Value,
             SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState));
     }
 }

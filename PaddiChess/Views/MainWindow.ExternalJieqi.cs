@@ -110,35 +110,29 @@ public partial class MainWindow
             var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
                 ?? throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-            // Path selection is explicit and exclusive: Web16 > V2 > ordinary.
-            // A missing or invalid Web16 model throws (no silent fallback to the
-            // ordinary model, whose 'x' means something else entirely).
+            // Model is chosen by game mode, never by the user: this is the jieqi path,
+            // so it ALWAYS uses the PC/web 16-class Web16 model. A missing or invalid
+            // Web16 model throws (no silent fallback to the ordinary model, whose 'x'
+            // means something different). The old JieqiUseWeb16Model preference is
+            // intentionally ignored so old user configs cannot switch jieqi off Web16.
+            const bool web16 = true;
             JieqiRead read;
-            var web16 = _preferences.JieqiUseWeb16Model;
             try
             {
-                read = web16
-                    ? await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: false,
-                        _externalPermissionLifetime.Token)
-                    : _preferences.JieqiUseV2Model
-                        ? await JieqiBoardClassifier.ReadV2Async(pixels, geometry, detectOrientation: false,
-                            _preferences.JieqiRescueDarks, _externalPermissionLifetime.Token)
-                        : await JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false,
-                            _externalPermissionLifetime.Token);
+                read = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: false,
+                    _externalPermissionLifetime.Token);
             }
-            catch (IOException ex) when (web16)
+            catch (IOException ex)
             {
                 ExternalStatusText.Text = "电脑版揭棋模型加载失败：" + ex.Message + "（未回退到普通象棋模型）";
                 return;
             }
-            var modelName = web16 ? JieqiBoardClassifierWeb16.ModelName
-                : _preferences.JieqiUseV2Model ? "phone v2 17-class (experimental)"
-                : "ordinary xiangqi 16-class";
+            var modelName = JieqiBoardClassifierWeb16.ModelName;
             Dispatcher.UIThread.Post(() => ExternalStatusText.Text =
                 $"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
             var restored = LoadJieqiPersistence(target.Id);
             var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
-                restored?.RedCaptures, restored?.BlackCaptures, modelName);
+                restored?.RedCaptures, restored?.BlackCaptures, modelName, frame.Png, geometry);
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
             if (result is null) { ExternalStatusText.Text = "已取消揭棋连接。"; return; }
 
@@ -152,15 +146,14 @@ public partial class MainWindow
                 _ = _jieqiSamples.SaveAsync(new JieqiSample(frame.Png,
                     JieqiBoardClassifier.BoardFen(read.ToBoard()), result.Fen.Split(' ')[0],
                     corrections, read.Uncertain.Count, read.Error,
-                    web16 ? JieqiBoardClassifierWeb16.ModelSha256
-                        : _preferences.JieqiUseV2Model ? JieqiBoardClassifierV2.ModelSha256
-                        : LocalBoardClassifier.ModelSha256, result.CapturesSummary, DateTime.Now));
+                    web16 ? JieqiBoardClassifierWeb16.ModelSha256 : LocalBoardClassifier.ModelSha256,
+                    result.CapturesSummary, DateTime.Now));
             }
 
             _jieqiEngine ??= new JieqiEngineClient();
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
-                useV2Model: _preferences.JieqiUseV2Model, rescueDarks: _preferences.JieqiRescueDarks,
-                useWeb16Model: web16);
+                useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
+                useWeb16Model: true);
             session.PhaseChanged += (_, status) => Dispatcher.UIThread.Post(() =>
                 ExternalStatusText.Text = $"[揭棋] {status}");
             var fields = result.Fen.Split(' ');

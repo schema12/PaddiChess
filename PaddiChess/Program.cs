@@ -39,9 +39,6 @@ class Program
     }
 
     // Avalonia configuration, don't remove; also used by visual designer.
-    public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
-            .UsePlatformDetect()
-            .WithInterFont()
-            .LogToTrace();
+    // Delegates to App.BuildAvaloniaApp so previewers find the entry point on App.
+    public static AppBuilder BuildAvaloniaApp() => App.BuildAvaloniaApp();
 }

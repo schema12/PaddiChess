@@ -59,7 +59,6 @@ public partial class MainWindow
     private TextBlock ExternalCalibrationText => SettingsPage.Control<TextBlock>(nameof(ExternalCalibrationText));
     private TextBlock ExternalDeliveryHintText => SettingsPage.Control<TextBlock>(nameof(ExternalDeliveryHintText));
     private TextBlock ExternalScoreHintText => SettingsPage.Control<TextBlock>(nameof(ExternalScoreHintText));
-    private CheckBox JieqiWeb16Check => SettingsPage.Control<CheckBox>(nameof(JieqiWeb16Check));
     private TextBlock JieqiModelStatusText => SettingsPage.Control<TextBlock>(nameof(JieqiModelStatusText));
     private Image ExternalPreviewImage => SettingsPage.Control<Image>(nameof(ExternalPreviewImage));
     private SafeComboBox ExternalSkinBox => SettingsPage.Control<SafeComboBox>(nameof(ExternalSkinBox));

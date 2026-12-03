@@ -35,7 +35,10 @@
     <Content Include="Assets/BoardSkins/*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets/BoardSkins/*.skin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets/Ocr/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="Assets/Recognition/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Phone-side 17-class jieqi model is NOT shipped: PC jieqi uses the Web16
+         model below. Keep the entry out of both the runtime bundle and inventory. -->
+    <Content Include="Assets/Recognition/*" Exclude="Assets/Recognition/jieqi17-v2.onnx;Assets/Recognition/JIEQI-V2-SOURCE.md"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Web16: ship the ONNX (and its provenance docs) only; the training
          checkpoint is archival and must not bloat the Windows installer. -->
     <Content Include="Assets/Recognition/web16/*.onnx;Assets/Recognition/web16/*.md;Assets/Recognition/web16/SHA256.json"

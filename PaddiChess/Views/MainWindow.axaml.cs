@@ -90,14 +90,9 @@ public partial class MainWindow : Window
         InitializeOpeningBooks();
         ShowCoordinatesCheck.IsChecked = _preferences.ShowCoordinates;
         AnimationMsBox.Value = Math.Clamp(_preferences.AnimationDurationMs, 0, 1000);
-        JieqiWeb16Check.IsChecked = _preferences.JieqiUseWeb16Model;
+        // Model choice is automatic by game mode; the old JieqiUseWeb16Model preference
+        // is ignored (kept only for backward-compatible config reads).
         RefreshJieqiModelStatus();
-        JieqiWeb16Check.PropertyChanged += (_, args) =>
-        {
-            if (!_ready || args.Property != ToggleButton.IsCheckedProperty) return;
-            RefreshJieqiModelStatus();
-            SaveSettings();
-        };
         RecordTitleBox.Text = "";
         Board.Game = _game;
         Board.Flipped = _preferences.Flipped;
@@ -241,14 +236,11 @@ public partial class MainWindow : Window
 
     private void RefreshJieqiModelStatus()
     {
-        var web16 = JieqiWeb16Check.IsChecked == true;
         var path = Path.Combine(AppContext.BaseDirectory, "Assets", "Recognition", "web16", "jieqi_web16_stage2.onnx");
         var available = File.Exists(path);
-        JieqiModelStatusText.Text = web16
-            ? available
-                ? $"当前揭棋模型：{JieqiBoardClassifierWeb16.ModelName}（需手动校对；暗子红黑由规则确定，不确定格拒识）。"
-                : $"电脑版揭棋模型文件缺失：{path}。连接时会明确报错，不会静默回退到普通象棋模型。"
-            : "揭棋当前使用原识别路径。电脑版网页专用模型为可选模式，默认关闭；普通象棋与原17类实验路径不受影响。";
+        JieqiModelStatusText.Text = available
+            ? $"揭棋自动使用：{JieqiBoardClassifierWeb16.ModelName}（暗子红黑由规则确定，不确定格进入人工校对）。普通象棋自动使用原象棋模型。"
+            : $"电脑版揭棋模型文件缺失：{path}。揭棋连接时会明确报错，不会静默回退到普通象棋模型。";
     }
 
     private void RefreshEngineSettingsSummary()
@@ -287,7 +279,7 @@ public partial class MainWindow : Window
         _preferences.SoundEnabled = _sound.Enabled;
         _preferences.ShowCoordinates = ShowCoordinatesCheck.IsChecked == true;
         _preferences.AnimationDurationMs = (int)(AnimationMsBox.Value ?? 230);
-        _preferences.JieqiUseWeb16Model = JieqiWeb16Check.IsChecked == true;
+        // JieqiUseWeb16Model is no longer user-configurable; leave any legacy value untouched.
         _preferences.ExternalSyncSpeed = Math.Clamp(ExternalSpeedBox.SelectedIndex, 0, 2);
         _preferences.ExternalInputDelivery = Math.Clamp(ExternalDeliveryBox.SelectedIndex, 0, 2);
         _preferences.ExternalScoreMode = Math.Clamp(ExternalScoreModeBox.SelectedIndex, 0, 2);

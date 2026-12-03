@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaddiChess UI 修复视觉预览（原型）</title>
+<style>
+  :root{
+    --bg:#F5F7FB; --card:#F7F9FC; --white:#fff; --border:#E0E7F0;
+    --ink:#26384C; --muted:#65748A; --blue:#3B6FD4; --blue-d:#2F5BB5;
+    --wood:#E8C997; --line:#805C34; --red:#AA2A32; --dark:#604A34;
+    --amber:#E6911E;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#EEF2F7;font-family:"Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;color:var(--ink)}
+  .notice{max-width:1480px;margin:18px auto 8px;padding:14px 18px;background:#FFF7E6;border:1px solid #F0D9A8;border-radius:10px;color:#7A5A18;font-size:13px;line-height:1.7}
+  .notice b{color:#8A5A18}
+  .wrap{max-width:1480px;margin:0 auto;padding:8px 18px 60px}
+  .section-title{font-size:18px;font-weight:700;margin:26px 0 12px;color:#1F3146;display:flex;align-items:center;gap:10px}
+  .section-title .tag{font-size:11px;font-weight:600;background:#E4ECFB;color:#315DA4;padding:3px 9px;border-radius:20px}
+  .sizes{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 14px}
+  .sizes button{border:1px solid var(--border);background:#fff;color:var(--ink);padding:7px 14px;border-radius:8px;cursor:pointer;font-size:12px}
+  .sizes button.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .device{background:#fff;border:1px solid #D7E0EC;border-radius:14px;padding:14px;box-shadow:0 6px 22px rgba(31,49,70,.08);overflow:auto}
+  .scale-note{font-size:12px;color:var(--muted);margin:6px 0 10px}
+
+  /* ---- Main window mock ---- */
+  .app{background:#fff;border:1px solid #D7E0EC;border-radius:10px;overflow:hidden;min-width:920px}
+  .titlebar{height:38px;background:#FBFcFe;border-bottom:1px solid #E6ECF4;display:flex;align-items:center;padding:0 14px;font-size:12px;color:#44566C}
+  .titlebar .dot{width:14px;height:14px;border-radius:50%;background:linear-gradient(135deg,#C8442F,#8E2C22);margin-right:8px}
+  .titlebar .win-actions{margin-left:auto;display:flex;gap:18px;color:#7A8899}
+  .tabs{display:flex;align-items:center;gap:22px;padding:12px 18px 10px;border-bottom:1px solid #EEF2F7;font-size:13px;color:#5B6B80}
+  .tabs .logo{font-weight:800;color:#1F3146;font-size:15px;margin-right:6px}
+  .tabs .on{color:var(--blue);font-weight:700;border-bottom:2px solid var(--blue);padding-bottom:8px}
+  .tabs .spacer{flex:1}
+  .btn{border:1px solid #D5DEEA;background:#fff;border-radius:8px;padding:7px 12px;font-size:12px;color:var(--ink);cursor:default;white-space:nowrap}
+  .btn.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .banner{background:#FFF8E9;color:#8A6B22;font-size:11px;padding:7px 18px;display:flex;justify-content:space-between}
+  .workspace{display:grid;grid-template-columns:1.06fr 1.24fr;gap:12px;padding:14px;background:#F3F6FA}
+  .board-pane{background:#fff;border:1px solid #E3EAF3;border-radius:12px;padding:12px}
+  .pane-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .pane-head b{font-size:14px}
+  .mini-btn{border:1px solid #D5DEEA;background:#fff;border-radius:7px;padding:5px 9px;font-size:11px;color:#48607D}
+  .board{width:100%;aspect-ratio:9/10;background:var(--wood);border-radius:8px;position:relative;border:1px solid #C9A46A}
+  .board .river{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);height:34px;display:flex;align-items:center;justify-content:space-around;color:#8A6633;font-size:13px;letter-spacing:6px}
+  .board .grid{position:absolute;inset:5%}
+  .piece{position:absolute;width:9.5%;aspect-ratio:1;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;color:#fff;border:1px solid rgba(0,0,0,.25)}
+  .piece.red{background:var(--red)} .piece.black{background:#2A3238}
+  .details{background:#fff;border:1px solid #E3EAF3;border-radius:12px;padding:12px;min-width:0}
+  .ctrl-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .ctrl-head b{font-size:15px}
+  .badge{background:#EEF2F7;color:#7A8899;border-radius:20px;padding:3px 10px;font-size:11px}
+  .op-row{display:grid;grid-template-columns:1fr 34px auto 18px auto;gap:6px;align-items:center;margin-top:10px}
+  .op-row .wb{width:100%}
+  .arrow{color:#8A98AC;text-align:center}
+  .hint{font-size:11px;color:#536B8A;margin-top:8px}
+  /* fixed: two flexible columns, generous gaps, no cramped fixed widths */
+  .options{background:var(--card);border:1px solid #E8EDF4;border-radius:12px;padding:12px 10px;margin-top:10px;display:grid;grid-template-columns:1fr 1fr;column-gap:18px;row-gap:8px}
+  .opt{display:grid;align-items:center;column-gap:8px;min-width:0}
+  .opt label{font-size:11px;color:#3C4C60;min-width:30px}
+  .opt .ctl{background:#fff;border:1px solid #D5DEEA;border-radius:7px;height:30px;display:flex;align-items:center;padding:0 8px;font-size:11px;color:#3C4C60;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .opt .right{justify-self:end}
+  .chk{display:flex;align-items:center;gap:5px;font-size:11px;color:#3C4C60;white-space:nowrap}
+  .chk .box{width:14px;height:14px;border:1px solid #8AA0BE;border-radius:3px;background:#fff;display:inline-block}
+  .chk .box.on{background:var(--blue);border-color:var(--blue);position:relative}
+  .chk .box.on:after{content:"✓";color:#fff;position:absolute;left:2px;top:-2px;font-size:11px}
+  .statusline{display:grid;grid-template-columns:1fr auto auto;gap:8px;margin-top:10px;font-size:10px;color:#718096}
+  .statusbox{background:#F0F5FD;border-left:3px solid #A9C2EB;border-radius:6px;padding:9px;font-size:11px;color:#345476;display:flex;gap:8px;align-items:center;margin-top:8px}
+
+  /* ---- Calibration window mock ---- */
+  .cal{background:#F5F7FB;border:1px solid #D7E0EC;border-radius:12px;padding:16px;min-width:860px}
+  .cal .status{font-size:12px;color:#35445B;margin-bottom:10px}
+  .cal-grid{display:grid;grid-template-columns:1.05fr 1fr;gap:14px}
+  .panel{background:#F7F9FC;border:1px solid #E8EDF4;border-radius:12px;padding:12px}
+  .panel h4{margin:0 0 8px;font-size:13px;color:var(--ink)}
+  .palette-panel{background:#fff;border:1px solid var(--border)}
+  .pal-row{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+  .tok{border:1px solid #D5DEEA;background:#fff;border-radius:8px;min-width:44px;padding:8px 10px;text-align:center;font-size:13px;font-weight:700;color:#9AA6B4}
+  .tok.sel{color:var(--ink);border-color:#4274CE;background:#E8F0FF;box-shadow:0 0 0 1px #4274CE inset}
+  .tok.dark{color:#fff;background:var(--blue);border-color:var(--blue)}
+  .tok.red{color:var(--red)} .tok.black{color:#2A3238}
+  .cap-grid{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:4px 10px;font-size:12px;align-items:center}
+  .num{display:inline-flex;width:76px;height:30px;border:1px solid #D5DEEA;border-radius:7px;background:#fff;align-items:center;padding:0 8px;color:#3C4C60;vertical-align:middle;margin-right:4px}
+  .cap-grid .lbl{color:#3C4C60;white-space:nowrap}
+  .cap-grid .cell{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}
+  .cap-grid .pair{display:inline-flex;align-items:center;gap:3px;margin-right:8px;white-space:nowrap}
+  .cal-foot{display:flex;gap:10px;align-items:center;margin-top:12px}
+  .cal-foot .tip{flex:1;font-size:11px;color:var(--muted)}
+  .mini-note{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.6}
+  .cmp{border-left:4px solid #4CA771;background:#F1F8F3;border-radius:8px;padding:10px 14px;margin-top:10px;font-size:12px;color:#2E6B44;line-height:1.7}
+  .cmp.bad{border-color:#C95656;background:#FBEFEF;color:#8E3A3A}
+</style>
+</head>
+<body>
+<div class="notice">
+  <b>视觉原型说明：</b>本页为基于修改后 AXAML 布局与样式生成的 <b>HTML/CSS 高保真视觉预览</b>，用于确认视觉与交互布局，<b>并非原生 Avalonia 窗口运行验证</b>。按你的要求，本阶段未执行任何编译、安装包构建、推送或发布。
+</div>
+<div class="wrap">
+
+  <div class="section-title">一、揭棋接管主操作界面 · 按钮重叠修复 <span class="tag">红圈区域已重构</span></div>
+  <div class="sizes">
+    <button class="active" onclick="setDev('d1280',this)">1280×720 · 100%</button>
+    <button onclick="setDev('d1366',this)">1366×768 · 125%</button>
+    <button onclick="setDev('d1920',this)">1920×1080 · 150%</button>
+  </div>
+  <div class="scale-note">同一套弹性布局在三种窗口尺寸 / 系统缩放下自动伸缩；固定列宽已移除，无控件重叠。</div>
+
+  <div class="device" id="d1280">
+    <div class="app" style="max-width:1180px">
+      <div class="titlebar"><span class="dot"></span>Paddi象棋 <span class="win-actions"><span>—</span><span>□</span><span>×</span></span></div>
+      <div class="tabs"><span class="logo">♟ Paddi象棋</span><span>对弈</span><span class="on">外部接管</span><span>棋盘与搜索</span><span>引擎插件</span><span>API 服务</span><span class="spacer"></span><span class="btn primary">＋ 新局</span><span class="btn">＋ 自定义棋谱</span><span class="btn">♪ 音效关</span></div>
+      <div class="banner"><span>永久免费 · 作者不销售付费版本</span><span>如果你觉得好用，可以给作者一点小小的赞助心意。</span></div>
+      <div class="workspace">
+        <div class="board-pane">
+          <div class="pane-head"><b>实时棋盘</b><span><span class="mini-btn">翻转</span> <span class="mini-btn">复制 FEN</span> <span class="mini-btn">红方走棋</span></span></div>
+          <div class="board" id="board1"></div>
+        </div>
+        <div class="details">
+          <div class="ctrl-head"><b>接管控制</b><span class="badge">未连接</span><span class="btn" style="padding:5px 9px">接管记录</span><span style="margin-left:auto" class="btn">停止 · Esc</span></div>
+          <div class="op-row">
+            <div class="ctl">揭棋 · 在线玩揭棋（天天象棋玩法）</div><div class="btn" style="padding:5px">↻</div>
+            <div class="btn primary">① 连接并同步</div><div class="arrow">→</div><div class="btn">② 开始接管</div>
+          </div>
+          <div class="hint">先点击「① 连接并同步」，完成后再点击「② 开始接管」。</div>
+          <div class="options">
+            <div class="opt" style="grid-template-columns:30px 1fr auto"><label>接管</label><div class="ctl">红方</div><div class="chk"><span class="box on"></span>默认下方</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>执棋</label><div class="ctl">默认引擎</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>输入</label><div class="ctl">系统鼠标 · 兼容优先</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr 100px"><label>同步</label><div class="ctl">实时 · 33 ms</div><div class="ctl">自动评分</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr 54px"><label>朝向</label><div class="ctl">黑上红下</div><div class="btn" style="padding:5px">定位</div></div>
+            <div class="opt" style="grid-template-columns:auto auto"><div class="chk"><span class="box"></span>路线</div><div></div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>落子</label><div class="ctl">两次点击</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>轮到</label><div class="ctl">红方</div><div class="chk right"><span class="box on"></span>自动判断</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>模式</label><div class="ctl">揭棋（暗棋）　<span style="color:#315DA4;font-size:10px">自动 Web16</span></div></div>
+          </div>
+          <div class="statusline"><span>识别模型：jieqi_web16_stage2（自动）</span><span>识别加速：自动</span><span>截图 — · 识别 — · 0 手</span></div>
+          <div class="statusbox"><span class="btn" style="padding:4px 8px">标准开局</span><span>连接后持续同步并准备着法；开始接管后才发送落子。</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="device" id="d1366" style="display:none">
+    <div class="app" style="max-width:1240px">
+      <div class="titlebar"><span class="dot"></span>Paddi象棋 <span class="win-actions"><span>—</span><span>□</span><span>×</span></span></div>
+      <div class="tabs"><span class="logo">♟ Paddi象棋</span><span>对弈</span><span class="on">外部接管</span><span>棋盘与搜索</span><span>引擎插件</span><span>API 服务</span><span class="spacer"></span><span class="btn primary">＋ 新局</span><span class="btn">＋ 自定义棋谱</span><span class="btn">♪ 音效关</span></div>
+      <div class="banner"><span>永久免费 · 作者不销售付费版本</span><span>赞助作者</span></div>
+      <div class="workspace">
+        <div class="board-pane"><div class="pane-head"><b>实时棋盘</b><span><span class="mini-btn">翻转</span> <span class="mini-btn">复制 FEN</span></span></div><div class="board" id="board2"></div></div>
+        <div class="details">
+          <div class="ctrl-head"><b>接管控制</b><span class="badge">未连接</span><span class="btn">接管记录</span><span style="margin-left:auto" class="btn">停止 · Esc</span></div>
+          <div class="op-row"><div class="ctl">揭棋 · 在线玩揭棋（天天象棋玩法）</div><div class="btn">↻</div><div class="btn primary">① 连接并同步</div><div class="arrow">→</div><div class="btn">② 开始接管</div></div>
+          <div class="options">
+            <div class="opt" style="grid-template-columns:30px 1fr auto"><label>接管</label><div class="ctl">红方</div><div class="chk"><span class="box on"></span>默认下方</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>执棋</label><div class="ctl">默认引擎</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>输入</label><div class="ctl">系统鼠标 · 兼容优先</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr 100px"><label>同步</label><div class="ctl">实时 · 33 ms</div><div class="ctl">自动评分</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr 54px"><label>朝向</label><div class="ctl">黑上红下</div><div class="btn">定位</div></div>
+            <div class="opt" style="grid-template-columns:auto auto"><div class="chk"><span class="box"></span>路线</div><div></div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>落子</label><div class="ctl">两次点击</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>轮到</label><div class="ctl">红方</div><div class="chk right"><span class="box on"></span>自动判断</div></div>
+            <div class="opt" style="grid-template-columns:30px 1fr"><label>模式</label><div class="ctl">揭棋（暗棋）　<span style="color:#315DA4;font-size:10px">自动 Web16</span></div></div>
+          </div>
+          <div class="statusbox">连接后持续同步并准备着法；开始接管后才发送落子。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="device" id="d1920" style="display:none">
+    <div class="app" style="max-width:1420px">
+      <div class="titlebar"><span class="dot"></span>Paddi象棋 <span class="win-actions"><span>—</span><span>□</span><span>×</span></span></div>
+      <div class="tabs"><span class="logo">♟ Paddi象棋</span><span>对弈</span><span class="on">外部接管</span><span>棋盘与搜索</span><span>引擎插件</span><span>API 服务</span><span class="spacer"></span><span class="btn primary">＋ 新局</span><span class="btn">＋ 自定义棋谱</span><span class="btn">♪ 音效关</span></div>
+      <div class="workspace">
+        <div class="board-pane"><div class="pane-head"><b>实时棋盘</b><span><span class="mini-btn">翻转</span> <span class="mini-btn">复制 FEN</span> <span class="mini-btn">红方走棋</span></span></div><div class="board" id="board3"></div></div>
+        <div class="details">
+          <div class="ctrl-head"><b>接管控制</b><span class="badge">未连接</span><span class="btn">接管记录</span><span style="margin-left:auto" class="btn">停止 · Esc</span></div>
+          <div class="op-row"><div class="ctl">揭棋 · 在线玩揭棋（天天象棋玩法）</div><div class="btn">↻</div><div class="btn primary">① 连接并同步</div><div class="arrow">→</div><div class="btn">② 开始接管</div></div>
+          <div class="options">
+            <div class="opt" style="grid-template-columns:34px 1fr auto"><label>接管</label><div class="ctl">红方</div><div class="chk"><span class="box on"></span>默认下方</div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr"><label>执棋</label><div class="ctl">默认引擎</div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr"><label>输入</label><div class="ctl">系统鼠标 · 兼容优先</div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr 110px"><label>同步</label><div class="ctl">实时 · 33 ms</div><div class="ctl">自动评分</div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr 60px"><label>朝向</label><div class="ctl">黑上红下</div><div class="btn">定位</div></div>
+            <div class="opt" style="grid-template-columns:auto auto"><div class="chk"><span class="box"></span>路线</div><div></div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr"><label>落子</label><div class="ctl">两次点击</div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr"><label>轮到</label><div class="ctl">红方</div><div class="chk right"><span class="box on"></span>自动判断</div></div>
+            <div class="opt" style="grid-template-columns:34px 1fr"><label>模式</label><div class="ctl">揭棋（暗棋）　<span style="color:#315DA4;font-size:10px">自动 Web16</span></div></div>
+          </div>
+          <div class="statusbox">连接后持续同步并准备着法；开始接管后才发送落子。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-title">二、新揭棋校准界面 <span class="tag">复用普通象棋棋子栏布局 · 含帅/将/统一暗子</span></div>
+  <div class="device">
+    <div class="cal">
+      <div class="status">校对识别结果：点击棋子栏后在棋盘格子放置；双击棋子可收起为空格。</div>
+      <div class="cal-grid">
+        <div class="panel">
+          <h4>棋盘校对（橙色圈 = 待确认格）</h4>
+          <div class="board" id="calboard" style="aspect-ratio:9/10"></div>
+        </div>
+        <div style="display:grid;grid-template-rows:auto auto 1fr auto;gap:10px;min-width:0">
+          <div class="panel" style="background:#fff;border-color:var(--border)">
+            <div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:10px;align-items:center">
+              <span style="font-size:12px;min-width:34px">轮到</span><div class="ctl">红方行棋</div><div class="ctl">接管红方</div>
+            </div>
+            <div style="display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;margin-top:8px">
+              <span style="font-size:12px;min-width:60px">思考时间</span><div class="ctl" style="background:linear-gradient(90deg,#3B6FD4 12%,#E6ECF4 12%)">3 秒</div><span style="font-size:12px;min-width:44px">3 秒</span>
+            </div>
+          </div>
+          <div class="panel palette-panel">
+            <h4>棋子栏（点击选中，再点棋盘放置）</h4>
+            <div class="pal-row" id="redrow"></div>
+            <div class="pal-row" id="blackrow"></div>
+            <div class="pal-row" id="darkrow"></div>
+            <div class="mini-note">帅 / 将各一枚且必须明置；暗子只有一种，红黑由揭棋规则按坐标确定。</div>
+          </div>
+          <div class="panel">
+            <h4>已吃棋子信息（决定身份池；未知暗子只记数量）</h4>
+            <div class="cap-grid" style="grid-template-columns:1fr 1fr;gap:12px">
+              <div>
+                <div class="lbl" style="margin-bottom:4px">红方被吃</div>
+                <div class="pal-row" style="margin:0">
+                  <span class="pair"><span class="lbl">俥</span><span class="num">0</span></span><span class="pair"><span class="lbl">傌</span><span class="num">0</span></span><span class="pair"><span class="lbl">相</span><span class="num">0</span></span><span class="pair"><span class="lbl">仕</span><span class="num">0</span></span><span class="pair"><span class="lbl">炮</span><span class="num">0</span></span><span class="pair"><span class="lbl">兵</span><span class="num">0</span></span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="lbl">红暗子被吃</span><span class="num" style="margin:0">0</span></div>
+              </div>
+              <div>
+                <div class="lbl" style="margin-bottom:4px">黑方被吃</div>
+                <div class="pal-row" style="margin:0">
+                  <span class="pair"><span class="lbl">車</span><span class="num">0</span></span><span class="pair"><span class="lbl">馬</span><span class="num">0</span></span><span class="pair"><span class="lbl">象</span><span class="num">0</span></span><span class="pair"><span class="lbl">士</span><span class="num">0</span></span><span class="pair"><span class="lbl">砲</span><span class="num">0</span></span><span class="pair"><span class="lbl">卒</span><span class="num">0</span></span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="lbl">黑暗子被吃</span><span class="num" style="margin:0">0</span></div>
+              </div>
+            </div>
+            <div class="mini-note" style="color:#345476">身份池：红 R2 N2 B2 A2 C2 P5　黑 r2 n2 b2 a2 c2 p5</div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center">
+            <span style="font-size:11px;color:var(--muted)">提示：双击棋盘上的棋子可将其收起为空格；暗子不可放在非起始格。</span>
+            <span class="btn">取消</span><span class="btn primary">确认并连接</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cmp"><b>修复对照：</b>原截图中「模式」下拉、「?」提示图标与「路线」复选框在同一窄行内互相挤压（红圈处）。修复后：所有选项行改为两列等宽弹性布局 + 显式最小列宽与 18px 列间距；5 行布局定义从 4 行修正为 5 行（原第 5 行溢出是重叠根因）；「AB-JChess」提示移入状态区，不再占用控件列。</div>
+  <div class="cmp"><b>校准界面对照：</b>原界面为左棋盘 + 4 个 RadioButton（暗子/空位/红方明子/黑方明子）+ 两个 ComboBox，且明子列表缺帅/将。新界面复用普通象棋摆棋窗口的整体布局与棋子栏视觉：红方 7 项（含帥）、黑方 7 项（含將）、一个统一暗子按钮；删除空位选项，双击棋盘棋子收起为空格；暗子红黑由 DarkRole() 按坐标唯一确定，无法确定时拒绝并进入人工校对。</div>
+
+</div>
+
+<script>
+  function setDev(id,btn){
+    document.querySelectorAll('.device').forEach(d=>d.style.display='none');
+    document.getElementById(id).style.display='block';
+    document.querySelectorAll('.sizes button').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  // draw boards
+  function drawBoard(el){
+    if(!el) return;
+    el.querySelectorAll('.piece,.river,.grid').forEach(n=>n.remove());
+    const river=document.createElement('div'); river.className='river'; river.innerHTML='<span>楚 河</span><span>Paddi象棋</span><span>汉 界</span>'; el.appendChild(river);
+    const backTop=['車','馬','象','士','将','士','象','馬','車'];
+    const backBot=['俥','傌','相','仕','帥','仕','相','傌','俥'];
+    backTop.forEach((g,i)=>{const p=document.createElement('div');p.className='piece black';p.style.left=(5.5+i*9.9)+'%';p.style.top='2.5%';p.textContent=g;el.appendChild(p)});
+    backBot.forEach((g,i)=>{const p=document.createElement('div');p.className='piece red';p.style.left=(5.5+i*9.9)+'%';p.style.top='88%';p.textContent=g;el.appendChild(p)});
+    [['砲',1,7],['砲',7,7],['炮',1,2],['炮',7,2]].forEach(([g,c,r])=>{const p=document.createElement('div');p.className='piece '+((g==='砲')?'black':'red');p.style.left=(5.5+c*9.9)+'%';p.style.top=(r*9.5+2)+'%';p.textContent=g;el.appendChild(p)});
+  }
+  ['board1','board2','board3','calboard'].forEach(id=>drawBoard(document.getElementById(id)));
+  // palette tokens
+  const red=[['帥','sel'],['俥',''],['傌',''],['相',''],['仕',''],['炮',''],['兵','']];
+  const black=[['將',''],['車',''],['馬',''],['象',''],['士',''],['砲',''],['卒','']];
+  const dark=[['暗子','dark']];
+  function fill(id,arr,cls){const row=document.getElementById(id);arr.forEach(([t,s])=>{const d=document.createElement('div');d.className='tok '+cls+' '+s+' '+((s==='sel')?'sel':'');d.textContent=t;row.appendChild(d)})}
+  fill('redrow',red,'red'); fill('blackrow',black,'black'); fill('darkrow',dark,'');
+</script>
+</body>
+</html>

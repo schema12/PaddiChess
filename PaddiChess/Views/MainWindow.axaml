@@ -386,54 +386,57 @@
                     <TextBlock x:Name="ExternalFlowHint" Grid.Row="2" Grid.ColumnSpan="2" Text="先选择棋盘窗口，再点击「① 连接并同步」。" TextWrapping="Wrap" FontSize="11" Foreground="#536B8A" VerticalAlignment="Center"/>
                     <Button x:Name="ExternalStandardOpeningButton" Grid.Row="2" Grid.Column="2" Content="标准开局" Click="ExternalStandardOpening_Click" ToolTip.Tip="暂停接管，按当前朝向生成 32 子并打开摆棋" Padding="7,5" FontSize="11"/>
                   </Grid>
-                  <Border x:Name="ExternalOptionsCard" Background="#F7F9FC" BorderBrush="#E8EDF4" BorderThickness="1" CornerRadius="12" Padding="10,8">
-                  <Grid x:Name="ExternalOptionsGrid" ColumnDefinitions="*,*" RowDefinitions="32,32,32,32,32" ColumnSpacing="14" RowSpacing="6">
-                    <Grid x:Name="ExternalConfigPanel" Grid.Column="1" ColumnDefinitions="32,72,*" ColumnSpacing="5">
-                        <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center"/>
+                  <Border x:Name="ExternalOptionsCard" Background="#F7F9FC" BorderBrush="#E8EDF4" BorderThickness="1" CornerRadius="12" Padding="12,10">
+                  <!-- Two equal flexible columns. Every inner row uses proportional
+                       widths with explicit minimums instead of fixed 126/86/74px
+                       columns, so labels and controls never collide when the
+                       details pane narrows or Windows DPI scaling increases. -->
+                  <Grid x:Name="ExternalOptionsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="18" RowSpacing="8">
+                    <Grid x:Name="ExternalConfigPanel" Grid.Column="1" ColumnDefinitions="Auto,88,*" ColumnSpacing="8">
+                        <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                         <local:SafeComboBox x:Name="ExternalSideBox" Grid.Column="1" SelectedIndex="0" FontSize="11" MinHeight="30" Height="30" HorizontalAlignment="Stretch"><ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/></local:SafeComboBox>
-                        <CheckBox x:Name="ExternalAutoSideCheck" Grid.Column="2" Content="默认下方" ToolTip.Tip="自动接管棋盘下方" FontSize="11" IsChecked="True" VerticalAlignment="Center"/>
+                        <CheckBox x:Name="ExternalAutoSideCheck" Grid.Column="2" Content="默认下方" ToolTip.Tip="自动接管棋盘下方" FontSize="11" IsChecked="True" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                     </Grid>
-                      <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="32,126,*" ColumnSpacing="5" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
-                        <TextBlock Text="执棋" FontSize="11" VerticalAlignment="Center"/>
+                      <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="Auto,110,*" ColumnSpacing="8" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
+                        <TextBlock Text="执棋" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                         <local:SafeComboBox x:Name="ExternalControllerBox" Grid.Column="1" SelectedIndex="0" FontSize="11" MinHeight="30" Height="30" HorizontalAlignment="Stretch"><ComboBoxItem Content="默认引擎"/><ComboBoxItem Content="大模型"/></local:SafeComboBox>
                         <Grid x:Name="ExternalModelPanel" Grid.Column="2" ColumnDefinitions="*,90" ColumnSpacing="6" IsVisible="False">
                           <local:SafeComboBox x:Name="ExternalModelBox" MinHeight="30" Height="30" HorizontalAlignment="Stretch" PlaceholderText="在 API 服务启用模型" FontSize="11" ToolTip.Tip="接管模型"/>
                           <local:SafeComboBox x:Name="ExternalEffortBox" Grid.Column="1" MinHeight="30" Height="30" SelectedIndex="0" HorizontalAlignment="Stretch" FontSize="11" ToolTip.Tip="模型思考等级，由你选择"><ComboBoxItem Content="自动"/><ComboBoxItem Content="低思考"/><ComboBoxItem Content="中思考"/><ComboBoxItem Content="高思考"/></local:SafeComboBox>
                         </Grid>
                       </Grid>
-                      <Grid Grid.Row="2" ColumnDefinitions="32,*" ColumnSpacing="5" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
-                        <TextBlock Text="输入" FontSize="11" VerticalAlignment="Center"/>
+                      <Grid Grid.Row="2" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
+                        <TextBlock Text="输入" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                         <local:SafeComboBox x:Name="ExternalDeliveryBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="系统鼠标 · 兼容优先"/><ComboBoxItem Content="窗口事件 · 后台"/><ComboBoxItem Content="窗口事件 · 自动聚焦"/></local:SafeComboBox>
                       </Grid>
-                      <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="32,*,86" ColumnSpacing="5">
-                        <TextBlock Text="同步" FontSize="11" VerticalAlignment="Center"/>
+                      <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="Auto,*,100" ColumnSpacing="8">
+                        <TextBlock Text="同步" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                         <local:SafeComboBox x:Name="ExternalSpeedBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" HorizontalAlignment="Stretch" FontSize="11" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}" ToolTip.Tip="观察间隔；落子仍需稳定画面确认"><ComboBoxItem Content="实时 · 33 ms"/><ComboBoxItem Content="均衡 · 80 ms"/><ComboBoxItem Content="省电 · 250 ms"/></local:SafeComboBox>
-                        <local:SafeComboBox x:Name="ExternalScoreModeBox" Grid.Column="2" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch" ToolTip.Tip="自动复用执棋评分，或轻量补全双方评分"><ComboBoxItem Content="自动评分"/><ComboBoxItem Content="双方评分"/><ComboBoxItem Content="不评分"/></local:SafeComboBox>
+                        <local:SafeComboBox x:Name="ExternalScoreModeBox" Grid.Column="2" SelectedIndex="0" MinHeight="30" Height="30" HorizontalAlignment="Stretch" FontSize="11" ToolTip.Tip="自动复用执棋评分，或轻量补全双方评分"><ComboBoxItem Content="自动评分"/><ComboBoxItem Content="双方评分"/><ComboBoxItem Content="不评分"/></local:SafeComboBox>
                       </Grid>
-                      <Grid Grid.Row="3" ColumnDefinitions="*,60" ColumnSpacing="5">
-                        <Grid ColumnDefinitions="32,*,50" ColumnSpacing="5" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
-                        <TextBlock Text="朝向" FontSize="11" VerticalAlignment="Center"/>
+                      <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <Grid ColumnDefinitions="Auto,*,54" ColumnSpacing="6" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
+                        <TextBlock Text="朝向" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                         <local:SafeComboBox x:Name="ExternalOrientationBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="黑上红下"/><ComboBoxItem Content="红上黑下"/></local:SafeComboBox>
-                        <Button x:Name="ExternalCalibrateButton" Grid.Column="2" Content="定位" ToolTip.Tip="重新定位并同步棋盘" Click="ExternalCalibrate_Click" Padding="5" FontSize="11"/>
+                        <Button x:Name="ExternalCalibrateButton" Grid.Column="2" Content="定位" ToolTip.Tip="重新定位并同步棋盘" Click="ExternalCalibrate_Click" Padding="6,5" FontSize="11"/>
                         </Grid>
-                        <CheckBox x:Name="ExternalAnalysisCheck" Grid.Column="1" Content="路线" ToolTip.Tip="分析模式：显示推荐着法与应手路线" FontSize="11" VerticalAlignment="Center"/>
+                        <CheckBox x:Name="ExternalAnalysisCheck" Grid.Column="1" Content="路线" ToolTip.Tip="分析模式：显示推荐着法与应手路线" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                       </Grid>
-                      <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="32,*,74" ColumnSpacing="5">
-                        <Grid Grid.ColumnSpan="2" ColumnDefinitions="32,*" ColumnSpacing="5" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
-                        <TextBlock Text="落子" FontSize="11" VerticalAlignment="Center"/>
+                      <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" IsEnabled="{Binding IsEnabled, ElementName=ExternalConfigPanel}">
+                        <TextBlock Text="落子" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                         <local:SafeComboBox x:Name="ExternalInputBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="两次点击"/><ComboBoxItem Content="拖动棋子"/></local:SafeComboBox>
                         </Grid>
-                        <Button x:Name="ExternalResyncButton" Grid.Column="2" Content="重新同步" ToolTip.Tip="重新同步当前局面" Click="ExternalModeResync_Click" IsVisible="False" Padding="5" FontSize="11"/>
+                        <Button x:Name="ExternalResyncButton" Grid.Column="1" Content="重新同步" ToolTip.Tip="重新同步当前局面" Click="ExternalModeResync_Click" IsVisible="False" Padding="6,5" FontSize="11"/>
                       </Grid>
-                    <Grid x:Name="ExternalTurnPanel" ColumnDefinitions="32,72,*" ColumnSpacing="5">
-                      <TextBlock Text="轮到" FontSize="11" VerticalAlignment="Center"/>
+                    <Grid x:Name="ExternalTurnPanel" ColumnDefinitions="Auto,88,*" ColumnSpacing="8">
+                      <TextBlock Text="轮到" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
                       <local:SafeComboBox x:Name="ExternalTurnBox" Grid.Column="1" SelectedIndex="0" PlaceholderText="待识别" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch"><ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/></local:SafeComboBox>
-                      <CheckBox x:Name="ExternalAutoTurnCheck" Grid.Column="2" Content="自动判断" IsChecked="True" MinWidth="82" FontSize="11" VerticalAlignment="Center"/>
+                      <CheckBox x:Name="ExternalAutoTurnCheck" Grid.Column="2" Content="自动判断" IsChecked="True" MinWidth="82" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                     </Grid>
-                    <Grid Grid.Row="4" ColumnDefinitions="32,*,86" ColumnSpacing="5">
-                      <TextBlock Text="模式" FontSize="11" VerticalAlignment="Center"/>
-                      <local:SafeComboBox x:Name="ExternalGameModeBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch" ToolTip.Tip="外部接管的棋类模式；揭棋模式使用 AB-JChess 引擎并维护暗子身份池"><ComboBoxItem Content="普通象棋"/><ComboBoxItem Content="揭棋（暗棋）"/></local:SafeComboBox>
-                      <TextBlock x:Name="JieqiEngineHint" Grid.Column="2" Text="AB-JChess" FontSize="10" Foreground="#718096" VerticalAlignment="Center" IsVisible="False"/>
+                    <Grid Grid.Row="4" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                      <TextBlock Text="模式" FontSize="11" VerticalAlignment="Center" MinWidth="30"/>
+                      <local:SafeComboBox x:Name="ExternalGameModeBox" Grid.Column="1" SelectedIndex="0" MinHeight="30" Height="30" FontSize="11" HorizontalAlignment="Stretch" ToolTip.Tip="外部接管的棋类模式；揭棋模式自动使用电脑版 Web16 揭棋模型与 AB-JChess 引擎"><ComboBoxItem Content="普通象棋"/><ComboBoxItem Content="揭棋（暗棋）"/></local:SafeComboBox>
                     </Grid>
                   </Grid>
                   </Border>

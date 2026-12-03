@@ -108,10 +108,12 @@ public partial class MainWindow
         WorkspaceContextRow.IsVisible = !compactExternal;
         if (_compactExternalRows != compactExternal)
         {
-            ExternalOptionsGrid.RowDefinitions = compactExternal ? new("30,30,30,30") : new("32,32,32,32");
+            // All five option rows are Auto-sized in AXAML. Keep five entries so the
+            // last row (game mode) never falls outside the grid and overlaps the row above.
+            ExternalOptionsGrid.RowDefinitions = new("Auto,Auto,Auto,Auto,Auto");
             _compactExternalRows = compactExternal;
         }
-        ExternalOptionsGrid.RowSpacing = compactExternal ? 4 : 6;
+        ExternalOptionsGrid.RowSpacing = compactExternal ? 6 : 8;
         ExternalOptionsCard.Padding = new Thickness(10, compactExternal ? 6 : 8);
         ExternalLiveControls.Spacing = compactExternal ? 5 : 8;
         ExternalOperationPanel.RowSpacing = compactExternal ? 6 : 10;
