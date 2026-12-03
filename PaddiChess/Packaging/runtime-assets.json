@@ -71,12 +71,5 @@
       "AB-JChess.20261127/SOURCE.md",
       "AB-JChess.20261127/THIRD_PARTY_NOTICES.md"
     ]
-  },
-  {
-    "file": "PaddiChess/Assets/Recognition/web16/jieqi_web16_stage2.onnx",
-    "sha256": "618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a",
-    "notices": [
-      "PaddiChess/Assets/Recognition/web16/SOURCE.md"
-    ]
   }
 ]
