@@ -1019,12 +1019,17 @@ public partial class MainWindow
         ExternalDeliveryBox.IsEnabled = OperatingSystem.IsMacOS() && !_externalRunning && !_externalCalibrating && !_externalResyncing;
         var hasTarget = _externalFrame != null && _externalCalibration != null && _externalDesktop != null;
         var readyToStart = hasTarget && (_externalPositionReady || _externalLinked || _externalObserving || _externalCompleted);
+        // Jieqi takeover keeps its own session/target/calibration and never sets the
+        // ordinary-chess _externalLinked/_externalFrame state. Without this clause the
+        // finally block of the jieqi connect flow (RefreshExternalControls) overwrites
+        // SetJieqiControls and leaves "② 开始接管" disabled even after a successful connect.
+        var jieqiReady = _jieqiSession is not null && !_externalRunning;
         var syncing = _externalCalibrating || _externalResyncing;
-        ExternalStartButton.IsEnabled = ExternalDesktop.Supported && _externalPermissions.Ready && readyToStart && !_externalRunning && !syncing && !_externalStarting && !_enginePluginWork;
+        ExternalStartButton.IsEnabled = ExternalDesktop.Supported && _externalPermissions.Ready && (readyToStart || jieqiReady) && !_externalRunning && !syncing && !_externalStarting && !_enginePluginWork;
         ExternalStartButton.Content = _externalCompleted ? "接管下一局" : _externalRunning ? "接管中"
             : _externalStarting ? "准备接管…" : _externalLinked && !_externalObserving ? "② 继续接管" : "② 开始接管";
-        ExternalStartButton.Classes.Set("primary", readyToStart);
-        ExternalConnectButton.Classes.Set("primary", !readyToStart);
+        ExternalStartButton.Classes.Set("primary", readyToStart || jieqiReady);
+        ExternalConnectButton.Classes.Set("primary", !readyToStart && !jieqiReady);
         ExternalConnectButton.Content = syncing ? "① 同步中…" : _externalLinked || _externalObserving ? "① 已连接" : "① 连接并同步";
         ExternalFlowHint.Text = syncing ? "正在读取并同步棋盘，完成后即可开始接管。"
             : _externalCompleted ? "本局已结束。「接管下一局」会重新同步棋盘，再开始接管。"
