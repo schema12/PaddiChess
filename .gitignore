@@ -33,3 +33,8 @@ __pycache__/
 
 # Author-provided raw opening libraries; publish the reviewed compressed asset.
 /*.xqb
+
+# Large local runtime models: installed separately, never bundled or committed.
+# The Web16 ONNX lives in the installed directory and survives unzip/overwrite.
+/PaddiChess/Assets/Recognition/web16/*.onnx
+/PaddiChess/Assets/Recognition/web16/*.pth

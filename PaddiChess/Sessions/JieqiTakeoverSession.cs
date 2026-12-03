@@ -96,9 +96,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// Reads the connected board once and installs the player-known state. The caller
     /// supplies the user-confirmed identity pool (already reconciled with on-board
     /// revealed counts and the capture editor) and who moves next.
+    /// When <paramref name="correctedFen"/> is supplied (from the review window), the
+    /// user-corrected board is authoritative: it replaces the fresh recognition result
+    /// so manual fixes such as the revealed king/general are not discarded.
     /// </summary>
     public async Task<JieqiRead> ConnectAsync(ExternalWindow target, BoardCalibration calibration,
-        bool controllerRed, bool redToMove, JieqiIdentityPool pool, EngineSettings settings, CancellationToken ct)
+        bool controllerRed, bool redToMove, JieqiIdentityPool pool, EngineSettings settings, CancellationToken ct,
+        string? correctedFen = null)
     {
         _target = target;
         _calibration = calibration;
@@ -107,6 +111,18 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var frame = await _desktop.CaptureAsync(target, ct).ConfigureAwait(false);
         var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
         var read = await _read(pixels, ct).ConfigureAwait(false);
+
+        // The review window already produced a user-confirmed board. Adopt it instead of
+        // re-using the raw recognition, which may still be missing the revealed K/k.
+        if (correctedFen is not null)
+        {
+            var correctedBoardField = correctedFen.Split(' ')[0];
+            var correctedBoard = new JieqiRead(correctedBoardField, [], 0, null, [], new double[90], false).ToBoard();
+            if (JieqiBoardClassifier.ValidateBoard(correctedBoard) is { } correctedProblem)
+                throw new InvalidOperationException($"校对后的揭棋局面无效：{correctedProblem}");
+            read = read with { BoardFen = correctedBoardField, Problem = null };
+        }
+
         if (read.Problem is not null)
             throw new InvalidOperationException($"识别的揭棋局面无效：{read.Problem}（请在校对窗口修正后重试）");
 

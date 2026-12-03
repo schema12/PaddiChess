@@ -162,8 +162,10 @@ public partial class MainWindow
             var redToMove = fields.ElementAtOrDefault(1) == "w";
             var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
             { UseDepthLimit = false };
+            // Pass the user-corrected board so ConnectAsync adopts it instead of
+            // re-running recognition (which still misses the revealed king/general).
             await session.ConnectAsync(target, geometry, result.ControllerRed, redToMove, pool, settings,
-                _externalPermissionLifetime.Token);
+                _externalPermissionLifetime.Token, correctedFen: result.Fen);
             _jieqiSession = session;
             SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
             session.StateChanged += () => Dispatcher.UIThread.Post(() =>

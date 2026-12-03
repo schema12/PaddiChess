@@ -4,8 +4,9 @@ name: Build Windows x64 artifact (jieqi Web16 Beta)
 # Two modes, shared build logic:
 #   jieqi-test : lightweight jieqi-only package (default on push)
 #   full       : complete Windows package
-# The 112.9 MiB Web16 ONNX is NOT tracked by Git (GitHub's 100 MiB hard limit):
-# it is downloaded from a pinned Beta release asset and hash-verified before use.
+# The 112.9 MiB Web16 ONNX is NOT shipped in the lightweight jieqi-test package.
+# It is a local runtime asset kept in the installed directory; unzip/overwrite keeps it.
+# CI never downloads or bundles the model.
 
 on:
   workflow_dispatch:
@@ -34,9 +35,6 @@ concurrency:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   PYTHONUTF8: '1'
-  WEB16_MODEL_TAG: 'v1.0.19-beta.1'
-  WEB16_MODEL_ASSET: 'jieqi_web16_stage2.onnx'
-  WEB16_MODEL_SHA256: '618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a'
   ZIG_VERSION: '0.13.0'
 
 jobs:
@@ -68,10 +66,7 @@ jobs:
           key: ${{ runner.os }}-nuget-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', '**/*.csproj', '**/packages.*.lock.json') }}
           restore-keys: ${{ runner.os }}-nuget-
 
-      # Source audit must run BEFORE the runtime ONNX is downloaded into the tree:
-      # that ONNX is a release asset, not a Git-tracked source file, and would
-      # otherwise trip the source-mode "exceeds GitHub file limit" check.
-      - name: Audit source tree (before runtime model download)
+      - name: Audit source tree
         run: python scripts/audit-publication.py
 
       # ---- Zig toolchain cache (pinned 0.13.0) ----
@@ -94,41 +89,6 @@ jobs:
             Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
           }
           "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-      # ---- Web16 ONNX cache + pinned Release asset + SHA256 gate ----
-      - name: Cache Web16 ONNX model
-        id: cache-model
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/web16-model
-          key: web16-onnx-${{ env.WEB16_MODEL_SHA256 }}
-
-      - name: Obtain and verify Web16 ONNX
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $repo = '${{ github.repository }}'
-          $destDir = 'PaddiChess/Assets/Recognition/web16'
-          $dest = Join-Path $destDir $env:WEB16_MODEL_ASSET
-          $cacheDir = Join-Path $env:RUNNER_TEMP 'web16-model'
-          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
-          $cached = Join-Path $cacheDir $env:WEB16_MODEL_ASSET
-          if (Test-Path -LiteralPath $cached -PathType Leaf) {
-            Write-Host 'Web16 ONNX restored from cache; SHA256 will still be verified.'
-          } else {
-            Write-Host "Downloading $env:WEB16_MODEL_ASSET from release $env:WEB16_MODEL_TAG ..."
-            gh release download $env:WEB16_MODEL_TAG --repo $repo --pattern $env:WEB16_MODEL_ASSET --dir $cacheDir --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:WEB16_MODEL_ASSET from release $env:WEB16_MODEL_TAG" }
-          }
-          if (-not (Test-Path -LiteralPath $cached -PathType Leaf)) { throw 'Web16 ONNX not present after cache/download step' }
-          Copy-Item -LiteralPath $cached -Destination $dest -Force
-          $actual = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $env:WEB16_MODEL_SHA256) { throw "Web16 ONNX SHA256 mismatch: expected $env:WEB16_MODEL_SHA256, got $actual" }
-          Write-Host "Web16 ONNX verified: $actual"
-          Write-Host "Web16 ONNX size: $((Get-Item -LiteralPath $dest).Length) bytes"
 
       - name: Verify dependency and binary inventory
         run: python scripts/verify-dependency-inventory.py
@@ -155,16 +115,18 @@ jobs:
               assert (jieqi / name).is_file(), 'Missing bundled jieqi asset: ' + name
           # The phone-side 17-class model must never ship in any mode.
           assert not (bundle / 'Assets' / 'Recognition' / 'jieqi17-v2.onnx').exists(), 'Phone jieqi model must not ship'
-          # Web16 ONNX must ship and match the pinned release asset exactly.
-          web16 = bundle / 'Assets' / 'Recognition' / 'web16' / 'jieqi_web16_stage2.onnx'
-          assert web16.is_file(), 'Missing bundled Web16 ONNX'
-          expected = '618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a'
-          assert hashlib.sha256(web16.read_bytes()).hexdigest() == expected, 'Bundled Web16 ONNX SHA256 mismatch'
-          assert not (bundle / 'Assets' / 'Recognition' / 'web16' / 'jieqi_web16_stage2_best.pth').exists(), 'Checkpoint must not ship'
-          assert not (bundle / 'Assets' / 'Recognition' / 'web16' / 'jieqi_web16_stage2_last.pth').exists(), 'Checkpoint must not ship'
+          # Web16 ONNX is a LOCAL runtime asset and must NOT ship in the package.
+          # Users already have it in the installed directory; unzip/overwrite keeps it.
+          web16_dir = bundle / 'Assets' / 'Recognition' / 'web16'
+          for name in ['jieqi_web16_stage2.onnx', 'jieqi_web16_stage2_best.pth',
+                       'jieqi_web16_stage2_last.pth']:
+              candidate = web16_dir / name
+              if candidate.exists():
+                  candidate.unlink()
+          assert not (web16_dir / 'jieqi_web16_stage2.onnx').exists(), 'Web16 ONNX must not ship in the package'
           if build_type == 'jieqi-test':
               # Lightweight jieqi-only package: remove assets not needed to launch
-              # PaddiChess and play jieqi with AB-JChess + Web16. Engines are validated
+              # PaddiChess and play jieqi with the locally installed Web16 model. Engines are validated
               # only when actually started, so removing the ordinary xiangqi engine
               # and its NNUE/opening book is safe for the jieqi-only test package.
               trimmed = []
@@ -182,7 +144,7 @@ jobs:
               print('TRIMMED for jieqi-test:', trimmed)
               # Keep license/provenance docs for the trimmed engines where present.
               # Re-assert nothing essential was removed.
-              assert web16.is_file() and jieqi.joinpath('abjchess-windows-x86-64.exe').is_file()
+              assert jieqi.joinpath('abjchess-windows-x86-64.exe').is_file()
           shutil.copyfile('PaddiChess/Packaging/Windows-Usage-and-Recommended-Settings.txt', bundle / '使用说明与推荐设置.txt')
           subprocess.check_call(['python', 'scripts/audit-publication.py', '--release', str(bundle)])
           suffix = 'jieqi-test' if build_type == 'jieqi-test' else 'full'
@@ -219,8 +181,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $repo = '${{ github.repository }}'
+          $releaseTag = 'v1.0.19-beta.1'
           $zip = "dist/artifact-windows/PaddiChess-Windows-x64-$env:BUILD_TYPE.zip"
           $sha = "$zip.sha256"
-          gh release upload $env:WEB16_MODEL_TAG $zip $sha --repo $repo --clobber
+          gh release upload $releaseTag $zip $sha --repo $repo --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Failed to attach Windows artifact to release' }
-          Write-Host "Attached $env:BUILD_TYPE Windows artifact to release $env:WEB16_MODEL_TAG"
+          Write-Host "Attached $env:BUILD_TYPE Windows artifact to release $releaseTag"
