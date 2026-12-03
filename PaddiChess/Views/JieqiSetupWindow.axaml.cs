@@ -288,7 +288,9 @@ public partial class JieqiSetupWindow : Window
             return "黑方身份池少于棋盘上的黑暗子数。";
         var problem = JieqiBoardClassifier.ValidateBoard(_editor.Board);
         if (problem is not null) return problem;
-        if (_uncertain.Count > 0) return $"还有 {_uncertain.Count} 个待确认格未处理。";
+        // Uncertain cells are advisory: they are highlighted and counted in the
+        // status text, but the user may accept the board as reviewed. Only real
+        // rule violations (kings, identity pools, illegal board) block confirmation.
         return null;
     }
 
@@ -300,6 +302,9 @@ public partial class JieqiSetupWindow : Window
         var problem = ConsistencyProblem();
         Validation.Text = problem ?? "";
         ConfirmButton.IsEnabled = problem is null;
+        // Advisory note: show how many cells were low-confidence without blocking acceptance.
+        if (_uncertain.Count > 0 && string.IsNullOrEmpty(problem))
+            EditorStatus.Text = $"识别结果已载入：{_uncertain.Count} 格低置信（橙色圈），确认无误后可直接“确认并连接”；也可逐格修正。";
     }
 
     private void Confirm(object? sender, RoutedEventArgs e)
