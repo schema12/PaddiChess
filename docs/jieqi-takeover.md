@@ -107,3 +107,38 @@ Paddi象棋.exe --ui-preview jieqi-setup --shot setup.png
 | macOS / Linux | 按平台策略已从 `verify.yml` 移除，不作为交付阻塞 |
 
 正式 Windows 构建包为此前约定的产物，不覆盖 `F:\deveta_verify` 等历史验证材料。
+
+## 连续接管故障专项修复（2026-12-06）
+
+实际使用中发现三处故障，根因与修复如下：
+
+### A/B 共同根因：将帅识别失败 + 每步重识覆盖人工修正
+
+Web16 模型 SHA256 与验证模型一致（`618277a3...`），类别映射（`.xKABNRCPkabnrcp`）、
+C# 与 Python 预处理（逐像素一致）、朝向判断逻辑均正确。诊断证据
+（`JieqiKingRecognitionDiagnostics`，输出在 `artifacts/ui/web16-king-diagnostics.txt`）
+显示：多数截图 K/k 置信度 0.87–0.96 且类别正确，但部分真实网页截图上模型把
+K 判成 `k`、把 k 判成 `C` 或空，置信度低——属**模型对当前网页皮肤/分辨率的域外泛化不足**。
+按本轮约束不重训模型。
+
+真正的故障链是：`MatchRecognizedPosition` 过去只用 `observed.Uncertain` 决定哪些格
+复用已确认身份；模型把将帅判成"空且高置信"时不在 Uncertain 中，于是每步完整识别都
+覆盖人工修正的 K/k，`ValidateBoard` 报"缺少明置的帅/将"，连续第二步起必然暂停，
+提示"走棋变化无法确认"。修复后改为**以画面像素变化为准**：未变化的格子一律沿用
+已确认局面（含人工修正），只有真正变化的格子才要求新的识别身份。
+`Session_WithBrokenKingRecognition_StillPlaysConsecutiveMoves` 强制每步都把 K/k
+读成空，证明连续三手仍正常推进且将帅保留。
+
+匹配失败时状态文本和事件日志现在包含：基准 FEN、识别 FEN、重识后 FEN、变化格数、
+重识后不确定格数、合法后继候选数、pending 着法与结果，而非一句笼统提示。
+
+### C：重新定位显示旧局面
+
+调用链确实重新执行了捕获/Locate/Web16，但存在三处陈旧来源：
+1. 连接前不停止旧会话，旧循环可能与校对窗口并存；
+2. 单次 `CaptureAsync` 可能返回平台捕获流的回收旧帧；
+3. 校对窗口用持久化的旧吃子计数预填，且 `StateChanged` 闭包永久捕获第一次的校对结果。
+
+修复：连接/重新定位前先停止并释放旧会话；新增 `ReadSettledJieqiFrameAsync` 等待两帧
+稳定画面，确保校对窗口基于当前棋盘（失败则明确报错，不用旧局面冒充）；重新定位不再
+恢复上一次的吃子计数；校对结果改用字段保存，避免旧闭包写回陈旧元数据。

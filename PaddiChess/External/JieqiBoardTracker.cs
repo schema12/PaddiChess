@@ -2,7 +2,12 @@ using PaddiXiangqi.Core;
 
 namespace PaddiXiangqi.External;
 
-public sealed record JieqiPositionMatch(bool Recognized, IReadOnlyList<JieqiMove> Moves, double Error, string Message);
+public sealed record JieqiPositionMatch(
+    bool Recognized, IReadOnlyList<JieqiMove> Moves, double Error, string Message)
+{
+    /// <summary>Diagnostic snapshot: why the matcher accepted or rejected a frame.</summary>
+    public string Diagnostics { get; init; } = "";
+}
 
 /// <summary>
 /// Jieqi counterpart of <see cref="ExternalBoardTracker"/>: learns the confirmed board's
@@ -148,44 +153,73 @@ public sealed class JieqiBoardTracker
     }
 
     /// <summary>
-    /// Matches a full jieqi read against the confirmed game and its legal successors,
-    /// resolving the revealed identity of a face-down mover from the read itself. Uncertain
-    /// squares whose pixels are unchanged reuse the confirmed identity; the rest must match.
+    /// Reconciles a full recognition read with the confirmed game by treating the
+    /// confirmed board as authoritative for every cell whose pixels did not change.
+    /// This is essential: the deployed model cannot reliably see revealed kings on
+    /// the live web skin and may decode a confirmed K/k as empty at high confidence,
+    /// so trusting raw top-1 on an unchanged cell destroys human corrections and
+    /// makes every subsequent step fail. Only cells that actually changed on screen
+    /// need a fresh identity from the read.
     /// </summary>
     public JieqiPositionMatch MatchRecognizedPosition(JieqiRead observed, JieqiGame game,
         BoardObservation? frame = null, string? pendingBaseMove = null)
     {
-        if (!observed.Confident && frame != null && frame.Width == _baseline.Width && frame.Height == _baseline.Height)
+        // Which cells genuinely changed since the last confirmed frame? A selected
+        // disc may lift a few pixels, so use a small threshold identical to the
+        // two-frame confirmation gate.
+        var changed = new HashSet<int>();
+        if (frame is not null && frame.Width == _baseline.Width && frame.Height == _baseline.Height)
         {
-            // Unchanged, already-confirmed cells do not need re-identification; changed
-            // uncertain cells keep blocking the match.
-            var board = observed.ToBoard();
-            var remaining = new List<Square>();
-            foreach (var square in observed.Uncertain)
-            {
-                int i = square.Rank * 9 + square.File;
-                if (BoardObservation.Distance(_baseline.Cells[i], frame.Cells[i]) < .025)
-                    board[square.Rank, square.File] = game.Board[square.Rank, square.File];
-                else remaining.Add(square);
-            }
-            string? problem = JieqiBoardClassifier.ValidateBoard(board);
-            observed = new JieqiRead(JieqiBoardClassifier.BoardFen(board), remaining, observed.Error, problem,
-                observed.Darks, observed.Confidence, observed.RedAtTop);
+            for (var i = 0; i < 90; i++)
+                if (BoardObservation.Distance(_baseline.Cells[i], frame.Cells[i]) >= .025)
+                    changed.Add(i);
         }
-        if (!observed.Confident)
-            return new(false, [], observed.Error, "发生变化的格子尚不能确定（含暗子候选）");
+
+        var board = observed.ToBoard();
+        var remaining = new List<Square>();
+        for (var i = 0; i < 90; i++)
+        {
+            if (changed.Contains(i)) continue;
+            // Unchanged on screen: the confirmed identity still holds, even when the
+            // model decoded it as empty or another piece. This preserves human-corrected
+            // kings and every previously confirmed reveal across incremental steps.
+            board[i / 9, i % 9] = game.Board[i / 9, i % 9];
+        }
+        // Changed squares that the read flagged uncertain cannot be resolved; they
+        // still block the match (never guess an identity for a real change).
+        foreach (var square in observed.Uncertain)
+            if (changed.Contains(square.Rank * 9 + square.File))
+                remaining.Add(square);
+
+        var problem = JieqiBoardClassifier.ValidateBoard(board);
+        var reconciled = new JieqiRead(JieqiBoardClassifier.BoardFen(board), remaining,
+            observed.Error, problem, observed.Darks, observed.Confidence,
+            observed.RedAtTop, observed.RejectedDarks);
+        observed = reconciled;
+
+        string Diag(string outcome, int candidateCount = 0) =>
+            $"confirmedFen={game.CurrentFen()} | readFen={JieqiBoardClassifier.BoardFen(observed.ToBoard())} " +
+            $"| reconcileFen={JieqiBoardClassifier.BoardFen(board)} | changedCells={changed.Count} " +
+            $"| uncertainAfterReconcile={observed.Uncertain.Count} | candidates={candidateCount} " +
+            $"| pending={pendingBaseMove ?? "-"} | outcome={outcome}";
+
+        if (observed.Uncertain.Count > 0)
+            return new(false, [], observed.Error, "发生变化的格子尚不能确定（含暗子候选）") { Diagnostics = Diag("changed-uncertain") };
         if (observed.Problem is not null)
-            return new(false, [], observed.Error, $"识别局面不符合揭棋摆放：{observed.Problem}");
+            return new(false, [], observed.Error, $"识别局面不符合揭棋摆放：{observed.Problem}") { Diagnostics = Diag("invalid-board") };
 
         var target = observed.ToBoard();
         if (SameBoard(target, game.Board))
-            return new(true, [], observed.Error, "整盘棋子一致");
+            return new(true, [], observed.Error, "整盘棋子一致") { Diagnostics = Diag("unchanged") };
 
         JieqiMove? matched = null;
         var ambiguous = false;
-        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: true))
+        var candidates = Candidates(game, pendingBaseMove, recoverMissedPair: true);
+        var singlePlyCandidates = 0;
+        foreach (var moves in candidates)
         {
             if (moves.Length != 1) continue; // identity resolution needs a single observed ply
+            singlePlyCandidates++;
             var move = moves[0];
             var expected = ExpectedBoard(game, move, target);
             if (expected is null || !SameBoard(expected, target)) continue;
@@ -198,10 +232,13 @@ public sealed class JieqiBoardTracker
             }
             matched = candidate;
         }
-        if (ambiguous) return new(false, [], observed.Error, "多个合法着法对应同一局面，请人工核对");
+        if (ambiguous) return new(false, [], observed.Error, "多个合法着法对应同一局面，请人工核对")
+        { Diagnostics = Diag("ambiguous", candidates.Count) };
         if (matched is null)
-            return new(false, [], observed.Error, "当前棋子不能对应已记录局面的合法后继");
-        return new(true, [matched.Value], observed.Error, "已按棋子身份核验合法揭棋变化");
+            return new(false, [], observed.Error, "当前棋子不能对应已记录局面的合法后继")
+            { Diagnostics = Diag("no-legal-successor", singlePlyCandidates) };
+        return new(true, [matched.Value], observed.Error, "已按棋子身份核验合法揭棋变化")
+        { Diagnostics = Diag("matched", singlePlyCandidates) };
     }
 
     private static char? RevealOf(ChessMove move, JieqiGame game, char[,] target)

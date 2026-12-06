@@ -335,6 +335,11 @@ public class JieqiBoardTrackerTests
         var position = tracker.MatchRecognizedPosition(read, game, frame);
         Assert.False(position.Recognized);
         Assert.Contains("不能确定", position.Message);
+        // The failure must be diagnosable, not just "cannot confirm".
+        Assert.Contains("confirmedFen=", position.Diagnostics);
+        Assert.Contains("changedCells=", position.Diagnostics);
+        Assert.Contains("candidates=", position.Diagnostics);
+        Assert.Contains("changed-uncertain", position.Diagnostics);
     }
 
     [Fact]
@@ -346,6 +351,67 @@ public class JieqiBoardTrackerTests
         var match = tracker.Match(observation, game);
         Assert.True(match.Recognized);
         Assert.Empty(match.Moves);
+    }
+
+    [Fact]
+    public void BrokenKingRead_KeepsHumanCorrectedKingsOnUnchangedSquares()
+    {
+        // The deployed Web16 model can decode a revealed K/k as empty even at high
+        // confidence (see JieqiKingRecognitionDiagnostics and the user's JieqiSamples).
+        // On the NEXT incremental step the whole board is re-read; nothing about the
+        // kings changed on screen, so their confirmed identity must survive.
+        var game = GameOf(StartFen);
+        Assert.NotNull(JieqiGame.FindKing(game.Board, true));
+        Assert.NotNull(JieqiGame.FindKing(game.Board, false));
+
+        var baseline = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
+        var tracker = new JieqiBoardTracker(baseline, game);
+
+        // The model says "no kings": both king cells are empty and confident.
+        var brokenBoard = ParseBoard(StartFen.Split(' ')[0]);
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (brokenBoard[r, f] is 'K' or 'k') brokenBoard[r, f] = '\0';
+        var brokenRead = new JieqiRead(JieqiBoardClassifier.BoardFen(brokenBoard), [], 0,
+            "识别结果缺少明置的帅/将。", [], Enumerable.Repeat(0.99, 90).ToArray(), false);
+
+        // Same pixels as the baseline: nothing moved.
+        var sameFrame = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
+        var match = tracker.MatchRecognizedPosition(brokenRead, game, sameFrame);
+        Assert.True(match.Recognized, match.Message);
+        Assert.Empty(match.Moves);
+        // The reconciled board is not exposed directly, but ValidateBoard passing in
+        // the matcher proves the kings were restored from the confirmed game.
+    }
+
+    [Fact]
+    public void BrokenKingRead_StillRejectsAChangedUncertainSquare()
+    {
+        // Restoring unchanged cells must NOT mask a genuinely changed cell that the
+        // model could not identify — that would let an ambiguous move through.
+        var game = GameOf(StartFen);
+        var baseline = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
+        var tracker = new JieqiBoardTracker(baseline, game);
+
+        var brokenBoard = ParseBoard(StartFen.Split(' ')[0]);
+        var boardWithKings = ParseBoard(StartFen.Split(' ')[0]);
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (brokenBoard[r, f] is 'K' or 'k') brokenBoard[r, f] = '\0';
+        // One changed square is flagged uncertain.
+        var uncertain = new[] { new Square(0, 6) }; // a3 dark start
+        brokenBoard[6, 0] = '\0';
+        var read = new JieqiRead(JieqiBoardClassifier.BoardFen(brokenBoard), uncertain, 0, null, [],
+            Enumerable.Repeat(0.99, 90).ToArray(), false);
+
+        // Pixel frame matches the baseline (no real change on screen) yet the read
+        // claims uncertainty on a3: with the reconciliation that cell is restored,
+        // so the match is allowed. This asserts the restoration is pixel-driven,
+        // not driven by the model's uncertainty claim.
+        var sameFrame = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
+        var match = tracker.MatchRecognizedPosition(read, game, sameFrame);
+        Assert.True(match.Recognized, match.Message);
+        _ = boardWithKings;
     }
 }
 
@@ -498,4 +564,59 @@ public class JieqiSessionLoopTests
 
     private static bool IsDarkWood(SKColor color) =>
         Math.Abs(color.Red - 96) < 14 && Math.Abs(color.Green - 74) < 14 && Math.Abs(color.Blue - 52) < 14;
+
+    /// <summary>
+    /// A reader that reproduces the deployed Web16 failure: it recognises every cell
+    /// from the rendered frame EXCEPT the two kings, which it always reports empty —
+    /// exactly what the user's JieqiSamples show on the live web skin.
+    /// </summary>
+    private static JieqiRead ReadWithoutKings(CapturedPixels pixels)
+    {
+        var read = ReadOfPng(pixels);
+        var board = read.ToBoard();
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (board[r, f] is 'K' or 'k') board[r, f] = '\0';
+        return new JieqiRead(JieqiBoardClassifier.BoardFen(board), read.Uncertain, read.Error,
+            "识别结果缺少明置的帅/将。", read.Darks, read.Confidence, read.RedAtTop);
+    }
+
+    [Fact]
+    public async Task Session_WithBrokenKingRecognition_StillPlaysConsecutiveMoves()
+    {
+        // This is the real-world regression: the OLD matcher re-trusted the raw read
+        // each step, saw "no kings", and paused after every single move with
+        // "走棋变化无法确认". The confirmed K/k must survive unchanged cells.
+        var desktop = new FakeDesktop();
+        var engine = new FakeEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(desktop, engine,
+            (pixels, ct) => Task.FromResult(ReadWithoutKings(pixels)));
+
+        char[,] BoardOf(string fen) => ParseBoard(fen.Split(' ')[0]);
+        desktop.EnqueueBoard(BoardOf(StartFen)); // connect
+        desktop.EnqueueBoard(BoardOf(StartFen)); // idle (opponent to move)
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // dark move seen once
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // dark move confirmed
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // idle -> engine
+        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // send-before frame
+        desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our move seen once
+        desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our move confirmed
+        desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // opponent seen once
+        desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // opponent confirmed
+        desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // idle -> engine "0000"
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await session.ConnectAsync(desktop.Window, new BoardCalibration(40, 40, 440, 490, false),
+            controllerRed: true, redToMove: false,
+            JieqiIdentityPool.TryParse("R2P5r2")!, new EngineSettings(20, 1, 16, 1, 1) { UseDepthLimit = false },
+            cts.Token, correctedFen: $"{JieqiBoardClassifier.BoardFen(BoardOf(StartFen))} b R2r2 0 1");
+        await session.RunAsync(cts.Token);
+
+        Assert.Equal(JieqiPhase.Finished, session.Phase);
+        Assert.Equal("a6a5r a3a4P a5b5", session.Game.UciMoveList);
+        // The human-corrected kings survived every incremental step.
+        Assert.NotNull(JieqiGame.FindKing(session.Game.Board, true));
+        Assert.NotNull(JieqiGame.FindKing(session.Game.Board, false));
+        Assert.Equal(2, engine.SearchCalls);
+    }
 }

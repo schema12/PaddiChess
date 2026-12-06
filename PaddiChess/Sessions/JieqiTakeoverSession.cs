@@ -297,7 +297,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             if (!position.Recognized)
             {
                 _moves.Reset();
-                SetPhase(JieqiPhase.PausedAmbiguity, $"走棋变化无法确认：{position.Message}");
+                // Surface the concrete reason (base FEN / read FEN / changed cells /
+                // candidate count), not just "cannot confirm", in both the event log
+                // and the visible status so a field failure is diagnosable.
+                var reason = $"走棋变化无法确认：{position.Message}";
+                Log("match-failed", reason + " | " + position.Diagnostics);
+                SetPhase(JieqiPhase.PausedAmbiguity, reason + Environment.NewLine + position.Diagnostics);
                 return StepResult.Paused;
             }
             var move = position.Moves[0];
@@ -342,7 +347,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _inputRetry.Invalidate();
             _moves.Reset();
             LastCommitted = committed.Token;
-            Log("confirmed", committed.Token);
+            Log("confirmed", committed.Token + $" | fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
+                $"trackerAccepted=true | pendingCleared={_pendingBaseMove is null}");
             var reveal = committed.RevealedIdentity == '\0' ? "" : $" 揭示 {committed.RevealedIdentity}";
             var capture = captured == '\0' ? "" : JieqiGame.IsDark(captured)
                 ? " 吃未知暗子" : $" 吃 {captured}";
@@ -437,7 +443,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var (bX, bY) = ExternalCaptureGeometry.ToWindowPoint(bPixel.X, bPixel.Y,
             verifyObservation.Width, verifyObservation.Height, _target!);
         SetPhase(JieqiPhase.InputPending, $"发送着法 {decision.BestMove}");
-        Log("input", $"{decision.BestMove} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0})");
+        Log("input", $"{decision.BestMove} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0}) " +
+            $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | history={game.UciMoveList}");
         await _desktop.MoveAsync(_target!, aX, aY, bX, bY, ct).ConfigureAwait(false);
         _pendingBaseMove = decision.BestMove;
         _pendingFrom = from;

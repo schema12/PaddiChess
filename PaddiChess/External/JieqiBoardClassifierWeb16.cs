@@ -52,6 +52,25 @@ public static class JieqiBoardClassifierWeb16
     /// and a flag for cells whose top-1 probability is below <see cref="MinimumConfidence"/>.</summary>
     public sealed record Prediction(char[] Pieces, double[] Confidence, double[] Margins, bool RedAtTop)
     {
+        /// <summary>
+        /// Full 16-class softmax per cell, retained for diagnosis. Production mapping
+        /// ignores it; it lets a field/troubleshooting run show why a cell (notably a
+        /// revealed K/k) was decoded the way it was, without guessing from the top-1.
+        /// </summary>
+        public double[][]? AllProbabilities { get; init; }
+
+        /// <summary>Top-N (class char, probability) pairs for one square, for diagnostics.</summary>
+        public IEnumerable<(char Class, double Probability)> TopFor(Square square, int count = 5)
+        {
+            var all = AllProbabilities;
+            if (all is null || square.Rank is < 0 or > 9 || square.File is < 0 or > 8)
+                yield break;
+            var probs = all[square.Rank * 9 + square.File];
+            foreach (var i in Enumerable.Range(0, Classes.Length)
+                         .OrderByDescending(i => probs[i]).Take(count))
+                yield return (Classes[i], probs[i]);
+        }
+
         public IEnumerable<Square> LowConfidenceSquares()
         {
             for (var i = 0; i < 90; i++)
@@ -107,6 +126,7 @@ public static class JieqiBoardClassifierWeb16
             var pieces = new char[90];
             var scores = new double[90];
             var margins = new double[90];
+            var allProbabilities = new double[90][];
             // The ONNX graph emits raw logits; convert to probabilities before
             // applying the confidence gate. Subtract the max for numerical stability.
             // Allocate once outside the per-cell loop (CA2014).
@@ -134,8 +154,17 @@ public static class JieqiBoardClassifierWeb16
                 pieces[i] = Classes[best];
                 scores[i] = probs[best] / sum;
                 margins[i] = (probs[best] - probs[second]) / sum;
+                // Keep the full distribution for diagnosis: a wrong top-1 can be
+                // explained by a near-tie, a mis-mapped class, or a confidently wrong
+                // prediction, and only the raw probabilities distinguish them.
+                var cellProbs = new double[16];
+                for (var c = 0; c < 16; c++) cellProbs[c] = probs[c] / sum;
+                allProbabilities[i] = cellProbs;
             }
-            return new Prediction(pieces, scores, margins, geometry.RedAtTop);
+            return new Prediction(pieces, scores, margins, geometry.RedAtTop)
+            {
+                AllProbabilities = allProbabilities
+            };
         }, ct);
     }
 }

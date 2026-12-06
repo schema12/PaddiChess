@@ -218,6 +218,7 @@ public partial class MainWindow
     {
         await StopJieqiAsync();
         _jieqiSession = null;
+        _jieqiLastSetup = null;
         JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
     }
 
@@ -248,6 +249,32 @@ public partial class MainWindow
     }
 
     /// <summary>
+    /// Waits until two consecutive captures show the same board before a review
+    /// window is opened. The platform capture stream may hand back a recycled frame;
+    /// accepting it would show the previous position and look like a stale re-locate.
+    /// </summary>
+    private async Task<ExternalFrame> ReadSettledJieqiFrameAsync(
+        ExternalFrame first, BoardCalibration geometry, CancellationToken ct)
+    {
+        if (_externalDesktop is null) return first;
+        var previous = await Task.Run(() => BoardObservation.Read(first, geometry), ct);
+        var frame = first;
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            await Task.Delay(ExternalMoveConfirmation.MinimumSeparation, ct);
+            var next = await _externalDesktop.CaptureAsync(frame.Window, ct);
+            if (!ExternalCaptureGeometry.TryRebaseCalibration(frame, next, geometry, out var nextGeometry))
+                throw new InvalidOperationException("识别期间窗口尺寸变化，请重新定位。");
+            var observation = await Task.Run(() => BoardObservation.Read(next, nextGeometry), ct);
+            if (observation.StableWith(previous)) return next;
+            previous = observation;
+            frame = next;
+            geometry = nextGeometry;
+        }
+        throw new InvalidOperationException("画面仍在变化（棋子动画中），请待落定后再重新定位。未使用旧局面代替。");
+    }
+
+    /// <summary>
     /// Writes takeover feedback to both the shared status and the jieqi page. The
     /// ordinary status lives in the hidden panel while in jieqi mode, so without
     /// this the user saw no progress, no error and no reason a connect did nothing.
@@ -258,10 +285,20 @@ public partial class MainWindow
         JieqiPage.SetNotice(message);
     }
 
+    private JieqiSetupResult? _jieqiLastSetup;
+
     private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null)
     {
-        if (_jieqiRunning || _externalCalibrating || _closing) return;
-        JieqiNotice("正在检查屏幕录制与输入权限…");
+        // Re-locate / re-connect is a fresh lifecycle: stop and release the previous
+        // session first, otherwise its loop can keep capturing and posting input while
+        // the review dialog is open, and its events get mixed into the new session.
+        if (_jieqiSession is not null)
+        {
+            await StopJieqiAsync();
+            _jieqiSession = null;
+        }
+        if (_externalCalibrating || _closing) return;
+        JieqiNotice($"正在重新捕获当前画面并识别最新局面…");
         if (!await EnsureExternalPermissionsAsync())
         {
             JieqiNotice("权限未就绪：请先在「普通象棋」模式完成系统授权，再回来连接揭棋。");
@@ -277,6 +314,11 @@ public partial class MainWindow
             var frame = await _externalDesktop.CaptureAsync(target, _externalPermissionLifetime.Token);
             var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
                 ?? throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
+            // A single CaptureAsync can return a recycled frame from the platform's
+            // capture stream. Wait for two settled observations so the review window
+            // is built from the CURRENT board, not a cached one. This mirrors the
+            // ordinary path's stable-frame wait without touching its state.
+            frame = await ReadSettledJieqiFrameAsync(frame, geometry, _externalPermissionLifetime.Token);
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
             // Model is chosen by game mode, never by the user: this is the jieqi path,
             // so it ALWAYS uses the PC/web 16-class Web16 model. A missing or invalid
@@ -298,11 +340,17 @@ public partial class MainWindow
             geometry = geometry with { RedAtTop = read.RedAtTop };
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
-            var restored = LoadJieqiPersistence(target.Id);
+            // A re-locate is a NEW identification of the CURRENT board: never
+            // pre-fill capture counts from the previous session's persistence, which
+            // would show stale context and skew the identity pool. Only the very
+            // first connect for this window restores a prior session.
+            var isRelocate = _jieqiLastSetup is not null;
+            var restored = isRelocate ? null : LoadJieqiPersistence(target.Id);
             var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
                 restored?.RedCaptures, restored?.BlackCaptures, modelName, frame.Png, geometry);
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
             if (result is null) { JieqiNotice("已取消揭棋连接。"); return; }
+            _jieqiLastSetup = result;
 
             var corrections = CountBoardDiffs(read.ToBoard(), new JieqiRead(result.Fen.Split(' ')[0],
                 [], 0, null, [], new double[90], false).ToBoard());
@@ -334,8 +382,10 @@ public partial class MainWindow
             SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
             session.StateChanged += () => Dispatcher.UIThread.Post(() =>
             {
-                if (_jieqiSession is { } live && live.Target is { } liveTarget)
-                    SaveJieqiPersistence(liveTarget.Id, liveTarget.Title, result, live.Game);
+                // Always use the setup result of the CURRENT session, captured in a
+                // field, so a re-locate cannot keep writing the first result's metadata.
+                if (_jieqiSession is { } live && live.Target is { } liveTarget && _jieqiLastSetup is { } setup)
+                    SaveJieqiPersistence(liveTarget.Id, liveTarget.Title, setup, live.Game);
                 RefreshJieqiPage();
             });
             JieqiPage.Bind(session);
