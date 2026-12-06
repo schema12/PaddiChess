@@ -300,11 +300,19 @@ public partial class MainWindow
         var bytes = frame.Png;
         var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..16];
         var w = frame.Window;
-        var msg = $"{stage}: frameSha={sha} pngBytes={bytes.Length} window={w.Id}@{w.X:F0},{w.Y:F0} {w.Width:F0}x{w.Height:F0} " +
+        var msg = $"{DateTimeOffset.Now:O} {stage}: frameSha={sha} pngBytes={bytes.Length} window={w.Id}@{w.X:F0},{w.Y:F0} {w.Width:F0}x{w.Height:F0} " +
             $"geom={geometry.Left:F1},{geometry.Top:F1},{geometry.Right:F1},{geometry.Bottom:F1} redTop={geometry.RedAtTop} " +
             $"uncertain={read.Uncertain.Count}/90 result={JieqiBoardClassifier.BoardFen(read.ToBoard())}";
-        // Keep the full trace only in history; JieqiNotice already shows the stage.
-        _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "capture-trace", msg, 0, ""));
+        // Write synchronously to a dedicated file: the queued history store only
+        // flushes on close, which hides the very trace needed while diagnosing a
+        // live second-connect failure.
+        try
+        {
+            var path = Path.Combine(AppDataPaths.Current.DataDirectory, "jieqi-capture-trace.log");
+            File.AppendAllText(path, msg + Environment.NewLine);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private JieqiSetupResult? _jieqiLastSetup;
@@ -337,6 +345,9 @@ public partial class MainWindow
         _externalCalibrating = true;
         try
         {
+            // Create the trace store BEFORE any recognition: rejected reads are
+            // traced too, and a null store here silently lost the diagnostic.
+            _jieqiHistory ??= new JieqiHistoryStore();
             JieqiNotice("正在读取揭棋棋盘…");
             var frame = await _externalDesktop.CaptureAsync(target, _externalPermissionLifetime.Token);
             var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
@@ -427,7 +438,6 @@ public partial class MainWindow
             }
 
             _jieqiEngine ??= new JieqiEngineClient();
-            _jieqiHistory ??= new JieqiHistoryStore();
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
                 useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
                 useWeb16Model: true, history: _jieqiHistory);
