@@ -698,19 +698,25 @@ public sealed class JieqiGame
                 break;
 
             case 'B':
+                // Jieqi: an elephant keeps its two-point diagonal and its blocked eye, but
+                // not the river. A face-down piece moves by its start square's role, so it
+                // can turn up outside its own half and must be able to play on from there;
+                // the ordinary "an elephant stays on its own side" rule does not apply.
                 foreach (var (df, dr) in Diagonal)
                 {
                     var nf = f + 2 * df; var nr = r + 2 * dr;
-                    if (CanLand(nf, nr) && (red ? nr >= 5 : nr <= 4) && board[r + dr, f + df] == '\0')
+                    if (CanLand(nf, nr) && board[r + dr, f + df] == '\0')
                         yield return new Square(nf, nr);
                 }
                 break;
 
             case 'A':
+                // Jieqi: an advisor keeps its one-point diagonal without the palace, for the
+                // same reason — it can turn up outside the palace and must be able to move.
                 foreach (var (df, dr) in Diagonal)
                 {
                     var nf = f + df; var nr = r + dr;
-                    if (CanLand(nf, nr) && InPalace(nf, nr, red)) yield return new Square(nf, nr);
+                    if (CanLand(nf, nr)) yield return new Square(nf, nr);
                 }
                 break;
 
