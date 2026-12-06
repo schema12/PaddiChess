@@ -262,7 +262,7 @@ public class JieqiSetupPreviewTests
                 // Both sides' chips must be restored, including the separate unknown
                 // face-down chip. A direction bug would invert the N/R reductions;
                 // dropping the dark chip would show 红0 黑0 here.
-                Assert.Contains("C1P4N1", pool.Text.Split('　').First());
+                Assert.Contains("C1P4N1", (pool.Text ?? "").Split('　').First());
                 var validation = window.FindControl<TextBlock>("Validation")!;
                 Assert.True(string.IsNullOrEmpty(validation.Text),
                     "预览局面应自洽，实际：" + validation.Text);

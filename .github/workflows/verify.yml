@@ -64,6 +64,8 @@ jobs:
             'JieqiTakeoverViewModelTests',
             'JieqiRecognitionMappingTests',
             'JieqiBoardTrackerTests',
+            'JieqiInputPlumbingTests',
+            'JieqiHistoryStoreTests',
             'JieqiSampleStoreTests',
             'XiangqiTests',
             'BoardVocabularyTests',

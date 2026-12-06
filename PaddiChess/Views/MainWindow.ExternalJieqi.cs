@@ -22,6 +22,7 @@ public partial class MainWindow
 {
     private JieqiTakeoverSession? _jieqiSession;
     private JieqiEngineClient? _jieqiEngine;
+    private JieqiHistoryStore? _jieqiHistory;
     private JieqiSampleStore? _jieqiSamples;
     private Task? _jieqiTask;
     private CancellationTokenSource? _jieqiCancellation;
@@ -258,9 +259,10 @@ public partial class MainWindow
             }
 
             _jieqiEngine ??= new JieqiEngineClient();
+            _jieqiHistory ??= new JieqiHistoryStore();
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
                 useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
-                useWeb16Model: true);
+                useWeb16Model: true, history: _jieqiHistory);
             var fields = result.Fen.Split(' ');
             var pool = JieqiIdentityPool.TryParse(fields.ElementAtOrDefault(2))
                 ?? throw new InvalidOperationException("身份池字段无效。");
@@ -333,7 +335,11 @@ public partial class MainWindow
     }
 
     /// <summary>Called from MainWindow.CloseCleanup: no ordinary state is touched.</summary>
-    private async Task CleanupJieqiAsync() => await StopJieqiAsync();
+    private async Task CleanupJieqiAsync()
+    {
+        await StopJieqiAsync();
+        if (_jieqiHistory is not null) await _jieqiHistory.DisposeAsync();
+    }
 
     private static int CountBoardDiffs(char[,] recognized, char[,] corrected)
     {

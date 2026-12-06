@@ -24,6 +24,8 @@ classes=(
   JieqiTakeoverViewModelTests
   JieqiRecognitionMappingTests
   JieqiBoardTrackerTests
+  JieqiInputPlumbingTests
+  JieqiHistoryStoreTests
   JieqiSampleStoreTests
   XiangqiTests
   BoardVocabularyTests
