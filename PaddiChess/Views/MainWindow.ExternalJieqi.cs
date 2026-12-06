@@ -96,7 +96,11 @@ public partial class MainWindow
             if (jieqi)
             {
                 if (_jieqiSession is not null) JieqiPage.Bind(_jieqiSession);
-                else JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
+                else
+                {
+                    JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
+                    await RefreshJieqiWindowsAsync();
+                }
             }
         }
         finally { _switchingExternalMode = false; }
@@ -147,9 +151,16 @@ public partial class MainWindow
     {
         switch (command)
         {
+            case JieqiViewCommand.RefreshWindows: _ = RefreshJieqiWindowsAsync(); break;
+            case JieqiViewCommand.Connect:
+                if (JieqiPage.SelectedWindow is not null)
+                    _ = ConnectJieqiExternalAsync(JieqiPage.SelectedWindow);
+                else
+                    ExternalStatusText.Text = "请先刷新并选择一个目标窗口。";
+                break;
             case JieqiViewCommand.Start: _ = StartJieqiAsync(); break;
             case JieqiViewCommand.Stop: StopJieqi(); break;
-            case JieqiViewCommand.Relocate: _ = ConnectJieqiExternalAsync(); break;
+            case JieqiViewCommand.Relocate: _ = ConnectJieqiExternalAsync(JieqiPage.SelectedWindow ?? _jieqiSession?.Target); break;
             case JieqiViewCommand.ControllerRed:
                 _jieqiSession?.SetControllerSide(true);
                 RefreshJieqiPage();
@@ -205,11 +216,33 @@ public partial class MainWindow
         JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
     }
 
-    private async Task ConnectJieqiExternalAsync()
+    /// <summary>
+    /// Enumerates windows for the jieqi page without touching any ordinary-chess
+    /// field (ExternalWindowBox, _externalFrame, _externalCalibration, ...). The
+    /// ordinary panel and the jieqi page can each hold their own window choice.
+    /// </summary>
+    private async Task RefreshJieqiWindowsAsync()
+    {
+        if (_externalCalibrating || _closing) return;
+        if (!await EnsureExternalPermissionsAsync()) return;
+        try
+        {
+            _externalDesktop ??= ExternalDesktop.Create();
+            var windows = await _externalDesktop.ListAsync(CancellationToken.None);
+            var choices = windows.Where(w => w.Pid != Environment.ProcessId).ToArray();
+            var preferred = _jieqiSession?.Target?.Id;
+            JieqiPage.SetWindowChoices(choices, preferred);
+            if (choices.Length == 0)
+                ExternalStatusText.Text = "没有找到可见窗口，请先打开目标棋盘并退出最小化。";
+        }
+        catch (Exception ex) { ExternalStatusText.Text = ex.Message; }
+    }
+
+    private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null)
     {
         if (_jieqiRunning || _externalCalibrating || _closing) return;
         if (!await EnsureExternalPermissionsAsync()) return;
-        var target = ExternalWindowBox.SelectedItem as ExternalWindow;
+        var target = chosen ?? JieqiPage.SelectedWindow ?? ExternalWindowBox.SelectedItem as ExternalWindow;
         if (target is null) { ExternalStatusText.Text = "先选择要接管的窗口。"; return; }
         if (_externalDesktop is null) return;
         _externalCalibrating = true;

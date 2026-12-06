@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using PaddiXiangqi.Core;
+using PaddiXiangqi.External;
 using PaddiXiangqi.Sessions;
 
 namespace PaddiXiangqi.Views;
@@ -19,8 +20,11 @@ public partial class JieqiTakeoverView : UserControl
 {
     private readonly JieqiTakeoverViewModel _model = new();
     private JieqiGame? _board;
+    private IReadOnlyList<ExternalWindow> _windows = [];
+    private ExternalWindow? _selectedWindow;
 
-    /// <summary>Raised when the user asks to start, stop, relocate or change side/turn.</summary>
+    /// <summary>Raised when the user asks to connect, refresh windows, start, stop,
+    /// relocate or change side/turn.</summary>
     public event EventHandler<JieqiViewCommand>? CommandRequested;
 
     public JieqiTakeoverView()
@@ -35,6 +39,34 @@ public partial class JieqiTakeoverView : UserControl
 
     /// <summary>The projection currently rendered (fixture or live).</summary>
     public JieqiTakeoverState CurrentState => _model.Snapshot;
+
+    /// <summary>The window the user picked, used by the bridge when connecting.</summary>
+    public ExternalWindow? SelectedWindow => _selectedWindow;
+
+    /// <summary>
+    /// Fills the target-window picker. Called by the bridge after enumerating windows;
+    /// previews can pass a short synthetic list so the row is still renderable.
+    /// </summary>
+    public void SetWindowChoices(IReadOnlyList<ExternalWindow> windows, long? preferredId = null)
+    {
+        _windows = windows ?? [];
+        var keep = WindowBox.SelectedIndex >= 0 && WindowBox.SelectedIndex < _windows.Count
+            ? _windows[WindowBox.SelectedIndex].Id
+            : preferredId;
+        WindowBox.ItemsSource = _windows.Select(w => w.Title).ToArray();
+        var index = _windows.ToList().FindIndex(w => w.Id == keep);
+        if (index < 0 && _windows.Count > 0 && preferredId is null)
+            index = _windows.ToList().FindIndex(w => w.Title.Contains("象棋", StringComparison.OrdinalIgnoreCase));
+        WindowBox.SelectedIndex = index >= 0 ? index : (_windows.Count > 0 ? 0 : -1);
+    }
+
+    /// <summary>The projection currently rendered (fixture or live).</summary>
+    private void SyncSelectedWindow()
+    {
+        _selectedWindow = WindowBox.SelectedIndex >= 0 && WindowBox.SelectedIndex < _windows.Count
+            ? _windows[WindowBox.SelectedIndex]
+            : null;
+    }
 
     /// <summary>Preview/test seam: render a projection without any session behind it.</summary>
     public void LoadFixture(JieqiTakeoverState state)
@@ -111,12 +143,33 @@ public partial class JieqiTakeoverView : UserControl
         StatusText.Text = _model.StatusText;
         StartButton.IsEnabled = _model.CanStart;
         StopButton.IsEnabled = _model.CanStop;
+        // Connect is available only while no session exists; once connected the
+        // "重新定位" button re-runs the connect/correction flow.
+        var connected = _model.IsConnected;
+        ConnectButton.IsEnabled = !connected && !_model.IsRunning;
+        ConnectButton.Content = connected ? "① 已连接" : "① 连接并同步";
+        RefreshWindowsButton.IsEnabled = !connected && !_model.IsRunning;
+        RelocateButton.IsEnabled = connected && !_model.IsRunning;
         SideBox.IsEnabled = _model.CanCorrectTurn;
         TurnBox.IsEnabled = _model.CanCorrectTurn;
+        WindowBox.IsEnabled = !connected && !_model.IsRunning;
+        if (!connected && _selectedWindow is not null)
+            TargetText.Text = "目标窗口：" + _selectedWindow.Title;
         MoveListText.Text = state.MoveTokens.Count == 0
             ? "尚未确认任何着法。"
             : string.Join("　", state.MoveTokens.Select((token, index) => $"{index + 1}.{token}"));
         Board.Refresh();
+    }
+
+    private void Connect_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Connect);
+
+    private void RefreshWindows_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RefreshWindows);
+
+    private void Window_Changed(object? sender, SelectionChangedEventArgs e)
+    {
+        SyncSelectedWindow();
+        if (_selectedWindow is not null && !_model.IsConnected)
+            TargetText.Text = "目标窗口：" + _selectedWindow.Title;
     }
 
     private void Start_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Start);
@@ -146,6 +199,8 @@ public partial class JieqiTakeoverView : UserControl
 /// <summary>Commands the page can ask its owner to perform; the page never acts itself.</summary>
 public enum JieqiViewCommand
 {
+    Connect,
+    RefreshWindows,
     Start,
     Stop,
     Relocate,

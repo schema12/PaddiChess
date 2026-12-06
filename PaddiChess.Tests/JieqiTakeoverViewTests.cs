@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using PaddiXiangqi.Core;
+using PaddiXiangqi.External;
 using PaddiXiangqi.Sessions;
 using PaddiXiangqi.Views;
 
@@ -125,6 +126,103 @@ public class JieqiTakeoverViewTests
                 // Real render pass: a face-down piece must not throw (X/x glyphs).
                 using var frame = window.CaptureRenderedFrame();
                 Assert.NotNull(frame);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task IdleStateStillShowsAnUsableConnectRow()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverState.Idle);
+                window.UpdateLayout();
+
+                // The regression: switching to jieqi used to leave every control
+                // greyed out with no window selector and no connect button.
+                var connect = page.FindControl<Button>("ConnectButton")!;
+                var refresh = page.FindControl<Button>("RefreshWindowsButton")!;
+                var windowBox = page.FindControl<SafeComboBox>("WindowBox")!;
+                var start = page.FindControl<Button>("StartButton")!;
+                var relocate = page.FindControl<Button>("RelocateButton")!;
+                Assert.True(connect.IsEnabled, "未连接时连接按钮必须可用");
+                Assert.Equal("① 连接并同步", connect.Content);
+                Assert.True(refresh.IsEnabled, "未连接时刷新窗口按钮必须可用");
+                Assert.True(windowBox.IsEnabled, "未连接时必须能选择目标窗口");
+                Assert.False(start.IsEnabled, "未连接时不应允许开始接管");
+                Assert.False(relocate.IsEnabled, "未连接时重新定位应禁用");
+
+                var commands = new List<JieqiViewCommand>();
+                page.CommandRequested += (_, c) => commands.Add(c);
+                connect.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                refresh.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.Contains(JieqiViewCommand.Connect, commands);
+                Assert.Contains(JieqiViewCommand.RefreshWindows, commands);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task WindowChoicesCanBeSetAndSelectedWithoutASession()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverState.Idle);
+                var windows = new[]
+                {
+                    new ExternalWindow(11, 200, "天天象棋", 0, 0, 800, 600),
+                    new ExternalWindow(12, 201, "记事本", 0, 0, 700, 500)
+                };
+                page.SetWindowChoices(windows);
+                window.UpdateLayout();
+
+                var box = page.FindControl<SafeComboBox>("WindowBox")!;
+                Assert.Equal(2, box.ItemCount);
+                // The "象棋" window is preferred when several are available.
+                Assert.Equal(0, box.SelectedIndex);
+                Assert.Equal(windows[0].Id, page.SelectedWindow!.Id);
+
+                box.SelectedIndex = 1;
+                window.UpdateLayout();
+                Assert.Equal(windows[1].Id, page.SelectedWindow!.Id);
+                Assert.Contains("记事本", page.FindControl<TextBlock>("TargetText")!.Text);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ConnectedStateSwapsConnectForRelocate()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
+                window.UpdateLayout();
+                Assert.False(page.FindControl<Button>("ConnectButton")!.IsEnabled);
+                Assert.Equal("① 已连接", page.FindControl<Button>("ConnectButton")!.Content);
+                Assert.True(page.FindControl<Button>("RelocateButton")!.IsEnabled);
+                Assert.True(page.FindControl<Button>("StartButton")!.IsEnabled);
+                Assert.False(page.FindControl<SafeComboBox>("WindowBox")!.IsEnabled);
             }
             finally { window.Close(); }
             return true;

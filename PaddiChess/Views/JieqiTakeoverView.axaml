@@ -8,7 +8,7 @@
        engine or capture device behind it (see JieqiPreviewWindow). -->
   <Grid RowDefinitions="Auto,*" RowSpacing="10" Margin="10">
     <Border x:Name="HeaderCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
-      <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+      <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
         <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
           <TextBlock Text="揭棋接管" Classes="heading" FontSize="16" VerticalAlignment="Center"/>
           <Border x:Name="ConnectionBadge" Grid.Column="1" Classes="sessionBadge" VerticalAlignment="Center"
@@ -20,7 +20,22 @@
           <Button x:Name="StopButton" Grid.Column="3" Content="停止" Click="Stop_Click"
                   Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
         </Grid>
-        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+        <!-- The jieqi page owns its own target-window row. The ordinary panel used
+             to be the only place with a window selector, so switching modes left
+             the jieqi page with no way to pick a window or connect. -->
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+          <TextBlock Text="目标" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
+          <local:SafeComboBox x:Name="WindowBox" Grid.Column="1" MinHeight="32" Height="32" FontSize="12"
+                              PlaceholderText="选择棋盘所在窗口" HorizontalAlignment="Stretch"
+                              SelectionChanged="Window_Changed"/>
+          <Button x:Name="RefreshWindowsButton" Grid.Column="2" Content="↻" ToolTip.Tip="刷新窗口列表"
+                  Click="RefreshWindows_Click" Padding="7,5" FontSize="15" Height="32"/>
+          <Button x:Name="ConnectButton" Grid.Column="3" Classes="primary" Content="① 连接并同步"
+                  Click="Connect_Click" Padding="9,5" FontSize="12" Height="34"/>
+          <Button x:Name="RelocateButton" Grid.Column="4" Content="重新定位" Click="Relocate_Click"
+                  Padding="8,5" FontSize="11" Height="32"/>
+        </Grid>
+        <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
           <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
           <local:SafeComboBox x:Name="SideBox" Grid.Column="1" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
                               FontSize="11" SelectionChanged="Side_Changed">
@@ -32,9 +47,8 @@
             <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
           </local:SafeComboBox>
           <TextBlock x:Name="TargetText" Grid.Column="4" Text="未选择目标窗口" FontSize="11"
-                     Foreground="#718096" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-          <Button x:Name="RelocateButton" Grid.Column="5" Content="重新定位" Click="Relocate_Click"
-                  Padding="8,5" FontSize="11"/>
+                     Foreground="#718096" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                     HorizontalAlignment="Right"/>
         </Grid>
       </Grid>
     </Border>

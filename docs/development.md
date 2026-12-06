@@ -136,7 +136,9 @@ Windows ZIP 需要保持 UTF-8 文件名及完整目录。发布前应核对可�
 
 [GitHub Actions 工作流](../.github/workflows/verify.yml) 按平台与风险拆分验证，并保存日志、TRX 和布局图。仓库提供工作流不等于某个提交已经 CI 通过；应查看对应提交的实际运行。
 
-Windows Runner 是自动化测试的主环境，分为并行 Job：
+本项目当前以 **Windows x64 桌面端为唯一开发与交付目标**。Windows Runner 是唯一且权威的自动化测试环境；macOS/Linux 不作为当前阶段交付阻塞，其 Job 已从 `verify.yml` 移除，也不要为了跨平台构建修改依赖、锁文件或架构（现有跨平台配置暂予保留）。
+
+Windows 验证分为并行 Job：
 
 | Job | 范围 | 说明 |
 | --- | --- | --- |
