@@ -8,11 +8,16 @@
 ## 引擎与识别
 
 - 引擎：随包 **AB-JChess**（Windows x64，独立 UCI 进程，见 `Engine/AB-JChess/SOURCE.md`）。
-  其他平台需在设置中提供兼容的 AB-JChess 程序与权重。
-- 识别：沿用随包象棋识别模型。模型没有"背面棋子"类别，揭棋识别按规则推导：
-  - 模型的"未知"类别落在**本方起始格**时判为暗子；起始格双方互斥，暗子颜色由位置直接确定。
-  - 起始格上低置信度的空位判断会结合棋子轮廓检测给出暗子候选，全部标记"待确认"。
-  - 明子按普通方式识别；揭棋允许揭示后的仕/象出现在宫外（暗子角色走子），因此不做普通摆放校验。
+  揭棋模式固定使用该引擎；当前版本不提供在设置中指定其它 AB-JChess 路径的入口
+  （`JieqiEngineClient.OverridePath` 尚未接入偏好界面）。
+- 识别：固定使用电脑版 **Web16 Stage2** 16 类揭棋模型（`Assets/Recognition/web16/`），
+  不会静默回退到普通象棋模型（其 `x` 语义不同）。Web16 ONNX 是本机运行时资产，
+  不随 Windows 安装包分发；安装后需把该文件放到安装目录的对应位置，连接时会校验其存在。
+  - 模型输出统一的暗子类别 `x`；由揭棋规则按所在格判定红黑（起始格双方互斥），
+    不在本方起始格的暗子视为拒识并进入人工校对。
+  - 低置信格标记"待确认"；连接时开启朝向检测，校对窗口可手动翻转红上黑下的目标窗口。
+  - 明子按 Web16 类别识别；揭棋允许揭示后的仕/象出现在宫外（暗子按起始格角色走子），
+    因此不做普通摆放校验。
 
 ## 连接与校对（① 连接并同步）
 
@@ -64,5 +69,24 @@
 - `JieqiGameTests`：身份池、暗子走法、揭示扣减、未知吃子、FEN 往返等状态机测试。
 - `JieqiRecognitionMappingTests` / `JieqiBoardTrackerTests`：识别映射与像素/整盘匹配。
 - `JieqiSessionLoopTests`：假窗口+假引擎的完整接管闭环（对方暗子→引擎走法→输入→确认）。
+- `JieqiSideToMoveTests`：轮次修正的历史一致性（回放验证、拒绝不一致修正、Undo/FEN）。
+- `JieqiCaptureReconciliationTests` / `JieqiInputPlumbingTests`：身份池计算与输入坐标/重基/重试。
+- `JieqiTakeoverViewModelTests` / `JieqiTakeoverViewTests` / `MainWindowJieqiModeTests`：
+  状态投影、独立 UI 截图（1200×700 与 1360×880）、主窗口模式切换与状态隔离。
+- `JieqiHistoryStoreTests`：揭棋事件与身份池 FEN 的落盘回放。
 - `JieqiEngineTests`：随包 AB-JChess 引擎的 UCI、回放与合法性（仅 Windows 运行）。
+
+## UI 开发与预览
+
+揭棋页面是独立的 `JieqiTakeoverView`，只读 `JieqiTakeoverState` 投影；预览和 Headless
+截图使用固定 fixture，**不启动 MainWindow、引擎、捕获或权限检查**：
+
+```
+Paddi象棋.exe --ui-preview jieqi --state observing --size 1360x880 --shot out.png
+Paddi象棋.exe --ui-preview jieqi-setup --shot setup.png
+```
+
+不带 `--shot` 时打开可交互预览窗口。`scripts/test-fast.sh` 运行纯逻辑/状态/UI 快速组；
+会话、OCR/ONNX、原生组件、Headless UI 与完整回归由 `verify.yml` 的 Windows Runner 执行
+（`windows-fast` / `windows-sessions` / `windows-recognition` / `windows-full`）。
 - 识别夹具：12 张真实揭棋对局截图（含暗子真值标注），见 `Fixtures/jieqi-board-source.md`。

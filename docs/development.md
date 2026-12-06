@@ -134,7 +134,18 @@ Windows ZIP 需要保持 UTF-8 文件名及完整目录。发布前应核对可�
 
 ## CI 与验证范围
 
-[GitHub Actions 工作流](../.github/workflows/verify.yml) 在 macOS runner 使用相同验证入口，按锁文件缓存依赖，并保存日志、TRX 和布局图。仓库提供工作流不等于某个提交已经 CI 通过；应查看对应提交的实际运行。
+[GitHub Actions 工作流](../.github/workflows/verify.yml) 按平台与风险拆分验证，并保存日志、TRX 和布局图。仓库提供工作流不等于某个提交已经 CI 通过；应查看对应提交的实际运行。
+
+Windows Runner 是自动化测试的主环境，分为并行 Job：
+
+| Job | 范围 | 说明 |
+| --- | --- | --- |
+| `windows-fast` | 规则、状态、ViewModel、输入坐标等纯逻辑 | 约 2 分钟；与 `scripts/test-fast.sh` 本地快速组一致 |
+| `windows-sessions` | 会话、捕获、输入、Headless UI | 独立 Job；启用 mini dump 与 `--blame-hang-timeout`，保留 TRX/diag/崩溃文件 |
+| `windows-recognition` | OCR/ONNX 与真实识别样本 | 固定 CPU 设备，与逻辑失败隔离 |
+| `windows-full` | 全量测试 | 权威结果；防止分组清单遗漏 |
+
+测试工作流与 Windows 正式打包工作流（`build-windows-artifact.yml`）分离：运行测试不会生成完整安装包。本地只运行 `scripts/test-fast.sh` 这类快速组；耗时测试与 Test Host 崩溃诊断交给云端。真正依赖桌面交互、窗口捕获、鼠标输入与实机环境的测试仍需本地验证。
 
 | 验证 | 能说明 | 不能替代 |
 | --- | --- | --- |
