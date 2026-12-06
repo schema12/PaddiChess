@@ -290,6 +290,23 @@ public partial class MainWindow
         JieqiPage.SetNotice(message);
     }
 
+    /// <summary>
+    /// Records the EXACT bytes and geometry fed to Web16. When the same target window
+    /// produces a good board once and an all-dark board the next time, the only way to
+    /// tell "input changed" from "model changed" is to compare these values.
+    /// </summary>
+    private void TraceJieqiCapture(string stage, ExternalFrame frame, BoardCalibration geometry, JieqiRead read)
+    {
+        var bytes = frame.Png;
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..16];
+        var w = frame.Window;
+        var msg = $"{stage}: frameSha={sha} pngBytes={bytes.Length} window={w.Id}@{w.X:F0},{w.Y:F0} {w.Width:F0}x{w.Height:F0} " +
+            $"geom={geometry.Left:F1},{geometry.Top:F1},{geometry.Right:F1},{geometry.Bottom:F1} redTop={geometry.RedAtTop} " +
+            $"uncertain={read.Uncertain.Count}/90 result={JieqiBoardClassifier.BoardFen(read.ToBoard())}";
+        // Keep the full trace only in history; JieqiNotice already shows the stage.
+        _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "capture-trace", msg, 0, ""));
+    }
+
     private JieqiSetupResult? _jieqiLastSetup;
     // The board orientation is a property of the target window/camera setup, not of
     // a single frame. Auto-detecting it on every re-connect makes identical boards
@@ -372,12 +389,16 @@ public partial class MainWindow
             // precise message instead; the user can retry with a clean, settled view.
             if (read.Uncertain.Count > 60 || read.Problem is not null)
             {
+                TraceJieqiCapture("web16-REJECTED", frame, geometry, read);
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "reject",
+                    $"低置信 {read.Uncertain.Count}/90, problem={read.Problem ?? "none"}", 0, read.BoardFen));
                 JieqiNotice($"本次识别质量不足：{read.Uncertain.Count}/90 格低置信" +
                     (read.Problem is null ? "" : $"；{read.Problem}") +
                     "。未使用前一次或错误结果，请让目标棋盘静止后重新连接并重新定位。");
                 return;
             }
 
+            TraceJieqiCapture("web16-input", frame, geometry, read);
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
             // A re-locate is a NEW identification of the CURRENT board: never
