@@ -21,7 +21,7 @@ public class JieqiLastMoveMarkerDiagnostics
     /// with red at the bottom (row 0 is the FEN's first row).</summary>
     private static int StandardIndex(string square) => (10 - (square[1] - '0')) * 9 + (square[0] - 'a');
 
-    [WindowsRuntimeFact]
+    [Web16ModelFact]
     public void DeployedModel_OnFieldFramesWithLastMoveMarkers()
     {
         var directory = Environment.GetEnvironmentVariable("PADDI_JIEQI_FIELD_FRAMES");

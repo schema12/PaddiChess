@@ -49,7 +49,7 @@ public class JieqiKingRecognitionDiagnostics
         return (red.Value, black.Value);
     }
 
-    [WindowsRuntimeFact]
+    [Web16ModelFact]
     public void DeployedModel_KingDiagnostics_OnRealFrames()
     {
         var lines = new List<string>();

@@ -30,10 +30,15 @@ public static class JieqiBoardClassifierWeb16
     /// <summary>Softmax confidence below this is flagged for human confirmation.</summary>
     public const double MinimumConfidence = .80;
 
+    /// <summary>Where the deployed model is expected. It is a local runtime asset: kept
+    /// out of the repository and never downloaded by CI, so a test that needs it is
+    /// skipped, not failed, where it is not installed.</summary>
+    public static string ModelPath => Path.Combine(AppContext.BaseDirectory, "Assets", "Recognition", "web16", "jieqi_web16_stage2.onnx");
+
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly Lazy<InferenceModel> Instance = new(() =>
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Assets", "Recognition", "web16", "jieqi_web16_stage2.onnx");
+        var path = ModelPath;
         if (!File.Exists(path))
             throw new IOException($"电脑版揭棋模型文件缺失：{path}。请重新安装完整客户端。");
         using (var file = File.OpenRead(path))

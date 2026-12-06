@@ -12,7 +12,7 @@ namespace PaddiXiangqi.Tests;
 /// </summary>
 public class JieqiRepeatRecognitionDiagnostics
 {
-    [WindowsRuntimeFact]
+    [Web16ModelFact]
     public void SameImageRecognizedTwice_IsIdentical()
     {
         var casesPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "jieqi-recognition-cases.json");
