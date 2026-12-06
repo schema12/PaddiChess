@@ -364,7 +364,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// </summary>
     public JieqiTakeoverState Project() => new(
         Phase, Status, _controllerRed, _game.RedToMove, _game.TotalPly, _game.Ply,
-        _game.CurrentFen(), _game.CurrentFen().Split(' ')[0], _game.Pool.Serialize(),
+        _game.StartFen, _game.CurrentFen(), _game.CurrentFen().Split(' ')[0], _game.Pool.Serialize(),
         _game.Pool.SerializeSide(true), _game.Pool.SerializeSide(false),
         JieqiGame.CountDark(_game.Board, true), JieqiGame.CountDark(_game.Board, false),
         LastCommitted, BestMove, _target?.Title,

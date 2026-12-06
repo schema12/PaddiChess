@@ -34,7 +34,10 @@ public sealed class BoardView : Control
     private static readonly Pen SecondaryRecommendationArrowPen = CreateArrowPen("#833179C6", 2.2);
     private static readonly Pen SecondaryResponseArrowPen = CreateArrowPen("#83C6555B", 2.2);
     private readonly DispatcherTimer _timer;
-    private sealed record AnimationFrame(XiangqiGame Game, int Ply, char[,] Board,
+    // The animation queue is deliberately game-type agnostic: a jieqi session and an
+    // ordinary game both feed the same frame list, and the owner reference is what
+    // invalidates a queued animation when the underlying position changes.
+    private sealed record AnimationFrame(object Owner, int Ply, char[,] Board,
         bool RedToMove, ChessMove Move);
     private readonly Queue<AnimationFrame> _animationQueue = new();
     private AnimationFrame? _animation;
@@ -45,7 +48,7 @@ public sealed class BoardView : Control
     private double _queuedAnimationMs;
     private bool _showCoordinates = true;
     private int _animationDurationMs = 230;
-    private XiangqiGame? _checkedGame;
+    private object? _checkedOwner;
     private char[,]? _checkedBoard;
     private bool _checkedRedToMove;
     private Square? _checkedKing;
@@ -63,6 +66,14 @@ public sealed class BoardView : Control
     }
 
     public XiangqiGame? Game { get; set; }
+    /// <summary>
+    /// Jieqi position source. When set it replaces <see cref="Game"/> as the board,
+    /// side-to-move and last-move source, but animations, selection, legal-move dots
+    /// and click mapping keep working exactly as they do for an ordinary game.
+    /// Exactly one of <see cref="Game"/> / <see cref="JieqiGame"/> is expected to be
+    /// set; the jieqi source wins when both are.
+    /// </summary>
+    public Core.JieqiGame? JieqiGame { get; set; }
     public char[,]? SetupBoard { get; set; }
     public bool Flipped { get; set; }
     public bool LiveSync { get; set; }
@@ -99,9 +110,30 @@ public sealed class BoardView : Control
 
     public void Refresh() => InvalidateVisual();
 
+    /// <summary>
+    /// Unified position accessor. Ordinary games and jieqi sessions expose the same
+    /// four facts the board needs — board array, ply, side to move, last move — so
+    /// rendering, animation and interaction never branch on the game type.
+    /// </summary>
+    private (object Owner, char[,] Board, int Ply, bool RedToMove, ChessMove? LastMove)? Position
+    {
+        get
+        {
+            if (JieqiGame is { } jieqi)
+                return (jieqi, jieqi.Board, jieqi.Ply, jieqi.RedToMove,
+                    jieqi.LastMove is { } move ? move.Base : null);
+            if (Game is { } game)
+                return (game, game.Board, game.Ply, game.RedToMove, game.LastMove);
+            return null;
+        }
+    }
+
+    /// <summary>True when the board shows a jieqi position; suppresses ordinary check marking.</summary>
+    private bool JieqiActive => JieqiGame is not null;
+
     public void Animate(ChessMove move)
     {
-        if (_animationDurationMs == 0 || Game is not { } game || SetupBoard is not null)
+        if (_animationDurationMs == 0 || Position is not { } position || SetupBoard is not null)
         {
             ClearAnimations();
             InvalidateVisual();
@@ -109,10 +141,10 @@ public sealed class BoardView : Control
         }
         // Positions own immutable board arrays. Keep the confirmed intermediate board
         // even when two externally observed plies arrive in the same dispatcher turn.
-        var frame = new AnimationFrame(game, game.Ply, game.Board, game.RedToMove, move);
+        var frame = new AnimationFrame(position.Owner, position.Ply, position.Board, position.RedToMove, move);
         if (_animation is not null && _latestAnimation is { } latest &&
-            ReferenceEquals(latest.Game, game) && frame.Ply == latest.Ply + 1 &&
-            latest.Ply > 0 && game.History[latest.Ply - 1] == latest.Move)
+            ReferenceEquals(latest.Owner, position.Owner) && frame.Ply == latest.Ply + 1 &&
+            latest.Ply > 0 && PreviousMove(position.Owner, latest.Ply) == latest.Move)
         {
             _animationQueue.Enqueue(frame);
             _latestAnimation = frame;
@@ -143,11 +175,20 @@ public sealed class BoardView : Control
         _animationSegmentMs = _queuedAnimationMs;
     }
 
+    /// <summary>The move that produced a given ply, for the queue-continuity check.</summary>
+    private static ChessMove? PreviousMove(object owner, int ply) => owner switch
+    {
+        XiangqiGame game when ply - 1 < game.History.Count => game.History[ply - 1],
+        Core.JieqiGame jieqi when ply - 1 < jieqi.History.Count => jieqi.History[ply - 1].Base,
+        _ => null
+    };
+
     private void AdvanceAnimation()
     {
         if (_latestAnimation is { } latest &&
-            (SetupBoard is not null || Game is not { } game || !ReferenceEquals(game, latest.Game) ||
-             game.Ply != latest.Ply || !ReferenceEquals(game.Board, latest.Board)))
+            (SetupBoard is not null || Position is not { } position ||
+             !ReferenceEquals(position.Owner, latest.Owner) ||
+             position.Ply != latest.Ply || !ReferenceEquals(position.Board, latest.Board)))
         {
             ClearAnimations();
             return;
@@ -226,10 +267,11 @@ public sealed class BoardView : Control
             }
         }
 
-        var board = SetupBoard ?? _animation?.Board ?? Game?.Board;
+        var position = Position;
+        var board = SetupBoard ?? _animation?.Board ?? position?.Board;
         if (board is null) return;
-        var lastMove = _animation?.Move ?? Game?.LastMove;
-        var displayingCurrentPosition = _animation is null || ReferenceEquals(_animation.Board, Game?.Board);
+        var lastMove = _animation?.Move ?? position?.LastMove;
+        var displayingCurrentPosition = _animation is null || ReferenceEquals(_animation.Board, position?.Board);
         if (SetupBoard is null && lastMove is { } last)
         {
             var from = Center(last.From);
@@ -293,15 +335,18 @@ public sealed class BoardView : Control
                 DrawArrow(context, arrow, sharedRoute);
             }
         }
-        if (SetupBoard is null && Game is { } game)
+        // Check marking is ordinary-xiangqi semantics. A jieqi position has face-down
+        // attackers whose role is only apparent, and its own session decides when to
+        // warn, so the shared board must not paint a check ring there.
+        if (SetupBoard is null && !JieqiActive && Game is { } game)
         {
             var redToMove = _animation?.RedToMove ?? game.RedToMove;
             // Xiangqi positions own immutable board arrays, so repeated analysis redraws
             // can reuse the check result until the position changes.
-            if (!ReferenceEquals(_checkedGame, game) || !ReferenceEquals(_checkedBoard, board)
+            if (!ReferenceEquals(_checkedOwner, game) || !ReferenceEquals(_checkedBoard, board)
                 || _checkedRedToMove != redToMove)
             {
-                _checkedGame = game;
+                _checkedOwner = game;
                 _checkedBoard = board;
                 _checkedRedToMove = redToMove;
                 _checkedKing = XiangqiGame.IsInCheck(board, redToMove) ? XiangqiGame.FindKing(board, redToMove) : null;

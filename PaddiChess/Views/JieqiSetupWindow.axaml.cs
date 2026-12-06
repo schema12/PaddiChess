@@ -91,8 +91,8 @@ public partial class JieqiSetupWindow : Window
         // no-op on an empty map, so calling it before BuildCaptureChips silently
         // discarded the saved capture state and produced a wrong identity pool.
         BuildCaptureChips();
-        if (redCaptures is { } rc) ApplyCaptures(_redChips, rc);
-        if (blackCaptures is { } bc) ApplyCaptures(_blackChips, bc);
+        if (redCaptures is { } rc) ApplyCaptures(_redChips, rc, _redDarkChip);
+        if (blackCaptures is { } bc) ApplyCaptures(_blackChips, bc, _blackDarkChip);
         RefreshAllChips();
         view.SquareClicked += OnBoardClick;
         view.DoubleTapped += OnBoardDoubleTapped;
@@ -145,10 +145,12 @@ public partial class JieqiSetupWindow : Window
 
     private void BuildDarkChip(WrapPanel host, CaptureChip chip, string label)
     {
-        AddChip(host, chip, $"{label} · 左键+1 / 右键-1", dark: true);
+        // The badge needs a visible caption for a dark chip, whose icon is the shared
+        // "暗" glyph; without it the two dark chips were indistinguishable at a glance.
+        AddChip(host, chip, $"{label} · 左键+1 / 右键-1", dark: true, caption: label);
     }
 
-    private void AddChip(WrapPanel host, CaptureChip chip, string tip, bool dark = false)
+    private void AddChip(WrapPanel host, CaptureChip chip, string tip, bool dark = false, string? caption = null)
     {
         var icon = new PieceIcon { Width = 40, Height = 40, Piece = dark ? 'X' : chip.Piece };
         if (dark) icon.Opacity = .55;
@@ -165,6 +167,13 @@ public partial class JieqiSetupWindow : Window
         var grid = new Grid();
         grid.Children.Add(icon);
         grid.Children.Add(badge);
+        if (caption is not null)
+            grid.Children.Add(new TextBlock
+            {
+                Text = caption, FontSize = 8, Foreground = new SolidColorBrush(Color.Parse("#52647A")),
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, -2)
+            });
         root.Child = grid;
         root.PointerPressed += (_, e) =>
         {
@@ -192,13 +201,18 @@ public partial class JieqiSetupWindow : Window
             RefreshChip(chip);
     }
 
-    private static void ApplyCaptures(Dictionary<char, CaptureChip> map, JieqiCaptureState state)
+    private static void ApplyCaptures(Dictionary<char, CaptureChip> map, JieqiCaptureState state,
+        CaptureChip darkChip)
     {
         foreach (var c in PoolOrder)
         {
             var n = c switch { 'R' => state.R, 'N' => state.N, 'B' => state.B, 'A' => state.A, 'C' => state.C, 'P' => state.P, _ => 0 };
             if (map.TryGetValue(c, out var chip)) chip.Value = Math.Clamp(n, 0, chip.Max);
         }
+        // The persisted "unknown face-down victim" count has its own chip. Dropping
+        // it here made the restored review window disagree with the saved capture
+        // record and changed the displayed unknown-capture count to zero.
+        darkChip.Value = Math.Clamp(state.Unknown, 0, darkChip.Max);
     }
 
     private void OnBoardDoubleTapped(object? sender, RoutedEventArgs e)
@@ -329,7 +343,7 @@ public partial class JieqiSetupWindow : Window
         // The user may have flipped the review board to match a red-at-top target.
         // The session must calibrate with the same orientation or every pixel and
         // every input coordinate would be mirrored.
-        Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkBox.Value,
+        Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)(ThinkBox.Value ?? 3),
             SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState,
             Board.Flipped));
     }

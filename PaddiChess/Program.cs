@@ -33,6 +33,14 @@ class Program
                 External.RecognitionWorkerClient.ApplicationStartInfo(executable, assembly, cpu)).GetAwaiter().GetResult();
             return;
         }
+        // Standalone UI preview. This branch must run before any recognition host,
+        // engine or session is created: the point is to render a page from fixed
+        // data so layout can be iterated on without a full app or a target window.
+        if (args.Length >= 2 && args[0] == "--ui-preview")
+        {
+            UiPreview.Run(args);
+            return;
+        }
         External.RecognitionHost.Create = () => new External.RecognitionWorkerClient(cpu =>
             External.RecognitionWorkerClient.ApplicationStartInfo(executable, assembly, cpu));
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);

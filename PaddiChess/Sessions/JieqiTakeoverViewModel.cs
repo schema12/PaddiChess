@@ -6,6 +6,12 @@ namespace PaddiXiangqi.Sessions;
 /// Immutable projection of a live jieqi takeover session. The UI reads this instead of
 /// reaching into <see cref="JieqiTakeoverSession"/> fields, so a page can be rendered
 /// from a fixed fixture with no engine, capture or permission behind it.
+/// <para>
+/// <see cref="StartFen"/> plus <see cref="MoveTokens"/> is the engine's own replay
+/// input; <see cref="CurrentFen"/> is the resulting position. Carrying both lets a
+/// view rebuild a board whose history matches its move list instead of loading a
+/// bare FEN and losing the line.
+/// </para>
 /// </summary>
 public sealed record JieqiTakeoverState(
     JieqiPhase Phase,
@@ -14,6 +20,7 @@ public sealed record JieqiTakeoverState(
     bool RedToMove,
     int TotalPly,
     int Ply,
+    string StartFen,
     string CurrentFen,
     string BoardFen,
     string PoolText,
@@ -32,7 +39,7 @@ public sealed record JieqiTakeoverState(
 {
     /// <summary>An empty, disconnected projection used before any session exists.</summary>
     public static JieqiTakeoverState Idle { get; } = new(
-        JieqiPhase.Idle, "", true, true, 0, 0, "", "", "-", "-", "-", 0, 0, null, null, null,
+        JieqiPhase.Idle, "", true, true, 0, 0, "", "", "", "-", "-", "-", 0, 0, null, null, null,
         [], [], false, false, false);
 }
 
@@ -106,49 +113,58 @@ public sealed class JieqiTakeoverViewModel
     /// <summary>
     /// Fixed projections used by previews and screenshot tests. They exercise the
     /// states the page must render without a capture device or an engine.
+    ///
+    /// Positions are built by replaying real tokens from the standard start rather
+    /// than loading a mid-game FEN, so the move list, last move, pool and board stay
+    /// mutually consistent. A fixture claiming "last move h2h5C" while listing no
+    /// confirmed moves would hide exactly the inconsistency this page must expose.
     /// </summary>
     public static class Fixtures
     {
-        public const string MidGameFen =
-            "2xakxxxx/4r4/1x5c1/x1x1x1x1p/9/2P6/X3X1X1X/1C5X1/9/XXXXKXXXX w R2A2C1P4N2B2r1a1c1p4n2b2 0 4";
+        /// <summary>A three-ply opening: two red reveals and one black reveal.</summary>
+        private static readonly string[] Opening = ["a3a4P", "a6a5p", "b2b6C"];
 
-        private static JieqiTakeoverState Build(JieqiPhase phase, string status, bool controllerRed,
-            bool redToMove, string fen, string? lastCommitted = null, string? bestMove = null,
-            bool canStart = false, bool canStop = false, bool canCorrectTurn = true)
+        /// <summary>Opening plus a black pawn push and a red cannon slide.</summary>
+        private static readonly string[] Extended = ["a3a4P", "a6a5p", "b2b6C", "c6c5p", "h2h6C"];
+
+        private static JieqiGame Replay(params string[] tokens)
         {
             var game = new JieqiGame();
-            game.LoadFen(fen);
-            var current = game.CurrentFen();
-            return new JieqiTakeoverState(phase, status, controllerRed, redToMove,
-                game.TotalPly, game.Ply, current, current.Split(' ')[0],
-                game.Pool.Serialize(), game.Pool.SerializeSide(true), game.Pool.SerializeSide(false),
-                JieqiGame.CountDark(game.Board, true), JieqiGame.CountDark(game.Board, false),
-                lastCommitted, bestMove, "揭棋测试窗口", game.History.Select(m => m.Token).ToArray(),
-                [], canStart, canStop, canCorrectTurn);
+            foreach (var token in tokens)
+                if (!game.TryMoveToken(token, out _))
+                    throw new InvalidOperationException($"Fixture token {token} is not legal from the start.");
+            return game;
         }
 
+        private static JieqiTakeoverState Build(JieqiPhase phase, string status, bool controllerRed,
+            JieqiGame game, string? bestMove = null,
+            bool canStart = false, bool canStop = false, bool canCorrectTurn = true)
+            => new(phase, status, controllerRed, game.RedToMove, game.TotalPly, game.Ply,
+                game.StartFen, game.CurrentFen(), game.CurrentFen().Split(' ')[0],
+                game.Pool.Serialize(), game.Pool.SerializeSide(true), game.Pool.SerializeSide(false),
+                JieqiGame.CountDark(game.Board, true), JieqiGame.CountDark(game.Board, false),
+                game.LastMove?.Token, bestMove, "揭棋测试窗口",
+                game.History.Select(m => m.Token).ToArray(), [],
+                canStart, canStop, canCorrectTurn);
+
         public static JieqiTakeoverState Connected { get; } = Build(JieqiPhase.Connected,
-            "已连接：校对完成，可开始接管。", controllerRed: true, redToMove: true, MidGameFen,
-            canStart: true);
+            "已连接：校对完成，可开始接管。", controllerRed: true, Replay(Opening), canStart: true);
 
         public static JieqiTakeoverState Observing { get; } = Build(JieqiPhase.Observing,
-            "观察中：等待对方落子。", controllerRed: true, redToMove: false, MidGameFen,
-            lastCommitted: "h2h5C", canStop: true);
+            "观察中：等待对方落子。", controllerRed: true, Replay(Extended), canStop: true);
 
         public static JieqiTakeoverState Thinking { get; } = Build(JieqiPhase.Thinking,
-            "请求引擎搜索（R2A2C1P4N2B2 池）。", controllerRed: true, redToMove: true, MidGameFen,
-            lastCommitted: "h2h5C", canStop: true);
+            "请求引擎搜索。", controllerRed: true, Replay(Opening), canStop: true);
 
         public static JieqiTakeoverState InputPending { get; } = Build(JieqiPhase.InputPending,
-            "发送着法 b2b6，等待画面确认。", controllerRed: true, redToMove: true, MidGameFen,
-            lastCommitted: "h2h5C", bestMove: "b2b6", canStop: true);
+            "发送着法 d6d5，等待画面确认。", controllerRed: true, Replay(Opening),
+            bestMove: "d6d5", canStop: true);
 
         public static JieqiTakeoverState PausedVerification { get; } = Build(JieqiPhase.PausedVerification,
             "已发送的着法长时间未得到棋盘确认，已暂停以避免重复点击。",
-            controllerRed: true, redToMove: true, MidGameFen, lastCommitted: "h2h5C", canStop: true);
+            controllerRed: true, Replay(Opening), canStop: true);
 
         public static JieqiTakeoverState ControllerBlack { get; } = Build(JieqiPhase.Observing,
-            "观察中：等待对方落子。", controllerRed: false, redToMove: true, MidGameFen,
-            lastCommitted: "a3a4P", canStop: true);
+            "观察中：等待对方落子。", controllerRed: false, Replay(Opening), canStop: true);
     }
 }

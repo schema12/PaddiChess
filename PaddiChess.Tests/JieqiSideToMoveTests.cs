@@ -149,9 +149,12 @@ public class JieqiTakeoverViewModelTests
         Assert.True(connected.CanStart);
         Assert.False(connected.IsRunning);
         Assert.Equal("接管红方", connected.SideText);
-        Assert.Equal("红方走棋", connected.TurnText);
+        // The fixture replays three plies from the standard start, so black is to move.
+        Assert.Equal("黑方走棋", connected.TurnText);
         Assert.Contains("身份池 红 R", connected.PoolText);
         Assert.Contains("· 黑 r", connected.PoolText);
+        Assert.Equal(3, connected.Snapshot.TotalPly);
+        Assert.Equal(3, connected.MoveTokens.Count);
 
         var observing = new JieqiTakeoverViewModel();
         observing.Apply(JieqiTakeoverViewModel.Fixtures.Observing);
@@ -160,7 +163,7 @@ public class JieqiTakeoverViewModelTests
         Assert.True(observing.CanStop);
         Assert.False(observing.CanStart);
         Assert.Equal("黑方走棋", observing.TurnText);
-        Assert.Equal("上一手 h2h5C", observing.LastMoveText);
+        Assert.Equal("上一手 h2h6C", observing.LastMoveText);
 
         var thinking = new JieqiTakeoverViewModel();
         thinking.Apply(JieqiTakeoverViewModel.Fixtures.Thinking);
@@ -179,7 +182,8 @@ public class JieqiTakeoverViewModelTests
         var black = new JieqiTakeoverViewModel();
         black.Apply(JieqiTakeoverViewModel.Fixtures.ControllerBlack);
         Assert.Equal("接管黑方", black.SideText);
-        Assert.Equal("红方走棋", black.TurnText);
+        // Same three-ply opening line, so the side to move is the same as Connected.
+        Assert.Equal("黑方走棋", black.TurnText);
     }
 
     [Fact]

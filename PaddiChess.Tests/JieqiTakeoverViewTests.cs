@@ -1,0 +1,280 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using PaddiXiangqi.Core;
+using PaddiXiangqi.Sessions;
+using PaddiXiangqi.Views;
+
+namespace PaddiXiangqi.Tests;
+
+/// <summary>
+/// Headless acceptance for the standalone jieqi page. These tests render the real
+/// control at the two supported window sizes from fixed fixtures and save PNGs, so a
+/// layout change is verified without starting the application, an engine, a capture
+/// device or a session.
+/// </summary>
+public class JieqiTakeoverViewTests
+{
+    private static readonly (int Width, int Height)[] Sizes = [(1200, 700), (1360, 880)];
+
+    private static void Capture(Window window, string name)
+    {
+        var folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../artifacts/ui"));
+        Directory.CreateDirectory(folder);
+        using var frame = window.CaptureRenderedFrame();
+        Assert.NotNull(frame);
+        frame!.Save(Path.Combine(folder, name + ".png"));
+    }
+
+    [Fact]
+    public async Task PageRendersEveryFixtureAtBothWindowSizes()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var states = new (string Name, JieqiTakeoverState State)[]
+            {
+                ("connected", JieqiTakeoverViewModel.Fixtures.Connected),
+                ("observing", JieqiTakeoverViewModel.Fixtures.Observing),
+                ("thinking", JieqiTakeoverViewModel.Fixtures.Thinking),
+                ("pending", JieqiTakeoverViewModel.Fixtures.InputPending),
+                ("paused", JieqiTakeoverViewModel.Fixtures.PausedVerification),
+                ("black", JieqiTakeoverViewModel.Fixtures.ControllerBlack)
+            };
+            foreach (var (width, height) in Sizes)
+            {
+                foreach (var (name, state) in states)
+                {
+                    var window = new Window { Width = width, Height = height };
+                    var page = new JieqiTakeoverView();
+                    window.Content = page;
+                    window.Show();
+                    try
+                    {
+                        page.LoadFixture(state);
+                        window.UpdateLayout();
+                        Dispatcher.UIThread.RunJobs();
+
+                        AssertContained(page, window, "JieqiTakeoverView");
+                        var board = page.FindControl<BoardView>("Board")!;
+                        Assert.True(board.Bounds.Width > 300, $"{name} {width}x{height}: 棋盘宽 {board.Bounds.Width}");
+                        Assert.True(board.Bounds.Height > 330, $"{name} {width}x{height}: 棋盘高 {board.Bounds.Height}");
+
+                        // The page shows its own state, not a placeholder.
+                        var connection = page.FindControl<TextBlock>("ConnectionText")!;
+                        Assert.False(string.IsNullOrWhiteSpace(connection.Text));
+                        Assert.NotEqual("未连接", connection.Text);
+                        var turn = page.FindControl<TextBlock>("TurnText")!;
+                        Assert.Contains("走棋", turn.Text);
+
+                        if (name == "observing")
+                        {
+                            Assert.Equal("观察中 · 揭棋", connection.Text);
+                            Assert.Equal("黑方走棋", turn.Text);
+                            var last = page.FindControl<TextBlock>("LastMoveText")!;
+                            Assert.Equal("上一手 h2h6C", last.Text);
+                            // The move list must not be empty when a last move is shown.
+                            var moves = page.FindControl<TextBlock>("MoveListText")!;
+                            Assert.Contains("h2h6C", moves.Text);
+                        }
+                        if (name == "paused")
+                        {
+                            Assert.Contains("需核对", connection.Text);
+                        }
+                        if (name == "black")
+                        {
+                            var side = page.FindControl<TextBlock>("SideText")!;
+                            Assert.Equal("接管黑方", side.Text);
+                        }
+
+                        Capture(window, $"jieqi-page-{name}-{width}x{height}");
+                    }
+                    finally { window.Close(); }
+                }
+            }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task BoardRendersTheFixtureJieqiPositionWithDarkPieces()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var window = new Window { Width = 1360, Height = 880 };
+            var page = new JieqiTakeoverView();
+            window.Content = page;
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Observing);
+                window.UpdateLayout();
+                var board = page.FindControl<BoardView>("Board")!;
+                // The page binds the board to a real jieqi game, not to the ordinary
+                // game and not to a setup snapshot.
+                Assert.Null(board.Game);
+                Assert.NotNull(board.JieqiGame);
+                Assert.Null(board.SetupBoard);
+                Assert.Equal(JieqiTakeoverViewModel.Fixtures.Observing.CurrentFen, board.JieqiGame!.CurrentFen());
+                // The fixture's own move list and last move must agree with that board.
+                Assert.Equal(5, board.JieqiGame.TotalPly);
+                Assert.Equal("h2h6C", board.JieqiGame.LastMove?.Token);
+                Assert.True(JieqiGame.CountDark(board.JieqiGame.Board, true) > 0);
+                Assert.True(JieqiGame.CountDark(board.JieqiGame.Board, false) > 0);
+                // Real render pass: a face-down piece must not throw (X/x glyphs).
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task FixturesDoNotEnableCommandsWithoutASession()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1200, Height = 700, Content = page };
+            window.Show();
+            try
+            {
+                var commands = new List<JieqiViewCommand>();
+                page.CommandRequested += (_, command) => commands.Add(command);
+
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
+                window.UpdateLayout();
+                // A fixture reports CanStart, but no session is bound, so a click must
+                // not pretend a takeover began.
+                var start = page.FindControl<Button>("StartButton")!;
+                start.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.Contains(JieqiViewCommand.Start, commands);
+                Assert.False(page.IsBound);
+
+                // Changing side/turn in a preview must not emit commands: the selectors
+                // are display-only until a session exists.
+                commands.Clear();
+                var side = page.FindControl<SafeComboBox>("SideBox")!;
+                side.SelectedIndex = 1;
+                window.UpdateLayout();
+                Assert.Empty(commands);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task PageReflectsStateChangesWithoutRebuildingControls()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
+                window.UpdateLayout();
+                var connection = page.FindControl<TextBlock>("ConnectionText")!;
+                Assert.Equal("已连接 · 揭棋", connection.Text);
+
+                page.ApplyState(JieqiTakeoverViewModel.Fixtures.InputPending);
+                window.UpdateLayout();
+                Assert.Equal("落子待确认 · 揭棋", connection.Text);
+
+                page.ApplyState(JieqiTakeoverViewModel.Fixtures.PausedVerification);
+                window.UpdateLayout();
+                Assert.Equal("已暂停 · 需核对落子", connection.Text);
+                Assert.Contains("未得到棋盘确认", page.FindControl<TextBlock>("StatusText")!.Text);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task EmptyProjectionLeavesTheBoardUnboundInsteadOfThrowing()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1200, Height = 700, Content = page };
+            window.Show();
+            try
+            {
+                page.ApplyState(JieqiTakeoverState.Idle);
+                window.UpdateLayout();
+                var board = page.FindControl<BoardView>("Board")!;
+                Assert.Null(board.JieqiGame);
+                Assert.Null(board.Game);
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    private static void AssertContained(Control control, Window window, string name)
+    {
+        var bounds = control.TranslatePoint(new Point(0, 0), window) ?? new Point(double.NaN, double.NaN);
+        Assert.True(double.IsFinite(bounds.X) && double.IsFinite(bounds.Y), $"{name} 没有布局位置");
+        Assert.True(bounds.X >= -1, $"{name} 左边越界：{bounds.X}");
+        Assert.True(bounds.Y >= -1, $"{name} 上边越界：{bounds.Y}");
+        Assert.True(bounds.X + control.Bounds.Width <= window.ClientSize.Width + 1,
+            $"{name} 右边越界：{bounds.X + control.Bounds.Width} > {window.ClientSize.Width}");
+        Assert.True(bounds.Y + control.Bounds.Height <= window.ClientSize.Height + 1,
+            $"{name} 下边越界：{bounds.Y + control.Bounds.Height} > {window.ClientSize.Height}");
+    }
+}
+
+/// <summary>
+/// The review window is the other jieqi-only page; it must render from a synthetic
+/// read so its layout and pool text can be checked without the Web16 model.
+/// </summary>
+public class JieqiSetupPreviewTests
+{
+    [Fact]
+    public async Task ReviewWindowRendersFromAFixedReadAndShowsBothPools()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var window = JieqiSetupPreview.Create(1160, 880);
+            window.Show();
+            try
+            {
+                window.UpdateLayout();
+                var board = window.FindControl<BoardView>("Board")!;
+                Assert.NotNull(board.SetupBoard);
+                Assert.True(JieqiGame.CountDark(board.SetupBoard!, true) > 0);
+                Assert.True(JieqiGame.CountDark(board.SetupBoard!, false) > 0);
+
+                var pool = window.FindControl<TextBlock>("PoolText")!;
+                // Both sides must be readable: the combined pool token has no space,
+                // so a split-based render showed a permanently empty black side.
+                Assert.Contains("红 R2A2C1P4N1B2", pool.Text);
+                Assert.Contains("黑 r1a1c1p4n2b2", pool.Text);
+                Assert.Contains("未知暗子：红1 黑1", pool.Text);
+
+                // Both sides' chips must be restored, including the separate unknown
+                // face-down chip. A direction bug would invert the N/R reductions;
+                // dropping the dark chip would show 红0 黑0 here.
+                Assert.Contains("C1P4N1", pool.Text.Split('　')[0]);
+                var validation = window.FindControl<TextBlock>("Validation")!;
+                Assert.True(string.IsNullOrEmpty(validation.Text),
+                    "预览局面应自洽，实际：" + validation.Text);
+
+                var folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../artifacts/ui"));
+                Directory.CreateDirectory(folder);
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                frame!.Save(Path.Combine(folder, "jieqi-setup-preview-1160x880.png"));
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+}

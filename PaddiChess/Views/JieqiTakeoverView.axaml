@@ -1,0 +1,94 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:PaddiXiangqi" xmlns:views="using:PaddiXiangqi.Views"
+             x:Class="PaddiXiangqi.Views.JieqiTakeoverView"
+             Background="#F5F7FB">
+  <!-- Jieqi takeover page. This control owns its whole board, turn, pool, status and
+       control row: it never reaches into MainWindow state and MainWindow never
+       restyles its children. It is renderable from a fixture with no session,
+       engine or capture device behind it (see JieqiPreviewWindow). -->
+  <Grid RowDefinitions="Auto,*" RowSpacing="10" Margin="10">
+    <Border x:Name="HeaderCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <TextBlock Text="揭棋接管" Classes="heading" FontSize="16" VerticalAlignment="Center"/>
+          <Border x:Name="ConnectionBadge" Grid.Column="1" Classes="sessionBadge" VerticalAlignment="Center"
+                  HorizontalAlignment="Left">
+            <TextBlock x:Name="ConnectionText" Text="未连接" FontSize="11" FontWeight="SemiBold"/>
+          </Border>
+          <Button x:Name="StartButton" Grid.Column="2" Content="开始接管" Click="Start_Click"
+                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
+          <Button x:Name="StopButton" Grid.Column="3" Content="停止" Click="Stop_Click"
+                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
+        </Grid>
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+          <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
+          <local:SafeComboBox x:Name="SideBox" Grid.Column="1" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
+                              FontSize="11" SelectionChanged="Side_Changed">
+            <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
+          </local:SafeComboBox>
+          <TextBlock Grid.Column="2" Text="轮到" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
+          <local:SafeComboBox x:Name="TurnBox" Grid.Column="3" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
+                              FontSize="11" SelectionChanged="Turn_Changed">
+            <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
+          </local:SafeComboBox>
+          <TextBlock x:Name="TargetText" Grid.Column="4" Text="未选择目标窗口" FontSize="11"
+                     Foreground="#718096" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <Button x:Name="RelocateButton" Grid.Column="5" Content="重新定位" Click="Relocate_Click"
+                  Padding="8,5" FontSize="11"/>
+        </Grid>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="1" ColumnDefinitions="*,330" ColumnSpacing="10">
+      <Border Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="8">
+        <Viewbox Stretch="Uniform" StretchDirection="Both">
+          <local:BoardView x:Name="Board" AnimationDurationMs="120" ShowCoordinates="True"
+                           Width="540" Height="600"/>
+        </Viewbox>
+      </Border>
+
+      <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+        <Border Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
+          <StackPanel Spacing="6">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="局面" Classes="sectionTitle" VerticalAlignment="Center"/>
+              <Border x:Name="TurnBadge" Grid.Column="1" Classes="sessionBadge">
+                <TextBlock x:Name="TurnText" Text="红方走棋" FontSize="11" FontWeight="SemiBold"/>
+              </Border>
+            </Grid>
+            <TextBlock x:Name="ProgressText" Text="0 手 · 第 0 步" FontSize="11" Foreground="#52647A"/>
+            <TextBlock x:Name="DarkCountText" Text="暗子 红0/黑0" FontSize="11" Foreground="#52647A"/>
+            <TextBlock x:Name="SideText" Text="接管红方" FontSize="11" Foreground="#315DA4"/>
+            <TextBlock x:Name="LastMoveText" Text="尚未落子" FontSize="11" Foreground="#52647A"/>
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
+          <StackPanel Spacing="5">
+            <TextBlock Text="身份池" Classes="sectionTitle"/>
+            <TextBlock x:Name="RedPoolText" Text="红 -" FontSize="11" Foreground="#A23840" TextWrapping="Wrap"/>
+            <TextBlock x:Name="BlackPoolText" Text="黑 -" FontSize="11" Foreground="#2D3D51" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
+          <Grid RowDefinitions="Auto,*" RowSpacing="6">
+            <TextBlock Text="已确认着法" Classes="sectionTitle"/>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+              <TextBlock x:Name="MoveListText" Text="尚未确认任何着法。" FontSize="11"
+                         Foreground="#35445B" TextWrapping="Wrap" LineHeight="19"/>
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <Border Grid.Row="3" Background="#F0F5FD" BorderBrush="#A9C2EB" BorderThickness="3,0,0,0"
+                CornerRadius="6" Padding="10,8">
+          <ScrollViewer MaxHeight="86" VerticalScrollBarVisibility="Auto">
+            <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"
+                       FontSize="11" Foreground="#345476" TextWrapping="Wrap"/>
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>
