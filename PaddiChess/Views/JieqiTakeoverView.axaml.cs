@@ -138,6 +138,9 @@ public partial class JieqiTakeoverView : UserControl
     }
 
     private void Raise(JieqiViewCommand command) => CommandRequested?.Invoke(this, command);
+
+    /// <summary>Test seam: raises a command as if the user had clicked the button.</summary>
+    public void RaiseForTest(JieqiViewCommand command) => Raise(command);
 }
 
 /// <summary>Commands the page can ask its owner to perform; the page never acts itself.</summary>

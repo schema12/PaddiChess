@@ -153,6 +153,7 @@ public partial class MainWindow : Window
         RefreshEngineSettingsSummary();
         UpdateAnnotationEditor();
         InitializeExternalControls();
+        InitializeJieqiBridge();
         RefreshUi();
         MaybeStartSearch();
     }

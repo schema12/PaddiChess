@@ -127,32 +127,15 @@ public partial class MainWindow
         ExternalSideBox.SelectionChanged += (_, _) =>
         {
             if (!_externalChangingSide) ExternalAutoSideCheck.IsChecked = false;
-            // Jieqi takeover controls its own side; mirror the "接管" selector into it.
-            if (_jieqiSession is not null && ExternalSideBox.SelectedIndex >= 0)
-            {
-                _jieqiSession.SetControllerSide(ExternalSideBox.SelectedIndex == 0);
-                ExternalStatusText.Text = ExternalSideBox.SelectedIndex == 0
-                    ? "[揭棋] 已切换为接管红方" : "[揭棋] 已切换为接管黑方";
-            }
+            // Jieqi has its own side selector in JieqiTakeoverView; in jieqi mode the
+            // ordinary panel is hidden, so this handler stays ordinary-only.
             UpdateExternalModelLabel();
         };
         ExternalAutoSideCheck.IsCheckedChanged += (_, _) => SelectLowerExternalSide();
         ExternalTurnBox.SelectionChanged += (_, _) =>
         {
             if (_externalChangingTurn) return;
-            // Jieqi has its own game; the ordinary-chess turn logic below does nothing.
-            // Apply the selected side to the live jieqi session so the takeover loop
-            // stops waiting for the wrong side to move.
-            if (_jieqiSession is not null && ExternalTurnBox.SelectedIndex >= 0)
-            {
-                // A correction that would make the confirmed line unreplayable is
-                // refused by the session; surface its reason instead of claiming success.
-                ExternalStatusText.Text = _jieqiSession.SetTurn(ExternalTurnBox.SelectedIndex == 0)
-                    ? ExternalTurnBox.SelectedIndex == 0
-                        ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方"
-                    : "[揭棋] " + _jieqiSession.Status;
-                return;
-            }
+            // Jieqi's turn selector lives on its own page and never reaches here.
             if (_externalLinked && !_externalTurnKnown && _game.Ply == 0)
             {
                 ConfirmExternalTurn(ExternalTurnBox.SelectedIndex == 0, "已手动指定行棋方", manual: true);
@@ -269,14 +252,8 @@ public partial class MainWindow
     {
         if (sender is not Button button) return;
         var red = (string?)button.Tag == "red";
-        // Jieqi takeover keeps its own game; the ordinary-chess path bails out below.
-        if (_jieqiSession is not null)
-        {
-            ExternalStatusText.Text = _jieqiSession.SetTurn(red)
-                ? red ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方"
-                : "[揭棋] " + _jieqiSession.Status;
-            return;
-        }
+        // The ordinary override panel belongs to the ordinary flow only. Jieqi's
+        // turn correction is handled by its own page.
         if (!_externalLinked || _externalTracker == null) return;
         ConfirmExternalTurn(red, "已手动指定行棋方", manual: true);
     }
@@ -1049,17 +1026,14 @@ public partial class MainWindow
         ExternalDeliveryBox.IsEnabled = OperatingSystem.IsMacOS() && !_externalRunning && !_externalCalibrating && !_externalResyncing;
         var hasTarget = _externalFrame != null && _externalCalibration != null && _externalDesktop != null;
         var readyToStart = hasTarget && (_externalPositionReady || _externalLinked || _externalObserving || _externalCompleted);
-        // Jieqi takeover keeps its own session/target/calibration and never sets the
-        // ordinary-chess _externalLinked/_externalFrame state. Without this clause the
-        // finally block of the jieqi connect flow (RefreshExternalControls) overwrites
-        // SetJieqiControls and leaves "② 开始接管" disabled even after a successful connect.
-        var jieqiReady = _jieqiSession is not null && !_externalRunning;
+        // This refresh is ordinary-chess only. Jieqi owns its own control row on
+        // JieqiTakeoverView, so no jieqi state is read here.
         var syncing = _externalCalibrating || _externalResyncing;
-        ExternalStartButton.IsEnabled = ExternalDesktop.Supported && _externalPermissions.Ready && (readyToStart || jieqiReady) && !_externalRunning && !syncing && !_externalStarting && !_enginePluginWork;
+        ExternalStartButton.IsEnabled = ExternalDesktop.Supported && _externalPermissions.Ready && readyToStart && !_externalRunning && !syncing && !_externalStarting && !_enginePluginWork;
         ExternalStartButton.Content = _externalCompleted ? "接管下一局" : _externalRunning ? "接管中"
             : _externalStarting ? "准备接管…" : _externalLinked && !_externalObserving ? "② 继续接管" : "② 开始接管";
-        ExternalStartButton.Classes.Set("primary", readyToStart || jieqiReady);
-        ExternalConnectButton.Classes.Set("primary", !readyToStart && !jieqiReady);
+        ExternalStartButton.Classes.Set("primary", readyToStart);
+        ExternalConnectButton.Classes.Set("primary", !readyToStart);
         ExternalConnectButton.Content = syncing ? "① 同步中…" : _externalLinked || _externalObserving ? "① 已连接" : "① 连接并同步";
         ExternalFlowHint.Text = syncing ? "正在读取并同步棋盘，完成后即可开始接管。"
             : _externalCompleted ? "本局已结束。「接管下一局」会重新同步棋盘，再开始接管。"

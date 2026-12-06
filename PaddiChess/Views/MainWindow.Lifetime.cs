@@ -37,6 +37,9 @@ public partial class MainWindow
         _externalCancellation?.Cancel();
         _externalSetupCancellation?.Cancel();
         _externalPermissionLifetime.Cancel();
+        // The jieqi loop has its own cancellation; it must be cancelled here too,
+        // otherwise closing the window leaves an AB-JChess process orphaned.
+        StopJieqi();
         SaveSettings();
         _modelFetchCancellation?.Cancel();
         _benchmarkCancellation?.Cancel();
@@ -51,6 +54,9 @@ public partial class MainWindow
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Settings flush: {ex.GetType().Name}"); }
         try { if (_externalTask is not null) await _externalTask; } catch { }
         try { if (_externalConnectionWarmup is not null) await _externalConnectionWarmup; } catch { }
+        // Await and release the jieqi session with its own engine, independent of
+        // the ordinary engine/capture cleanup below.
+        try { await CleanupJieqiAsync(); } catch { }
         await EndExternalHistoryAsync("关闭程序");
         try { if (_openingBookPreparation is not null) await _openingBookPreparation; } catch { }
         try { if (_searchTask is not null) await _searchTask; } catch { }
