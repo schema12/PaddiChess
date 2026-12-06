@@ -119,7 +119,6 @@ jobs:
       # A crashed or hung test host writes a dump instead of disappearing.
       DOTNET_DbgEnableMiniDump: '1'
       DOTNET_DbgMiniDumpType: '4'
-      DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-%p.dmp'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -149,6 +148,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Sessions, capture and headless UI
         shell: pwsh
+        env:
+          DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-%p.dmp'
         run: |
           # ExternalSessionTests is a partial class: its BoardPlayback, blocked-input,
           # editor and standard-opening files all share this type name.
@@ -270,7 +271,6 @@ jobs:
       PADDI_TEST_NATIVE_INPUT: '1'
       DOTNET_DbgEnableMiniDump: '1'
       DOTNET_DbgMiniDumpType: '4'
-      DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-full-%p.dmp'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -295,6 +295,8 @@ jobs:
           "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Verify complete Windows regression
         shell: pwsh
+        env:
+          DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-full-%p.dmp'
         run: |
           dotnet restore PaddiChess.Tests/PaddiChess.Tests.csproj -p:RuntimeIdentifier=win-x64 --locked-mode
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
