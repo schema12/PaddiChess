@@ -253,10 +253,10 @@ public partial class MainWindow
     /// window is opened. The platform capture stream may hand back a recycled frame;
     /// accepting it would show the previous position and look like a stale re-locate.
     /// </summary>
-    private async Task<ExternalFrame> ReadSettledJieqiFrameAsync(
+    private async Task<(ExternalFrame Frame, BoardCalibration Geometry)> ReadSettledJieqiFrameAsync(
         ExternalFrame first, BoardCalibration geometry, CancellationToken ct)
     {
-        if (_externalDesktop is null) return first;
+        if (_externalDesktop is null) return (first, geometry);
         var previous = await Task.Run(() => BoardObservation.Read(first, geometry), ct);
         var frame = first;
         for (var attempt = 0; attempt < 12; attempt++)
@@ -266,7 +266,11 @@ public partial class MainWindow
             if (!ExternalCaptureGeometry.TryRebaseCalibration(frame, next, geometry, out var nextGeometry))
                 throw new InvalidOperationException("识别期间窗口尺寸变化，请重新定位。");
             var observation = await Task.Run(() => BoardObservation.Read(next, nextGeometry), ct);
-            if (observation.StableWith(previous)) return next;
+            // Return BOTH the settled frame and its geometry. Returning only the
+            // frame would re-encode cells with the previous frame's geometry when a
+            // DPI/backing-scale change happened between captures — a full-board
+            // mis-sample that looks like a completely wrong/default recognition.
+            if (observation.StableWith(previous)) return (next, nextGeometry);
             previous = observation;
             frame = next;
             geometry = nextGeometry;
@@ -318,18 +322,28 @@ public partial class MainWindow
             // capture stream. Wait for two settled observations so the review window
             // is built from the CURRENT board, not a cached one. This mirrors the
             // ordinary path's stable-frame wait without touching its state.
-            frame = await ReadSettledJieqiFrameAsync(frame, geometry, _externalPermissionLifetime.Token);
+            var settled = await ReadSettledJieqiFrameAsync(frame, geometry, _externalPermissionLifetime.Token);
+            frame = settled.Frame;
+            geometry = settled.Geometry;
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
             // Model is chosen by game mode, never by the user: this is the jieqi path,
             // so it ALWAYS uses the PC/web 16-class Web16 model. A missing or invalid
             // Web16 model throws (no silent fallback to the ordinary model, whose 'x'
             // means something different).
+            // Orientation must be decided from the board image (red-piece distribution),
+            // NOT from Web16's K/k prediction. When K/k is misread as empty, the model's
+            // HasCanonicalKings check flips the image and returns a confident but fully
+            // wrong board — exactly the "second connect shows a default-looking board"
+            // the user reported. Use the same stable orientation source as ordinary mode.
+            var detectedOrientation = BoardLocator.DetectOrientation(frame, geometry);
+            if (detectedOrientation is { } redAtTop)
+                geometry = geometry with { RedAtTop = redAtTop };
+            else
+                JieqiNotice("棋盘朝向无法自动判定；已按默认方向识别，请在校对窗口用「翻转视角」确认。");
             JieqiRead read;
             try
             {
-                // A red-at-top target window used to be read as if black were on top,
-                // so the review board was mirrored and the user clicked from memory.
-                read = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: true,
+                read = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: false,
                     _externalPermissionLifetime.Token);
             }
             catch (IOException ex)
@@ -337,7 +351,9 @@ public partial class MainWindow
                 JieqiNotice("电脑版揭棋模型加载失败：" + ex.Message + "（未回退到普通象棋模型）");
                 return;
             }
-            geometry = geometry with { RedAtTop = read.RedAtTop };
+            // Geometry is authoritative: a failed king read must never flip the board
+            // or the review display.
+            read = read with { RedAtTop = geometry.RedAtTop };
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
             // A re-locate is a NEW identification of the CURRENT board: never

@@ -142,3 +142,20 @@ K 判成 `k`、把 k 判成 `C` 或空，置信度低——属**模型对当前�
 修复：连接/重新定位前先停止并释放旧会话；新增 `ReadSettledJieqiFrameAsync` 等待两帧
 稳定画面，确保校对窗口基于当前棋盘（失败则明确报错，不用旧局面冒充）；重新定位不再
 恢复上一次的吃子计数；校对结果改用字段保存，避免旧闭包写回陈旧元数据。
+
+### 补充：两次连接同一局面却得到完全不同识别结果
+
+用户实测：冷启动后第一次连接校对正确；取消后第二次连接同一窗口，校对窗口几乎全暗、
+将帅为空、90 格全低置信，但左侧原图看起来相同。这不是"默认错误图"，而是两处导致的：
+
+1. **朝向由 Web16 自己猜不稳定**：`detectOrientation: true` 在 K/k 识别失败时会翻转
+   geometry 再推理一次，并可能选中翻转后的结果——朝向错则整盘错乱，表现为全暗。
+   现改为用 `BoardLocator.DetectOrientation`（与普通模式一致，依据画面红色分布）决定
+   朝向，再以 `detectOrientation: false` 推理；geometry 朝向为权威，`read.RedAtTop`
+   不得反向覆盖。
+2. **稳定帧的几何被丢弃**：`ReadSettledJieqiFrameAsync` 曾只返回帧、不返回重基后的
+   geometry；若两帧间发生 DPI/backing-scale 变化，用旧几何对新帧采样会整盘错位。
+   现返回 `(Frame, Geometry)` 并用新几何做 Web16 推理。
+
+用户使用的模型位于 `F:\dev\beta_verify\jieqi-test\...\Assets\Recognition\web16\`，
+SHA256 = `618277a3...`，与验证模型一致，下载无误。
