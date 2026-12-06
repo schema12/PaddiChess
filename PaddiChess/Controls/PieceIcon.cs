@@ -15,20 +15,29 @@ public sealed class PieceIcon : Control
     private static readonly IBrush Black = new SolidColorBrush(Color.Parse("#232D34"));
     private static readonly Pen RedRing = new(new SolidColorBrush(Color.Parse("#E59A8D")), 1.2);
     private static readonly Pen BlackRing = new(new SolidColorBrush(Color.Parse("#778087")), 1.2);
+    // Face-down jieqi pieces use a neutral disc so the icon never disappears; the
+    // shared "暗" label matches BoardView's own face-down rendering.
+    private static readonly IBrush DarkDisc = new SolidColorBrush(Color.Parse("#6E6250"));
+    private static readonly Pen DarkRing = new(new SolidColorBrush(Color.Parse("#C6B89F")), 1.2);
     private static readonly IBrush Ink = new SolidColorBrush(Color.Parse("#FFF9EE"));
     public char Piece { get => GetValue(PieceProperty); set => SetValue(PieceProperty, value); }
     static PieceIcon() => AffectsRender<PieceIcon>(PieceProperty);
     public override void Render(DrawingContext context)
     {
-        if (PositionSetup.MaximumCount(Piece) == 0) return;
+        // PositionSetup.MaximumCount('X') is 0, so the old early return drew nothing
+        // for a face-down capture chip. Dark pieces have no ordinary cap; they are a
+        // jieqi-only token and are always renderable.
+        var dark = Piece is 'X' or 'x';
+        if (!dark && PositionSetup.MaximumCount(Piece) == 0) return;
         var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
         var radius = Math.Min(Bounds.Width, Bounds.Height) / 2 - 1;
-        var red = char.IsUpper(Piece);
-        context.DrawEllipse(red ? Red : Black, null, center, radius, radius);
-        context.DrawEllipse(null, red ? RedRing : BlackRing, center, radius - 3.5, radius - 3.5);
+        var red = dark ? Piece == 'X' : char.IsUpper(Piece);
+        context.DrawEllipse(dark ? DarkDisc : red ? Red : Black, null, center, radius, radius);
+        context.DrawEllipse(null, dark ? DarkRing : red ? RedRing : BlackRing, center, radius - 3.5, radius - 3.5);
         if (!Labels.TryGetValue(Piece, out var text))
-            Labels[Piece] = text = new FormattedText(XiangqiGame.DisplayBoardPiece(Piece).ToString(), CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold), 25, Ink);
+            Labels[Piece] = text = new FormattedText(dark ? "暗" : XiangqiGame.DisplayBoardPiece(Piece).ToString(),
+                CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold), 25, Ink);
         context.DrawText(text, new Point(center.X - text.Width / 2, center.Y - text.Height / 2 - 1));
     }
 }

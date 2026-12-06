@@ -145,9 +145,12 @@ public partial class MainWindow
             // stops waiting for the wrong side to move.
             if (_jieqiSession is not null && ExternalTurnBox.SelectedIndex >= 0)
             {
-                _jieqiSession.SetTurn(ExternalTurnBox.SelectedIndex == 0);
-                ExternalStatusText.Text = ExternalTurnBox.SelectedIndex == 0
-                    ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方";
+                // A correction that would make the confirmed line unreplayable is
+                // refused by the session; surface its reason instead of claiming success.
+                ExternalStatusText.Text = _jieqiSession.SetTurn(ExternalTurnBox.SelectedIndex == 0)
+                    ? ExternalTurnBox.SelectedIndex == 0
+                        ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方"
+                    : "[揭棋] " + _jieqiSession.Status;
                 return;
             }
             if (_externalLinked && !_externalTurnKnown && _game.Ply == 0)
@@ -269,8 +272,9 @@ public partial class MainWindow
         // Jieqi takeover keeps its own game; the ordinary-chess path bails out below.
         if (_jieqiSession is not null)
         {
-            _jieqiSession.SetTurn(red);
-            ExternalStatusText.Text = red ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方";
+            ExternalStatusText.Text = _jieqiSession.SetTurn(red)
+                ? red ? "[揭棋] 已手动指定轮到红方" : "[揭棋] 已手动指定轮到黑方"
+                : "[揭棋] " + _jieqiSession.Status;
             return;
         }
         if (!_externalLinked || _externalTracker == null) return;

@@ -9,7 +9,8 @@ using PaddiXiangqi.External;
 namespace PaddiXiangqi.Views;
 
 public sealed record JieqiSetupResult(string Fen, bool ControllerRed, int ThinkSeconds,
-    bool SaveSamples, string CapturesSummary, JieqiCaptureState RedCaptures, JieqiCaptureState BlackCaptures);
+    bool SaveSamples, string CapturesSummary, JieqiCaptureState RedCaptures, JieqiCaptureState BlackCaptures,
+    bool RedAtTop);
 
 /// <summary>
 /// Jieqi review window. Layout and controls mirror ExternalPositionEditorWindow
@@ -62,8 +63,6 @@ public partial class JieqiSetupWindow : Window
         _geometry = geometry;
         _editor = new(read.ToBoard());
         foreach (var square in read.Uncertain) _uncertain.Add(square);
-        if (redCaptures is { } rc) ApplyCaptures(_redChips, rc);
-        if (blackCaptures is { } bc) ApplyCaptures(_blackChips, bc);
 
         var view = Board;
         view.SetupBoard = _editor.Board;
@@ -88,7 +87,13 @@ public partial class JieqiSetupWindow : Window
         else NoImage.IsVisible = true;
 
         WireCommon();
+        // Chips must exist before restoring persisted captures: ApplyCaptures is a
+        // no-op on an empty map, so calling it before BuildCaptureChips silently
+        // discarded the saved capture state and produced a wrong identity pool.
         BuildCaptureChips();
+        if (redCaptures is { } rc) ApplyCaptures(_redChips, rc);
+        if (blackCaptures is { } bc) ApplyCaptures(_blackChips, bc);
+        RefreshAllChips();
         view.SquareClicked += OnBoardClick;
         view.DoubleTapped += OnBoardDoubleTapped;
         RefreshStatus();
@@ -109,6 +114,10 @@ public partial class JieqiSetupWindow : Window
         };
         StandardButton.Click += (_, _) => StandardOpening();
         TurnButton.Click += (_, _) => TurnBox.SelectedIndex = TurnBox.SelectedIndex == 0 ? 1 : 0;
+        // A red-at-top target window was previously unreadable: recognition was called
+        // with detectOrientation:false and the review board always assumed black on
+        // top, so the user had to click mirrored squares from memory.
+        FlipButton.Click += (_, _) => { Board.Flipped = !Board.Flipped; Board.Refresh(); };
         CancelButton.Click += (_, _) => Close(null);
         ConfirmButton.Click += Confirm;
     }
@@ -221,16 +230,21 @@ public partial class JieqiSetupWindow : Window
         SyncBoard();
     }
 
+    /// <summary>
+    /// Standard jieqi start: only the two kings are revealed, every other piece is
+    /// face-down on its own start square. The previous version wrote all 32 pieces as
+    /// revealed, which is an ordinary-xiangqi opening and cannot be played as jieqi.
+    /// </summary>
     private void StandardOpening()
     {
         var board = new char[10, 9];
         const string back = "RNBAKABNR";
         for (var f = 0; f < 9; f++)
         {
-            board[9, f] = back[f];
-            board[0, f] = char.ToLowerInvariant(back[f]);
-            if (f is 1 or 7) { board[7, f] = 'C'; board[2, f] = 'c'; }
-            if (f % 2 == 0) { board[6, f] = 'P'; board[3, f] = 'p'; }
+            board[9, f] = back[f] == 'K' ? 'K' : 'X';
+            board[0, f] = back[f] == 'K' ? 'k' : 'x';
+            if (f is 1 or 7) { board[7, f] = 'X'; board[2, f] = 'x'; }
+            if (f % 2 == 0) { board[6, f] = 'X'; board[3, f] = 'x'; }
         }
         _editor.ReplaceBoard(board);
         SyncBoard();
@@ -256,24 +270,18 @@ public partial class JieqiSetupWindow : Window
         RefreshStatus();
     }
 
-    private JieqiIdentityPool ComputedPool()
-    {
-        var pool = new JieqiIdentityPool();
-        for (var r = 0; r < 10; r++)
-        for (var f = 0; f < 9; f++)
-        {
-            var piece = _editor.Board[r, f];
-            if (piece == '\0' || JieqiGame.IsDark(piece)) continue;
-            pool.Deduct(char.IsUpper(piece), piece);
-        }
-        foreach (var type in PoolOrder)
-        {
-            var slot = JieqiIdentityPool.SlotOf(type);
-            pool.Red[slot] = Math.Max(0, pool.Red[slot] - ChipValue(_redChips, type));
-            pool.Black[slot] = Math.Max(0, pool.Black[slot] - ChipValue(_blackChips, type));
-        }
-        return pool;
-    }
+    /// <summary>
+    /// Pool shown in the review window. Delegates to the shared rule function so the
+    /// window, the takeover session and the tests cannot drift apart; see
+    /// <see cref="JieqiCaptureReconciliation.ComputePool"/> for why red chips reduce
+    /// the black pool and unknown captures leave it untouched.
+    /// </summary>
+    private JieqiIdentityPool ComputedPool() => JieqiCaptureReconciliation.ComputePool(
+        _editor.Board, CapturesFrom(_redChips, _redDarkChip), CapturesFrom(_blackChips, _blackDarkChip));
+
+    private static JieqiCaptureState CapturesFrom(Dictionary<char, CaptureChip> chips, CaptureChip darkChip)
+        => new(ChipValue(chips, 'R'), ChipValue(chips, 'N'), ChipValue(chips, 'B'),
+            ChipValue(chips, 'A'), ChipValue(chips, 'C'), ChipValue(chips, 'P'), darkChip.Value);
 
     private static int ChipValue(Dictionary<char, CaptureChip> map, char type)
         => map.TryGetValue(type, out var chip) ? chip.Value : 0;
@@ -296,8 +304,9 @@ public partial class JieqiSetupWindow : Window
 
     private void RefreshStatus()
     {
-        var serialized = ComputedPool().Serialize().Split(' ');
-        PoolText.Text = $"身份池：红 {serialized.ElementAtOrDefault(0) ?? "-"}　黑 {serialized.ElementAtOrDefault(1) ?? "-"}" +
+        // Serialize() emits both sides as ONE token; splitting it on spaces always
+        // produced an empty black side. SerializeSide keeps each side readable.
+        PoolText.Text = $"身份池：红 {ComputedPool().SerializeSide(true)}　黑 {ComputedPool().SerializeSide(false)}" +
             $"（未知暗子：红{_redDarkChip.Value} 黑{_blackDarkChip.Value}）";
         var problem = ConsistencyProblem();
         Validation.Text = problem ?? "";
@@ -313,14 +322,15 @@ public partial class JieqiSetupWindow : Window
         if (problem is not null) { Validation.Text = problem; return; }
         var redToMove = TurnBox.SelectedIndex == 0;
         var fen = $"{JieqiBoardClassifier.BoardFen(_editor.Board)} {(redToMove ? 'w' : 'b')} {ComputedPool().Serialize()} 0 1";
-        int V(Dictionary<char, CaptureChip> m, char t) => ChipValue(m, t);
-        var redState = new JieqiCaptureState(V(_redChips, 'R'), V(_redChips, 'N'), V(_redChips, 'B'),
-            V(_redChips, 'A'), V(_redChips, 'C'), V(_redChips, 'P'), _redDarkChip.Value);
-        var blackState = new JieqiCaptureState(V(_blackChips, 'R'), V(_blackChips, 'N'), V(_blackChips, 'B'),
-            V(_blackChips, 'A'), V(_blackChips, 'C'), V(_blackChips, 'P'), _blackDarkChip.Value);
+        var redState = CapturesFrom(_redChips, _redDarkChip);
+        var blackState = CapturesFrom(_blackChips, _blackDarkChip);
         var captures = $"红吃 {redState.R}/{redState.N}/{redState.B}/{redState.A}/{redState.C}/{redState.P} 未知{redState.Unknown}；" +
             $"黑吃 {blackState.R}/{blackState.N}/{blackState.B}/{blackState.A}/{blackState.C}/{blackState.P} 未知{blackState.Unknown}";
+        // The user may have flipped the review board to match a red-at-top target.
+        // The session must calibrate with the same orientation or every pixel and
+        // every input coordinate would be mirrored.
         Close(new JieqiSetupResult(fen, ControllerBox.SelectedIndex == 0, (int)ThinkBox.Value,
-            SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState));
+            SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState,
+            Board.Flipped));
     }
 }

@@ -156,22 +156,25 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// Override the side to move after connecting. The ordinary-chess "轮到红方/黑方"
     /// buttons never affected the jieqi game (they bail out on !_externalLinked), so a
     /// wrong turn from the review window left the takeover loop waiting forever.
-    /// Rebuilds the game from its current FEN with the flipped side and refreshes the
-    /// pixel tracker baseline so the next StepAsync can reach the engine search.
+    /// The correction keeps the confirmed move history: <see cref="JieqiGame.TrySetSideToMove"/>
+    /// re-derives the line from the flipped start and refuses when the replay would no
+    /// longer be legal, instead of silently clearing history or leaving an
+    /// unreplayable token list for the engine.
     /// </summary>
-    public void SetTurn(bool redToMove)
+    public bool SetTurn(bool redToMove)
     {
-        if (_game is null || _lastStable is null || _calibration is null) return;
-        var fen = _game.CurrentFen();
-        var fields = fen.Split(' ');
-        if (fields.Length < 5) return;
-        fields[1] = redToMove ? "w" : "b";
-        _game.LoadFen(string.Join(' ', fields));
+        if (_lastStable is null || _calibration is null) return false;
+        if (!_game.TrySetSideToMove(redToMove, out var problem))
+        {
+            SetPhase(JieqiPhase.PausedVerification, problem!);
+            return false;
+        }
         _tracker = new JieqiBoardTracker(_lastStable, _game);
         _pendingBaseMove = null;
         SetPhase(JieqiPhase.Observing, redToMove ? "轮到红方" : "轮到黑方");
         Log("turn", redToMove ? "轮到红方" : "轮到黑方");
         StateChanged?.Invoke();
+        return true;
     }
 
     /// <summary>
@@ -353,6 +356,22 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public JieqiSessionSnapshot? Snapshot() => _calibration is null || _target is null ? null : new(
         _game.StartFen, _game.UciMoveList, _controllerRed, _calibration with { },
         _target.Id, _target.Title, _settings, LastCommitted);
+
+    /// <summary>
+    /// UI projection: everything the jieqi page needs to render, with no controls,
+    /// engine handle or capture device attached. The view binds to this instead of
+    /// reading session fields directly.
+    /// </summary>
+    public JieqiTakeoverState Project() => new(
+        Phase, Status, _controllerRed, _game.RedToMove, _game.TotalPly, _game.Ply,
+        _game.CurrentFen(), _game.CurrentFen().Split(' ')[0], _game.Pool.Serialize(),
+        _game.Pool.SerializeSide(true), _game.Pool.SerializeSide(false),
+        JieqiGame.CountDark(_game.Board, true), JieqiGame.CountDark(_game.Board, false),
+        LastCommitted, BestMove, _target?.Title,
+        _game.History.Select(m => m.Token).ToArray(), _events.ToArray(),
+        CanStart: _tracker is not null && Phase is JieqiPhase.Connected or JieqiPhase.Finished,
+        CanStop: Phase is JieqiPhase.Observing or JieqiPhase.Thinking or JieqiPhase.InputPending,
+        CanCorrectTurn: _tracker is not null);
 
     public ValueTask DisposeAsync()
     {

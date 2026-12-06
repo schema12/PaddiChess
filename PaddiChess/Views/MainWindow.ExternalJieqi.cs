@@ -119,7 +119,10 @@ public partial class MainWindow
             JieqiRead read;
             try
             {
-                read = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: false,
+                // A red-at-top target window used to be read as if black were on top,
+                // so the review board was mirrored and the user clicked from memory.
+                // The model can verify the canonical king layout, so ask it to.
+                read = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: true,
                     _externalPermissionLifetime.Token);
             }
             catch (IOException ex)
@@ -127,6 +130,9 @@ public partial class MainWindow
                 ExternalStatusText.Text = "电脑版揭棋模型加载失败：" + ex.Message + "（未回退到普通象棋模型）";
                 return;
             }
+            // The read reports the orientation it settled on; carry it into the review
+            // window and the session calibration so pixels and board agree from the start.
+            geometry = geometry with { RedAtTop = read.RedAtTop };
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             Dispatcher.UIThread.Post(() => ExternalStatusText.Text =
                 $"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
@@ -164,7 +170,9 @@ public partial class MainWindow
             { UseDepthLimit = false };
             // Pass the user-corrected board so ConnectAsync adopts it instead of
             // re-running recognition (which still misses the revealed king/general).
-            await session.ConnectAsync(target, geometry, result.ControllerRed, redToMove, pool, settings,
+            // The review window's flip choice is authoritative for calibration too.
+            var calibration = geometry with { RedAtTop = result.RedAtTop };
+            await session.ConnectAsync(target, calibration, result.ControllerRed, redToMove, pool, settings,
                 _externalPermissionLifetime.Token, correctedFen: result.Fen);
             _jieqiSession = session;
             // The review window's ControllerBox/TurnBox are the source of truth used by

@@ -62,6 +62,18 @@ public sealed record JieqiIdentityPool
         return text.Length == 0 ? "-" : text.ToString();
     }
 
+    /// <summary>
+    /// One side's remaining identities in pool order ("R2A2C2P5N2B2"), or "-" when empty.
+    /// A side is one token, so callers must not split <see cref="Serialize"/> on spaces
+    /// to read both sides — that produced a permanently empty black side in the review UI.
+    /// </summary>
+    public string SerializeSide(bool red)
+    {
+        var text = new StringBuilder();
+        Append(text, red ? Red : Black, red);
+        return text.Length == 0 ? "-" : text.ToString();
+    }
+
     private static void Append(StringBuilder text, int[] counts, bool uppercase)
     {
         for (var i = 0; i < counts.Length; i++)
@@ -155,7 +167,6 @@ public sealed class JieqiGame
     private int _ply;
     private int _initialHalfmoves;
     private int _initialFullmove = 1;
-    private bool _initialRedToMove = true;
 
     public JieqiGame() => LoadFen(InitialFen);
 
@@ -166,7 +177,20 @@ public sealed class JieqiGame
     public JieqiMove? LastMove => _positions[_ply].LastMove;
     public int Ply => _ply;
     public int TotalPly => _moves.Count;
-    public int FullmoveNumber => _initialFullmove + (_initialRedToMove ? _ply / 2 : (_ply + 1) / 2);
+    /// <summary>
+    /// Counts the plies that were made by black, so a manually corrected side to move
+    /// keeps the FEN move number truthful instead of assuming perfect alternation.
+    /// </summary>
+    public int FullmoveNumber
+    {
+        get
+        {
+            var blackMoves = 0;
+            for (var i = 0; i < _ply; i++)
+                if (!_positions[i].RedToMove) blackMoves++;
+            return _initialFullmove + blackMoves;
+        }
+    }
     public bool CanUndo => _ply > 0;
     public bool CanRedo => _ply < _moves.Count;
     public IReadOnlyList<JieqiMove> AppliedMoves => _moves.Take(_ply).ToArray();
@@ -174,6 +198,54 @@ public sealed class JieqiGame
     public string UciMoveList => string.Join(' ', _moves.Take(_ply).Select(m => m.Token));
 
     public void NewGame() => LoadFen(InitialFen);
+
+    /// <summary>
+    /// Corrects the side to move without discarding the confirmed move history.
+    /// The engine replays <c>StartFen</c> plus <see cref="UciMoveList"/>, and a dark
+    /// move's reveal token carries the mover's colour in its case. Flipping only the
+    /// current position would therefore desynchronise the engine, and flipping the
+    /// start position can invalidate moves whose colour no longer matches. This
+    /// re-derives the whole line from the flipped start and replays every token
+    /// through the normal legality rules; the correction is refused when the history
+    /// cannot stay consistent, rather than keeping a list that no longer replays.
+    /// </summary>
+    public bool TrySetSideToMove(bool redToMove, out string? problem)
+    {
+        problem = null;
+        if (RedToMove == redToMove) return true;
+        var fields = StartFen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length < 3)
+        {
+            problem = "当前局面没有可用的起始 FEN。";
+            return false;
+        }
+        // The side to move at ply N is the start side toggled once per ply. To make
+        // the CURRENT side red, the START side must therefore depend on the parity of
+        // the position being shown, not simply be copied from the request.
+        var startRed = _ply % 2 == 0 ? redToMove : !redToMove;
+        fields[1] = startRed ? "w" : "b";
+        var candidate = new JieqiGame();
+        try { candidate.LoadFen(string.Join(' ', fields)); }
+        catch (FormatException ex) { problem = "无法按新行棋方重建起始局面：" + ex.Message; return false; }
+        for (var i = 0; i < _moves.Count; i++)
+        {
+            if (candidate.TryMoveToken(_moves[i].Token, out _)) continue;
+            problem = $"第 {i + 1} 手 {_moves[i].Token} 在改判行棋方后不再合法，" +
+                "已保留原局面。请重新同步棋盘，而不是只改轮次。";
+            return false;
+        }
+        // The replayed line is authoritative: adopt its boards, pools, captures and
+        // counters wholesale so FEN, undo/redo and the engine replay all agree.
+        var ply = Math.Min(_ply, candidate._moves.Count);
+        _positions.Clear(); _positions.AddRange(candidate._positions);
+        _moves.Clear(); _moves.AddRange(candidate._moves);
+        _captures.Clear(); _captures.AddRange(candidate._captures);
+        StartFen = candidate.StartFen;
+        _initialHalfmoves = candidate._initialHalfmoves;
+        _initialFullmove = candidate._initialFullmove;
+        _ply = ply;
+        return true;
+    }
 
     /// <summary>
     /// Loads an AB-JChess FEN: <c>&lt;board&gt; &lt;w|b&gt; &lt;pool|-&gt; [halfmove] [fullmove]</c>.
@@ -219,7 +291,6 @@ public sealed class JieqiGame
                 throw new FormatException("身份池总数必须不少于该方面上的暗子数。");
 
         StartFen = NormalizeFen(fields);
-        _initialRedToMove = fields[1] == "w";
         _initialHalfmoves = halfmoves;
         _initialFullmove = fullmove;
         _moves.Clear();

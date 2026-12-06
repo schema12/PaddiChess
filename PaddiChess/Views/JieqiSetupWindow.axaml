@@ -16,6 +16,7 @@
         <Style Selector="Button"><Setter Property="Margin" Value="0,0,8,4"/><Setter Property="Padding" Value="10,7"/></Style>
       </WrapPanel.Styles>
       <Button x:Name="TurnButton" Content="当前轮到红方" ToolTip.Tip="点击切换揭棋局面行棋方"/>
+      <Button x:Name="FlipButton" Content="翻转视角" ToolTip.Tip="目标窗口红上黑下时翻转校对棋盘，避免镜像点错"/>
       <Button x:Name="DarkButton" Content="暗子（统一）" ToolTip.Tip="暗子只有一种；红黑由揭棋规则按坐标确定，无法唯一确定时拒识并进入人工核对"/>
       <TextBlock Text="轮到 / 控制器：" VerticalAlignment="Center" FontSize="12" Foreground="#65748A" Margin="0,0,6,4"/>
       <local:SafeComboBox x:Name="TurnBox" Width="130" Margin="0,0,8,4">

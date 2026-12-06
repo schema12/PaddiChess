@@ -12,23 +12,235 @@ concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  ZIG_VERSION: '0.13.0'
+
 jobs:
-  windows-recognition:
-    name: Windows · inference, takeover and native input
+  # Fast, deterministic rule/state/view-model tests. No Avalonia window, no ONNX,
+  # no window capture. Gives a signal in ~2 minutes and mirrors the group run by
+  # scripts/test-fast.sh for local iteration.
+  windows-fast:
+    name: Windows · rules, state and view models
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Install pinned native compiler
+      - name: Cache Zig toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
+      - name: Install pinned native compiler (Zig)
         shell: pwsh
         run: |
-          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile "$env:RUNNER_TEMP/zig.zip"
-          if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
-          Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
-          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-0.13.0" | Out-File -FilePath $env:GITHUB_PATH -Append
+          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
+          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
+            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
+          } else {
+            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
+            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
+            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
+          }
+          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Restore locked dependencies
+        shell: pwsh
+        run: |
+          dotnet restore PaddiChess.Tests/PaddiChess.Tests.csproj -p:RuntimeIdentifier=win-x64 --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Rules, state and view models
+        shell: pwsh
+        run: |
+          # Pure logic only. Every entry must run without a display, a model file,
+          # a native rule binary or an engine.
+          $classes = @(
+            'JieqiGameTests',
+            'JieqiSideToMoveTests',
+            'JieqiCaptureReconciliationTests',
+            'JieqiTakeoverViewModelTests',
+            'JieqiRecognitionMappingTests',
+            'JieqiBoardTrackerTests',
+            'JieqiSampleStoreTests',
+            'XiangqiTests',
+            'BoardVocabularyTests',
+            'PositionEditorStateTests',
+            'PositionSetupOrientationTests',
+            'CustomSetupOrientationTests',
+            'PieceLetteringTests',
+            'GameRecordInsightTests',
+            'GameRecordValidationTests',
+            'OpeningBookFormatTests',
+            'OpeningBookTests',
+            'PreferencesResilienceTests',
+            'AppDataMigrationTests',
+            'SessionArchitectureTests',
+            'ExternalTurnInferenceTests',
+            'ExternalCaptureGeometryTests',
+            'ExternalClickSequenceTests',
+            'ExternalObservationReaderTests',
+            'ControllerRepetitionClientTests',
+            'ExternalInputVerificationTests',
+            'ExternalGameCompletionTests',
+            'ExternalMissedMoveTests',
+            'ExternalHistoryStoreTests',
+            'ExternalBoardTests',
+            'AnimatedMoveConfirmationTests',
+            'TrackerLatencyTests'
+          )
+          $filter = ($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
+          dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore `
+            --filter $filter --logger "trx;LogFileName=windows-fast.trx" --results-directory artifacts/verification/windows-fast
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-fast-evidence
+          path: artifacts/verification/windows-fast
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Session, capture, input and headless-UI tests. These create real windows,
+  # timers and platform input on the runner, and are the group most likely to
+  # crash or hang a test host. Running them in their own job keeps a host failure
+  # from taking the rule or recognition results with it, and keeps the TRX,
+  # diag log and crash dumps attributable.
+  windows-sessions:
+    name: Windows · sessions, capture and headless UI
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PADDI_TEST_NATIVE_INPUT: '1'
+      # A crashed or hung test host writes a dump instead of disappearing.
+      DOTNET_DbgEnableMiniDump: '1'
+      DOTNET_DbgMiniDumpType: '4'
+      DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-%p.dmp'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache Zig toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
+      - name: Install pinned native compiler (Zig)
+        shell: pwsh
+        run: |
+          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
+          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
+            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
+          } else {
+            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
+            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
+            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
+          }
+          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Restore locked dependencies
+        shell: pwsh
+        run: |
+          dotnet restore PaddiChess.Tests/PaddiChess.Tests.csproj -p:RuntimeIdentifier=win-x64 --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Sessions, capture and headless UI
+        shell: pwsh
+        run: |
+          # ExternalSessionTests is a partial class: its BoardPlayback, blocked-input,
+          # editor and standard-opening files all share this type name.
+          $classes = @(
+            'ExternalSessionTests',
+            'ExternalPreflightTests',
+            'ExternalRoundLifecycleTests',
+            'ExternalWorkflowTests',
+            'ExternalInputErrorTests',
+            'ExternalPulsingSessionTests',
+            'ExternalAnimationSessionTests',
+            'ExternalAdjudicationSessionTests',
+            'ExternalHistorySessionTests',
+            'ExternalCaptureSessionTests',
+            'ExternalCaptureSetupTests',
+            'ExternalCaptureHeartbeatTests',
+            'ExternalTurnEvidenceTests',
+            'ExternalAutoSideTurnTests',
+            'ExternalAutoSideUiTests',
+            'ExternalAppearanceRecoveryTests',
+            'ExternalLiveSearchTests',
+            'ExternalLatencyTests',
+            'ExternalStartupLatencyTests',
+            'ExternalRecognitionTests',
+            'RecognitionRefreshTests',
+            'ExternalHistoryWindowTests',
+            'ExternalWorkspaceLayoutTests',
+            'FlatWorkspaceLayoutTests',
+            'ExternalTurnLayoutTests',
+            'PositionEditorInteractionTests',
+            'OpeningBookUiTests',
+            'WindowLifetimeTests',
+            'EnginePhaseUiTests',
+            'BundledEngineRuleUiTests',
+            'ControlThemeTests',
+            'EnginePluginTests',
+            'BundledEngineUpgradeTests',
+            'JieqiDarkPieceRenderTests',
+            'JieqiSessionLoopTests',
+            'WindowsCaptureIntegrationTests',
+            'X11DesktopTests',
+            'MacInputPreparationTests',
+            'VerificationStallTests',
+            'JieqiFixtureRecognitionTests'
+          )
+          $filter = ($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
+          # --blame-hang-timeout turns a deadlocked host into a named dump instead
+          # of a job that sits until the runner timeout.
+          dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore `
+            --filter $filter --blame-hang-timeout 12m `
+            --diag artifacts/verification/windows-sessions/diag.log `
+            --logger "trx;LogFileName=windows-sessions.trx" --results-directory artifacts/verification/windows-sessions
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-sessions-evidence
+          path: |
+            artifacts/verification/windows-sessions
+            ${{ runner.temp }}/crash-*.dmp
+            ${{ runner.temp }}/Sequence_*.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Inference and real recognition samples with a pinned CPU device. Kept as its
+  # own job so model/device problems stay separable from logic failures.
+  windows-recognition:
+    name: Windows · inference and real recognition samples
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PADDI_RECOGNITION_DEVICE: cpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache Zig toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
+      - name: Install pinned native compiler (Zig)
+        shell: pwsh
+        run: |
+          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
+          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
+            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
+          } else {
+            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
+            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
+            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
+          }
+          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Verify Windows runtime and real recognition samples
         shell: pwsh
         run: |
@@ -36,20 +248,69 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore --filter "FullyQualifiedName~InferenceRuntimeTests|FullyQualifiedName~InferenceModelTests|FullyQualifiedName~BoardClassifierTests|FullyQualifiedName~VerificationStallTests|FullyQualifiedName~MarkerRecognitionTests|FullyQualifiedName~BorderVerificationTests|FullyQualifiedName~OcrResumeTests" --logger "trx;LogFileName=windows-recognition.trx" --results-directory artifacts/verification/windows
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify complete Windows regression and owned native input
-        shell: pwsh
-        env:
-          PADDI_RECOGNITION_DEVICE: cpu
-          PADDI_TEST_NATIVE_INPUT: '1'
-        run: |
-          dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-build --no-restore --logger "trx;LogFileName=windows-regression.trx" --results-directory artifacts/verification/windows
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-recognition-evidence
           path: artifacts/verification/windows
+          if-no-files-found: warn
           retention-days: 14
+
+  # Authoritative complete run. It deliberately overlaps the focused jobs: a
+  # class missing from a focused list still runs here, so the split can never
+  # create a silent coverage gap.
+  windows-full:
+    name: Windows · complete regression
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PADDI_RECOGNITION_DEVICE: cpu
+      PADDI_TEST_NATIVE_INPUT: '1'
+      DOTNET_DbgEnableMiniDump: '1'
+      DOTNET_DbgMiniDumpType: '4'
+      DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-full-%p.dmp'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache Zig toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
+      - name: Install pinned native compiler (Zig)
+        shell: pwsh
+        run: |
+          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
+          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
+            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
+          } else {
+            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
+            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
+            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
+          }
+          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Verify complete Windows regression
+        shell: pwsh
+        run: |
+          dotnet restore PaddiChess.Tests/PaddiChess.Tests.csproj -p:RuntimeIdentifier=win-x64 --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore `
+            --diag artifacts/verification/windows-full/diag.log `
+            --logger "trx;LogFileName=windows-full.trx" --results-directory artifacts/verification/windows-full
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-full-evidence
+          path: |
+            artifacts/verification/windows-full
+            artifacts/ui/*.png
+            ${{ runner.temp }}/crash-full-*.dmp
+          if-no-files-found: warn
+          retention-days: 14
+
   macos-regression:
     name: macOS · locked dependencies and regression
     runs-on: macos-15
@@ -116,4 +377,5 @@ jobs:
         with:
           name: linux-regression-evidence
           path: artifacts/verification/**
+          if-no-files-found: warn
           retention-days: 14
