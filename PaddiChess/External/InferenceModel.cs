@@ -47,6 +47,16 @@ internal sealed class InferenceModel : IDisposable
         return model;
     }
 
+    /// <summary>
+    /// Opens a model that must stay on CPU for the whole process. Some exported
+    /// models (notably the jieqi Web16 Stage2 ONNX) produce silently wrong output
+    /// on a hardware execution provider while the CPU session is correct. With no
+    /// accelerators, PrepareCoreAsync can never swap _active after first success.
+    /// </summary>
+    internal static InferenceModel OpenCpu(string name, string path, int[] shape) =>
+        new(name, shape, () => new OrtRecognitionSession(path, shape),
+            () => Array.Empty<InferenceBackend>());
+
     internal Task PrepareAsync()
     {
         _gate.Wait();

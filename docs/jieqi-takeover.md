@@ -159,3 +159,20 @@ K 判成 `k`、把 k 判成 `C` 或空，置信度低——属**模型对当前�
 
 用户使用的模型位于 `F:\dev\beta_verify\jieqi-test\...\Assets\Recognition\web16\`，
 SHA256 = `618277a3...`，与验证模型一致，下载无误。
+
+### 决定性根因：Web16 被后台切换到硬件推理后端（2026-12-06 晚）
+
+同步 trace（`jieqi-capture-trace.log`）给出了决定性证据：成功与失败两次的
+`frameSha=B9C6A8C96347867A`、`pngBytes=716574`、窗口矩形、几何、`redTop` **逐字节完全相同**，
+但 uncertain 从 1/90 变成 90/90，result 从完整局面变成空将帅局面。输入相同而结果不同，
+证明不是"第二次用了加工过的图"。
+
+根因：`InferenceModel.Open` 会立即在后台 `PrepareAsync()`，把 `_active` 从 CPU session
+交换到探测到的硬件执行提供程序（DirectML/NPU）。Web16 Stage2 ONNX 在硬件后端上会
+**静默产生错误输出**（同输入全格低置信），而 CPU session 正确。第一次识别发生在后台
+交换之前所以正确；之后交换完成，所有识别都错。本地诊断跑得快，交换尚未发生，所以
+连续三次都正确——这也解释了为什么本地测不出来。
+
+修复：新增 `InferenceModel.OpenCpu`，不给模型任何 accelerators，`PrepareCoreAsync` 无法
+交换 `_active`；Web16 改用 OpenCpu，整个进程锁定 CPU。揭棋识别不依赖加速，CPU 推理
+耗时可接受，正确性优先。

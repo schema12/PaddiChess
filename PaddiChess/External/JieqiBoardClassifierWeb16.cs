@@ -39,7 +39,11 @@ public static class JieqiBoardClassifierWeb16
         using (var file = File.OpenRead(path))
             if (!Convert.ToHexString(SHA256.HashData(file)).Equals(ModelSha256, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("电脑版揭棋模型校验失败，请重新安装完整客户端。");
-        return InferenceModel.Open("电脑版揭棋模型", path, [1, 3, 315, 280]);
+        // Web16 Stage2 is validated on CPU only. The background accelerator swap
+        // used by the ordinary model produced silently wrong output here (same bytes,
+        // same geometry: first call correct, later calls all-low-confidence), so this
+        // model is pinned to CPU for the whole process.
+        return InferenceModel.OpenCpu("电脑版揭棋模型", path, [1, 3, 315, 280]);
     });
 
     public static string ModelName => "jieqi_web16_stage2 (epoch 12, ONNX)";
