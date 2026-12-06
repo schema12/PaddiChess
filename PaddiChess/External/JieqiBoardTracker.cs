@@ -185,11 +185,23 @@ public sealed class JieqiBoardTracker
             // kings and every previously confirmed reveal across incremental steps.
             board[i / 9, i % 9] = game.Board[i / 9, i % 9];
         }
-        // Changed squares that the read flagged uncertain cannot be resolved; they
-        // still block the match (never guess an identity for a real change).
+        // Changed squares that the read flagged uncertain normally block the match.
+        // Exception: for a just-submitted pending move, the destination square IS the
+        // reveal of a face-down piece. Its identity is decided by which legal successor
+        // explains the whole board (ExpectedBoard already checks colour and pool), not
+        // by a single-cell softmax. Rejecting it here made every dark move pause at
+        // "发生变化的格子尚不能确定" even though the rules could resolve it uniquely.
+        HashSet<int> pendingDestinations = [];
+        if (pendingBaseMove is { Length: >= 4 } &&
+            Square.TryParseUci(pendingBaseMove[2..], out var pendingTo))
+            pendingDestinations.Add(pendingTo.Rank * 9 + pendingTo.File);
         foreach (var square in observed.Uncertain)
-            if (changed.Contains(square.Rank * 9 + square.File))
-                remaining.Add(square);
+        {
+            var index = square.Rank * 9 + square.File;
+            if (!changed.Contains(index)) continue;
+            if (pendingDestinations.Contains(index)) continue; // rules decide the reveal
+            remaining.Add(square);
+        }
 
         var problem = JieqiBoardClassifier.ValidateBoard(board);
         var reconciled = new JieqiRead(JieqiBoardClassifier.BoardFen(board), remaining,

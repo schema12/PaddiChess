@@ -176,3 +176,14 @@ SHA256 = `618277a3...`，与验证模型一致，下载无误。
 修复：新增 `InferenceModel.OpenCpu`，不给模型任何 accelerators，`PrepareCoreAsync` 无法
 交换 `_active`；Web16 改用 OpenCpu，整个进程锁定 CPU。揭棋识别不依赖加速，CPU 推理
 耗时可接受，正确性优先。
+
+### 连续接管第二步失败：pending 暗子揭示被低置信误拦（2026-12-06 深夜）
+
+trace 显示：`发送着法 a3a4` 后识别读到目标格 `C`（揭示身份），但该格被标为低置信，
+`MatchRecognizedPosition` 以 `changed-uncertain` 直接暂停。根因是把"单格 softmax 置信度"
+当成了暗子揭示身份的判据；实际上暗子移动后的揭示身份应由"哪个合法后继能解释整盘变化"
+决定，`ExpectedBoard` 已经校验了颜色与身份池。
+
+修复：当变化的格子是本次 pending 着法的目标格（即揭示格）时，即使低置信也不加入
+`remaining`，交给规则匹配裁决。新增 `PendingDarkMove_ResolvesRevealDespiteLowConfidenceAtDestination`
+覆盖此场景。揭棋测试 104/104，快速组 289 通过。

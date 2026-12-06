@@ -343,6 +343,27 @@ public class JieqiBoardTrackerTests
     }
 
     [Fact]
+    public void PendingDarkMove_ResolvesRevealDespiteLowConfidenceAtDestination()
+    {
+        // Real failure: after sending a dark move a3a4, Web16 read the destination
+        // as the revealed piece but flagged it low-confidence, and every step paused
+        // with "发生变化的格子尚不能确定" even though the rules uniquely resolved it.
+        var game = GameOf(StartFen); // black to move, dark pawn at a6 (square 0,3)
+        var tracker = new JieqiBoardTracker(
+            BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
+        var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
+        var read = ReadOf(RevealFen) with { Uncertain = [new Square(0, 4)] }; // a5 destination
+
+        // The destination is low-confidence but it is the reveal of our pending move;
+        // ExpectedBoard checks that 'r' is colour-correct and still in the pool.
+        var position = tracker.MatchRecognizedPosition(read, game, frame, pendingBaseMove: "a6a5");
+        Assert.True(position.Recognized, position.Message + " | " + position.Diagnostics);
+        var move = Assert.Single(position.Moves);
+        Assert.Equal('r', move.RevealedIdentity);
+        Assert.Equal("a6a5", move.From.Uci + move.To.Uci);
+    }
+
+    [Fact]
     public void UnchangedBoard_MatchesAsWaiting()
     {
         var game = GameOf(StartFen);
