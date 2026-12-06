@@ -343,71 +343,54 @@ public class JieqiBoardTrackerTests
     }
 
     [Fact]
-    public void PendingDarkMove_ResolvesRevealDespiteLowConfidenceAtDestination()
+    public void PendingDarkMove_UncertainRevealIsNotTakenFromTheRules()
     {
-        // Real failure: after sending a dark move a3a4, Web16 read the destination
-        // as the revealed piece but flagged it low-confidence, and every step paused
-        // with "发生变化的格子尚不能确定" even though the rules uniquely resolved it.
+        // The identity a face-down piece turned up with exists only on the screen. A read
+        // that is unsure about the arrival square leaves the frame undecided — for a
+        // submitted move just as much as for an opponent's — and names the cell, so the
+        // session can read it again, ask a second reader, or ask the user about that cell.
         var game = GameOf(StartFen); // black to move, dark pawn at a6 (square 0,3)
         var tracker = new JieqiBoardTracker(
             BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
         var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
         var read = ReadOf(RevealFen) with { Uncertain = [new Square(0, 4)] }; // a5 destination
 
-        // The destination is low-confidence but it is the reveal of our pending move;
-        // ExpectedBoard checks that 'r' is colour-correct and still in the pool.
         var position = tracker.MatchRecognizedPosition(read, game, frame, pendingBaseMove: "a6a5");
-        Assert.True(position.Recognized, position.Message + " | " + position.Diagnostics);
-        var move = Assert.Single(position.Moves);
+        Assert.False(position.Recognized);
+        Assert.Equal(new[] { new Square(0, 4) }, position.Unresolved);
+        Assert.Contains("changed-uncertain", position.Diagnostics);
+        Assert.Contains("unresolved=a5", position.Diagnostics);
+
+        // The same frame once that cell is read with confidence carries the whole move.
+        var resolved = tracker.MatchRecognizedPosition(ReadOf(RevealFen), game, frame, pendingBaseMove: "a6a5");
+        var move = Assert.Single(resolved.Moves);
         Assert.Equal('r', move.RevealedIdentity);
         Assert.Equal("a6a5", move.From.Uci + move.To.Uci);
     }
 
     [Fact]
-    public void VanishedPieceNoise_IsIgnoredInsteadOfPausing()
+    public void MidAnimationFrame_IsNotAStatementAboutTheBoard()
     {
-        // Live case: after our first move the read showed a dark piece simply
-        // disappear (cursor/highlight/partial paint) with no piece appearing
-        // anywhere. That is not a legal move; treating it as one paused every
-        // session. It must be ignored so the next settled frame can decide.
+        // The piece has left its square and has not arrived anywhere: what a landing
+        // animation looks like. No rule decides whether that is noise or a move — neither
+        // the pixel scorer nor the identity read recognizes it, so the session keeps
+        // looking instead of recording a move or dismissing the change.
         var game = GameOf(StartFen);
         var tracker = new JieqiBoardTracker(
             BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
         var board = ParseBoard(StartFen.Split(' ')[0]);
-        board[3, 0] = '\0'; // a6 dark vanishes, nothing appears
-        var read = new JieqiRead(JieqiBoardClassifier.BoardFen(board), [], 0, null, [],
-            Enumerable.Repeat(0.99, 90).ToArray(), false);
-        // The frame reflects the vanished square so reconciliation cannot restore
-        // it from the baseline; this is the real "piece disappeared on screen" case.
+        board[3, 0] = '\0'; // a6 dark leaves, nothing has appeared yet
         var frame = BoardObservation.Read(RenderBoard(board), Geometry());
-
-        var position = tracker.MatchRecognizedPosition(read, game, frame);
-        Assert.True(position.Recognized, position.Message);
-        Assert.Empty(position.Moves);
-        Assert.Contains("vanished-piece-noise", position.Diagnostics);
-    }
-
-    [Fact]
-    public void RealCapture_IsNotMistakenForVanishedPieceNoise()
-    {
-        // A genuine capture also removes a piece, but the capturing piece appears
-        // on the board; the noise guard must not swallow it.
-        var game = GameOf(StartFen);
-        var board = ParseBoard(StartFen.Split(' ')[0]);
-        board[3, 0] = '\0'; // black a6 dark vanishes
-        board[6, 0] = 'P';  // red a4 dark reveals as P at a6 (appeared cell)
         var read = new JieqiRead(JieqiBoardClassifier.BoardFen(board), [], 0, null, [],
             Enumerable.Repeat(0.99, 90).ToArray(), false);
-        var frame = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
-        var position = trackerlessMatch(game, read, frame);
-        Assert.DoesNotContain("vanished-piece-noise", position.Diagnostics);
+
+        Assert.False(tracker.Match(frame, game).Recognized);
+        var position = tracker.MatchRecognizedPosition(read, game, frame);
+        Assert.False(position.Recognized);
+        Assert.Empty(position.Moves);
+        Assert.Contains("no-legal-successor", position.Diagnostics);
     }
 
-    private static JieqiPositionMatch trackerlessMatch(JieqiGame game, JieqiRead read, BoardObservation frame)
-    {
-        var tracker = new JieqiBoardTracker(frame, game);
-        return tracker.MatchRecognizedPosition(read, game, frame);
-    }
 
     [Fact]
     public void UnchangedBoard_MatchesAsWaiting()

@@ -163,7 +163,8 @@ public static class JieqiBoardClassifier
         return new JieqiRead(BoardFen(board), uncertain.OrderBy(s => s.Rank * 9 + s.File).ToArray(),
             1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(0).Min(), problem,
             darks.OrderBy(s => s.Rank * 9 + s.File).ToArray(), prediction.Confidence,
-            prediction.RedAtTop, rejectedDarks.OrderBy(s => s.Rank * 9 + s.File).ToArray());
+            prediction.RedAtTop, rejectedDarks.OrderBy(s => s.Rank * 9 + s.File).ToArray())
+        { ClassProbabilities = prediction.AllProbabilities };
     }
 
     /// <summary>Maps a raw model prediction onto a jieqi board with dark-piece routing.</summary>
@@ -308,6 +309,25 @@ public sealed record JieqiRead(
     /// <summary>Web16 dark cells that the rule engine could not uniquely assign to a side.</summary>
     public IReadOnlyList<Square> Rejected => RejectedDarks ?? [];
     public bool Confident => Uncertain.Count == 0 && Problem == null;
+
+    /// <summary>
+    /// Per-cell distribution over ".xKABNRCPkabnrcp" when the reader kept it. Position
+    /// matching never reads it; it only lets an independent second opinion confirm an
+    /// identity the whole-board model itself had as a leading choice.
+    /// </summary>
+    public IReadOnlyList<double[]>? ClassProbabilities { get; init; }
+
+    /// <summary>The same read with one cell replaced by an independently confirmed
+    /// identity, which is no longer undecided.</summary>
+    public JieqiRead WithPiece(Square square, char piece)
+    {
+        var board = ToBoard();
+        board[square.Rank, square.File] = piece;
+        return new JieqiRead(JieqiBoardClassifier.BoardFen(board),
+            Uncertain.Where(s => s.Rank != square.Rank || s.File != square.File).ToArray(),
+            Error, JieqiBoardClassifier.ValidateBoard(board), Darks, Confidence, RedAtTop, RejectedDarks)
+        { ClassProbabilities = ClassProbabilities };
+    }
 
     public char[,] ToBoard()
     {

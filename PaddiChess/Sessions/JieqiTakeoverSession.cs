@@ -22,24 +22,38 @@ public enum JieqiPhase
 /// </summary>
 public sealed record JieqiSessionEvent(DateTime Time, string Kind, string Detail);
 
+/// <summary>A recorded line: the position it started from and every move confirmed since.</summary>
+public sealed record JieqiMoveLine(string StartFen, string MoveTokens);
+
 /// <summary>
 /// Drives the jieqi external takeover loop: observe the target window, reconcile the
 /// player-known <see cref="JieqiGame"/>, ask the AB-JChess engine for a move on the
 /// controller's turn, submit it through the platform input, and confirm what actually
-/// happened with a full recognition read before continuing. Every uncertain step pauses
-/// instead of guessing; a dark move's revealed identity always comes from the screen.
+/// happened with a full recognition read before continuing.
+/// <para>
+/// Observation follows the ordinary client's loop through <see cref="BoardChangeConfirmation"/>:
+/// every frame is exactly one of "nothing changed", "not understood yet" or "a confirmed
+/// move". A frame that is not understood — a landing animation, a reveal effect, a cell the
+/// model cannot read — leaves the position, the tracker and the engine untouched and is
+/// looked at again; it is never treated as an error and never reported as "no change".
+/// Pixels decide first; a full identity read is added on a settled frame and has the last
+/// word, exactly as in the ordinary tracker. Only jieqi's own parts differ: its legal
+/// successors, and the identity a face-down piece turns up with, which is read from the
+/// screen or left open until the player names it.
+/// </para>
 /// </summary>
-
 public sealed class JieqiTakeoverSession : IAsyncDisposable
 {
     private readonly IExternalDesktop _desktop;
     private readonly IJieqiEngine _engine;
     private readonly JieqiHistoryStore? _history;
     private readonly object _gate = new();
-    private readonly ExternalMoveConfirmation _moves = new();
     private readonly ExternalInputRetry _inputRetry = new();
+    private readonly BoardChangeConfirmation _changes = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly Func<CapturedPixels, CancellationToken, Task<JieqiRead>> _read;
+    private readonly GlyphReader _glyph;
+    private ExternalObservationReader? _reader;
     private JieqiGame _game = new();
     private JieqiBoardTracker? _tracker;
     private BoardCalibration? _calibration;
@@ -47,24 +61,66 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private BoardObservation? _lastStable;
     private ExternalFrame? _lastFrame;
     private string? _pendingBaseMove;
-    private DateTime _pendingSince;
     private Square _pendingFrom;
+    /// <summary>The frame the input was verified against, before it was sent. Selection
+    /// evidence is measured against this one frame for every retry, as in the ordinary loop.</summary>
     private BoardObservation? _pendingFrame;
+    private TimeSpan _pendingSentAt;
     private bool _terminalConfirmed;
     private EngineSettings _settings = new(20, 1, 64, 3, 40);
     private bool _controllerRed = true;
     private CancellationTokenSource? _loopCts;
+    // One full read per distinct frame: what the identity read said about the frame last
+    // reconciled, so a static board is not read again on every poll.
+    private ExternalFrame? _readFrame;
+    private BoardObservation? _readObservation;
+    private JieqiRead? _readResult;
+    private IdentityAnswer? _identityAnswer;
+    private string? _diagnosis;
+    private Unresolved? _unresolved;
+    private PreparedDecision? _prepared;
+
+    /// <summary>How long a change gets to resolve on its own before a full read is paid for
+    /// (the ordinary loop starts its background re-recognition after 500 ms).</summary>
+    public TimeSpan IdentityRouteDelay { get; set; } = TimeSpan.FromMilliseconds(500);
+    /// <summary>How long the identity of a changed cell may stay unreadable before the
+    /// player is asked about exactly those cells.</summary>
+    public TimeSpan RevealIdentityGrace { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>How long a change may wait without becoming a position before the player is
+    /// asked to look at the board.</summary>
+    public TimeSpan UnexplainedChangeGrace { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>How long a submitted move may stay unseen on the board before the loop stops
+    /// rather than click again.</summary>
+    public TimeSpan PendingInputLimit { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>Changed cells no reader could name, with what the readers saw.</summary>
+    private sealed record Unresolved(IReadOnlyList<Square> Cells, TimeSpan Since, string Evidence);
+    private sealed record PreparedDecision(string Fen, string History, string Move);
+    /// <summary>What the identity read stated about one frame, and the jieqi moves it
+    /// resolved when those were moves.</summary>
+    private sealed record IdentityAnswer(BoardObservation Observation, BoardMatch Match, IReadOnlyList<JieqiMove> Moves);
+    /// <summary>One identity read: the read, what it reconciles to, the cells an independent
+    /// second reader named, and what both readers saw on the cells put to it.</summary>
+    private sealed record Recognition(JieqiRead Read, JieqiPositionMatch Position,
+        IReadOnlyList<(Square Cell, char Identity)> Named, string? Evidence);
+    /// <summary>A second opinion is asked about a small number of cells; a screen that
+    /// cannot say more than that is not resolved by guessing at scale.</summary>
+    private const int SecondOpinionLimit = 2;
 
     public JieqiPhase Phase { get; private set; } = JieqiPhase.Idle;
     public string Status { get; private set; } = "";
     public string? BestMove { get; private set; }
     public string? LastCommitted { get; private set; }
-    public IReadOnlyList<JieqiSessionEvent> Events => _events;
+    /// <summary>A snapshot: the loop appends on its own thread while the view reads.</summary>
+    public IReadOnlyList<JieqiSessionEvent> Events { get { lock (_gate) return _events.ToArray(); } }
     private readonly List<JieqiSessionEvent> _events = [];
     public JieqiGame Game => _game;
     public bool ControllerRed => _controllerRed;
     public BoardCalibration? Calibration => _calibration;
     public ExternalWindow? Target => _target;
+    /// <summary>The line recorded so far. Pass it to <see cref="ConnectAsync"/> when the board
+    /// is corrected mid-game so the history is continued rather than restarted.</summary>
+    public JieqiMoveLine Line => new(_game.StartFen, _game.UciMoveList);
 
     public event Action<JieqiPhase, string>? PhaseChanged;
     public event Action? StateChanged;
@@ -72,7 +128,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public JieqiTakeoverSession(IExternalDesktop desktop, IJieqiEngine engine,
         Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null,
         bool useV2Model = false, bool rescueDarks = false, bool useWeb16Model = false,
-        JieqiHistoryStore? history = null)
+        JieqiHistoryStore? history = null, GlyphReader? glyphReader = null)
     {
         _desktop = desktop;
         _engine = engine;
@@ -84,6 +140,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             : useV2Model
                 ? JieqiBoardClassifier.ReadV2Async(pixels, _calibration!, false, rescueDarks, ct)
                 : JieqiBoardClassifier.ReadAsync(pixels, _calibration!, false, ct));
+        // The independent second opinion for a cell the model cannot decide is the original
+        // client's per-cell OCR. Tests supply their own, or none.
+        _glyph = glyphReader ?? (useWeb16Model ? JieqiRevealIdentity.Ocr : JieqiRevealIdentity.None);
     }
 
     private void SetPhase(JieqiPhase phase, string status)
@@ -92,6 +151,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Status = status;
         Log(phase.ToString(), status);
         PhaseChanged?.Invoke(phase, status);
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>Reports what the loop is waiting for without changing the phase. Logged once
+    /// per distinct text, so a pending state is visible and does not flood the record; the
+    /// record also keeps the diagnosis, which is too long for the status line.</summary>
+    private void Report(string status, string? diagnosis = null)
+    {
+        if (Status == status) return;
+        Status = status;
+        Log("pending", diagnosis is null ? status : status + " | " + diagnosis);
         StateChanged?.Invoke();
     }
 
@@ -105,6 +175,16 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             DateTimeOffset.Now, kind, detail, _game.Ply, _game.CurrentFen(), _game.LastMove?.Token));
     }
 
+    /// <summary>Forgets everything that was observed or decided about the previous position.</summary>
+    private void ResetObservation()
+    {
+        _changes.Reset();
+        _readFrame = null; _readObservation = null; _readResult = null; _identityAnswer = null; _diagnosis = null;
+        _unresolved = null; _prepared = null;
+        _pendingBaseMove = null; _pendingFrame = null;
+        _inputRetry.Invalidate();
+    }
+
     /// <summary>
     /// Reads the connected board once and installs the player-known state. The caller
     /// supplies the user-confirmed identity pool (already reconciled with on-board
@@ -112,10 +192,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// When <paramref name="correctedFen"/> is supplied (from the review window), the
     /// user-corrected board is authoritative: it replaces the fresh recognition result
     /// so manual fixes such as the revealed king/general are not discarded.
+    /// With <paramref name="continueFrom"/>, the corrected board continues that recorded
+    /// line when it shows the same position, that position plus one move, or that move
+    /// and the reply it provoked — what the screen could not finish reading. A correction
+    /// therefore completes the history instead of restarting the game from the board.
     /// </summary>
     public async Task<JieqiRead> ConnectAsync(ExternalWindow target, BoardCalibration calibration,
         bool controllerRed, bool redToMove, JieqiIdentityPool pool, EngineSettings settings, CancellationToken ct,
-        string? correctedFen = null)
+        string? correctedFen = null, JieqiMoveLine? continueFrom = null)
     {
         _target = target;
         _calibration = calibration;
@@ -127,40 +211,99 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
         // The review window already produced a user-confirmed board. Adopt it instead of
         // re-using the raw recognition, which may still be missing the revealed K/k.
-        if (correctedFen is not null)
+        var boardField = correctedFen?.Split(' ')[0] ?? read.BoardFen;
+        var board = new JieqiRead(boardField, [], 0, null, [], new double[90], false).ToBoard();
+        if (JieqiBoardClassifier.ValidateBoard(board) is { } problem)
+            throw new InvalidOperationException(correctedFen is not null
+                ? $"校对后的揭棋局面无效：{problem}" : $"识别的揭棋局面无效：{problem}（请在校对窗口修正后重试）");
+
+        var game = new JieqiGame();
+        var continued = false;
+        var sideNote = "";
+        IReadOnlyList<JieqiMove> completed = [];
+        if (correctedFen is not null && continueFrom is { } line &&
+            TryContinueLine(line, board, out var resumed, out completed))
         {
-            var correctedBoardField = correctedFen.Split(' ')[0];
-            var correctedBoard = new JieqiRead(correctedBoardField, [], 0, null, [], new double[90], false).ToBoard();
-            if (JieqiBoardClassifier.ValidateBoard(correctedBoard) is { } correctedProblem)
-                throw new InvalidOperationException($"校对后的揭棋局面无效：{correctedProblem}");
-            read = read with { BoardFen = correctedBoardField, Problem = null };
+            game = resumed; continued = true;
+            // Who moves next follows from the moves that were confirmed. A different
+            // choice in the review window is reported, not allowed to discard the line.
+            sideNote = game.RedToMove == redToMove ? ""
+                : $"；按棋谱应为{(game.RedToMove ? "红" : "黑")}方行棋（校对窗口选的是{(redToMove ? "红" : "黑")}方）";
+            Log("continue", (completed.Count == 0
+                    ? $"已接续之前的棋谱（{game.TotalPly} 手）"
+                    : completed.Count == 1
+                        ? $"校对补全了画面读不出的一手，已接续棋谱：{game.UciMoveList}"
+                        : $"校对补全了画面读不出的 {completed.Count} 手（含对方应手），已接续棋谱：{game.UciMoveList}")
+                + sideNote);
         }
-
-        if (read.Problem is not null)
-            throw new InvalidOperationException($"识别的揭棋局面无效：{read.Problem}（请在校对窗口修正后重试）");
-
-        var board = read.ToBoard();
-        _game = new JieqiGame();
-        var darkCounts = (JieqiGame.CountDark(board, true), JieqiGame.CountDark(board, false));
-        foreach (var red in new[] { true, false })
-            if (pool.Total(red) < (red ? darkCounts.Item1 : darkCounts.Item2))
-                throw new InvalidOperationException("身份池总数少于棋盘上的暗子数量，请先在校对界面补正。");
-        var fen = $"{JieqiBoardClassifier.BoardFen(board)} {(redToMove ? 'w' : 'b')} {pool.Serialize()} 0 1";
-        _game.LoadFen(fen);
+        else
+        {
+            if (correctedFen is not null)
+                read = read with { BoardFen = boardField, Problem = null };
+            var darkCounts = (JieqiGame.CountDark(board, true), JieqiGame.CountDark(board, false));
+            foreach (var red in new[] { true, false })
+                if (pool.Total(red) < (red ? darkCounts.Item1 : darkCounts.Item2))
+                    throw new InvalidOperationException("身份池总数少于棋盘上的暗子数量，请先在校对界面补正。");
+            game.LoadFen($"{JieqiBoardClassifier.BoardFen(board)} {(redToMove ? 'w' : 'b')} {pool.Serialize()} 0 1");
+        }
+        _game = game;
         _lastStable = BoardObservation.Read(frame, calibration);
         _tracker = new JieqiBoardTracker(_lastStable, _game);
-        _pendingBaseMove = null;
-        SetPhase(JieqiPhase.Connected, $"已连接：暗子 红{darkCounts.Item1}/黑{darkCounts.Item2}，待确认格 {read.Uncertain.Count}");
+        _reader = new ExternalObservationReader(calibration);
+        _lastFrame = frame;
+        ResetObservation();
+        var dark = (JieqiGame.CountDark(board, true), JieqiGame.CountDark(board, false));
+        SetPhase(JieqiPhase.Connected, $"已连接：暗子 红{dark.Item1}/黑{dark.Item2}，待确认格 {read.Uncertain.Count}" +
+            (continued ? $"；已接续 {game.TotalPly} 手棋谱" : "") + sideNote);
         return read;
     }
 
-    /// <summary>Applies a user correction from the setup/manual editor and rebuilds the tracker.</summary>
+    /// <summary>
+    /// Whether a corrected board continues a recorded line: it shows the line's final
+    /// position, that position plus exactly one legal move, or that move and exactly one
+    /// reply to it. Nothing else qualifies — a board that differs any other way is a
+    /// different game and must start a new record. The completed moves take a face-down
+    /// mover's identity from the corrected board; the rules supply none. Who moves next is
+    /// the line's own: it follows from the moves that were confirmed.
+    /// </summary>
+    public static bool TryContinueLine(JieqiMoveLine line, char[,] corrected,
+        out JieqiGame game, out IReadOnlyList<JieqiMove> completed)
+    {
+        game = new JieqiGame();
+        completed = [];
+        try
+        {
+            game.LoadFen(line.StartFen);
+            foreach (var token in line.MoveTokens.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                if (!game.TryMoveToken(token, out _)) return false;
+        }
+        catch (FormatException) { return false; }
+        if (SameBoard(game.Board, corrected)) return true;
+        if (JieqiBoardTracker.LinesTo(game, corrected) is not { Count: 1 } lines) return false;
+        foreach (var move in lines[0])
+            if (!game.TryMove(move.From, move.To,
+                    move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
+                    move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out _)) return false;
+        completed = lines[0];
+        return true;
+    }
+
+    private static bool SameBoard(char[,] a, char[,] b)
+    {
+        for (var r = 0; r < 10; r++) for (var f = 0; f < 9; f++)
+            if (a[r, f] != b[r, f]) return false;
+        return true;
+    }
+
+    /// <summary>Replaces the confirmed position with a user-edited one. The line restarts
+    /// from the edited board; use <see cref="ConnectAsync"/> with <see cref="Line"/> to
+    /// correct a board while keeping the recorded moves.</summary>
     public void AdoptCorrectedState(string jieqiFen, bool redToMove, BoardObservation frame)
     {
         _game.LoadFen(jieqiFen);
         _lastStable = frame;
         _tracker = new JieqiBoardTracker(frame, _game);
-        _pendingBaseMove = null;
+        ResetObservation();
         Log("correct", $"采用人工局面 {jieqiFen}");
         StateChanged?.Invoke();
     }
@@ -183,7 +326,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return false;
         }
         _tracker = new JieqiBoardTracker(_lastStable, _game);
-        _pendingBaseMove = null;
+        ResetObservation();
         SetPhase(JieqiPhase.Observing, redToMove ? "轮到红方" : "轮到黑方");
         Log("turn", redToMove ? "轮到红方" : "轮到黑方");
         StateChanged?.Invoke();
@@ -198,6 +341,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public void SetControllerSide(bool controllerRed)
     {
         _controllerRed = controllerRed;
+        // A decision belongs to the side that asked for it.
+        _prepared = null;
         SetPhase(JieqiPhase.Observing, controllerRed ? "接管红方" : "接管黑方");
         Log("side", controllerRed ? "接管红方" : "接管黑方");
         StateChanged?.Invoke();
@@ -236,13 +381,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
     private async Task<StepResult> StepAsync(CancellationToken ct)
     {
-        // A submitted move must be observed on the board; when it never appears, pause
-        // instead of blindly resending clicks.
-        if (_pendingBaseMove is not null && DateTime.Now - _pendingSince > TimeSpan.FromSeconds(20))
-        {
-            SetPhase(JieqiPhase.PausedVerification, "已发送的着法长时间未得到棋盘确认，已暂停以避免重复点击。");
-            return StepResult.Paused;
-        }
         var frame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
         // A backing-scale change is invisible to the board; a real resize moves the
         // grid and must be re-located. The ordinary path does this on every frame.
@@ -262,125 +400,63 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.Paused;
         }
         _lastFrame = frame;
-        var observation = BoardObservation.Read(frame, _calibration!);
-        var game = _game;
+        var observation = await _reader!.ReadAsync(frame, ct).ConfigureAwait(false);
 
-        bool needsVerify = false;
+        // 1. What does this frame mean? Nothing changed / not understood yet / a confirmed move.
+        var change = await ObserveAsync(frame, observation, ct).ConfigureAwait(false);
+        if (change.State == BoardChangeState.Confirmed)
+            return Commit(change, observation);
+
+        if (change.State == BoardChangeState.Pending)
+        {
+            // Waiting is the normal state while a move lands or a reveal plays. The loop
+            // only stops when waiting cannot help: an identity the screen will not give,
+            // a change that is nothing legal, or a picture that never comes to rest.
+            if (_unresolved is { } open && _clock.Elapsed - open.Since >= RevealIdentityGrace)
+            {
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份无法确认（{open.Evidence}）。\n" +
+                    "未猜测身份，棋谱保持到上一手。请点击「重新定位」，在校对窗口核对这几格后确认；" +
+                    "已记录的棋谱会保留并接续（对方若已应手，照当前画面核对即可）。");
+                return StepResult.Paused;
+            }
+            if (_pendingBaseMove is null && _unresolved is null &&
+                _changes.PendingSince is { } since && _clock.Elapsed - since >= UnexplainedChangeGrace)
+            {
+                SetPhase(JieqiPhase.PausedAmbiguity, change.Settled
+                    ? $"棋盘上的变化持续 {UnexplainedChangeGrace.TotalSeconds:F0} 秒无法对应合法揭棋着法：{change.Match.Message}。\n" +
+                      "已记录的局面未改动。请点击「重新定位」核对棋盘后继续。"
+                    : $"画面持续变化已超过 {UnexplainedChangeGrace.TotalSeconds:F0} 秒，无法确认棋盘状态。\n" +
+                      "已记录的局面未改动。请检查目标窗口是否有动画、弹窗或遮挡，处理后点击「重新定位」。");
+                return StepResult.Paused;
+            }
+            Report(PendingStatus(change), _unresolved is { } pendingCells ? pendingCells.Evidence : _diagnosis);
+        }
+        // A board understood to be unchanged has no unread cell.
+        else if (change.State == BoardChangeState.NoChange) _unresolved = null;
+
+        // 2. Our own submitted move may be sitting selected at its source. Resending ONLY
+        //    its destination is safe once an independent read shows nothing else happened.
         if (_pendingBaseMove is not null)
         {
-            // A click that did not register leaves the source selected. That is the
-            // one condition under which resending ONLY the destination is safe, and
-            // it must be paired with an independent full read of the unchanged board.
-            needsVerify = _inputRetry.ObserveUnchanged(_clock.Elapsed) &&
-                ExternalInputRetry.HasSelectionEvidence(
-                    _pendingFrame ?? observation, observation, _pendingFrom);
-            if (needsVerify)
+            if (await TryCompleteSubmissionAsync(frame, change, observation, ct).ConfigureAwait(false))
+                return StepResult.Progressed;
+            if (_clock.Elapsed - _pendingSentAt > PendingInputLimit)
             {
-                var retryPixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-                var retryRead = await _read(retryPixels, ct).ConfigureAwait(false);
-                var retryMatch = _tracker!.MatchRecognizedPosition(retryRead, game, observation, _pendingBaseMove);
-                if (!retryMatch.Recognized || retryMatch.Moves.Count != 0)
-                    needsVerify = false; // something changed; do not retry blindly
+                SetPhase(JieqiPhase.PausedVerification,
+                    $"已发送的着法 {_pendingBaseMove} 在 {PendingInputLimit.TotalSeconds:F0} 秒内未得到棋盘确认，" +
+                    "已暂停以避免重复点击。\n棋谱已保留。若目标窗口未响应，请点击「重新定位」后继续。");
+                return StepResult.Paused;
             }
+            if (change.State == BoardChangeState.NoChange)
+                Report(PendingStatus(change));
         }
 
-        // 1. Reconcile the board with the player-known state. A matched change needs two
-        //    settled observations before anything is committed (animation protection).
-        var match = _tracker!.Match(observation, game, _pendingBaseMove);
-        if (match.Recognized && match.Moves.Count > 0)
-        {
-            if (!_moves.Observe(match, observation, _clock.Elapsed, _pendingBaseMove))
-                return StepResult.WaitForFrame;
-            var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-            var read = await _read(pixels, ct).ConfigureAwait(false);
-            var position = _tracker.MatchRecognizedPosition(read, game, observation, _pendingBaseMove);
-            if (!position.Recognized)
-            {
-                _moves.Reset();
-                // Surface the concrete reason (base FEN / read FEN / changed cells /
-                // candidate count), not just "cannot confirm", in both the event log
-                // and the visible status so a field failure is diagnosable.
-                var reason = $"走棋变化无法确认：{position.Message}";
-                Log("match-failed", reason + " | " + position.Diagnostics);
-                SetPhase(JieqiPhase.PausedAmbiguity, reason + Environment.NewLine + position.Diagnostics);
-                return StepResult.Paused;
-            }
-            var move = position.Moves[0];
-            if (_pendingBaseMove is not null)
-            {
-                // Only our own submitted move may complete a pending input.
-                if (move.From.Uci + move.To.Uci != _pendingBaseMove)
-                {
-                    _moves.Reset();
-                    SetPhase(JieqiPhase.PausedVerification, "待确认输入期间出现了其他变化，请人工核对棋盘。");
-                    return StepResult.Paused;
-                }
-            }
-            else if (game.RedToMove == _controllerRed)
-            {
-                _moves.Reset();
-                SetPhase(JieqiPhase.PausedVerification, "轮到接管方时检测到外部落子，请人工核对棋盘。");
-                return StepResult.Paused;
-            }
-            var captured = game.Board[move.To.Rank, move.To.File];
-            // A jieqi move may reveal the mover and/or a captured dark piece; both
-            // identities come from the recognition read, never from ordinary-chess
-            // rule validation. TryMove re-checks them against the jieqi pool.
-            if (!game.TryMove(move.From, move.To,
-                    move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
-                    move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out var committed))
-            {
-                _moves.Reset();
-                SetPhase(JieqiPhase.PausedVerification, $"合法变化提交失败：{move.Token}");
-                return StepResult.Paused;
-            }
-            var problem = game.ValidateIdentityBookkeeping();
-            if (problem is not null)
-            {
-                _moves.Reset();
-                SetPhase(JieqiPhase.PausedAmbiguity, $"揭棋身份池不一致：{problem}");
-                return StepResult.Paused;
-            }
-            _tracker.Accept(observation, game);
-            _lastStable = observation;
-            _pendingBaseMove = null;
-            _inputRetry.Invalidate();
-            _moves.Reset();
-            LastCommitted = committed.Token;
-            Log("confirmed", committed.Token + $" | fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
-                $"trackerAccepted=true | pendingCleared={_pendingBaseMove is null}");
-            var reveal = committed.RevealedIdentity == '\0' ? "" : $" 揭示 {committed.RevealedIdentity}";
-            var capture = captured == '\0' ? "" : JieqiGame.IsDark(captured)
-                ? " 吃未知暗子" : $" 吃 {captured}";
-            SetPhase(JieqiPhase.Observing, $"已确认 {committed.Token}{reveal}{capture}");
-            return StepResult.Progressed;
-        }
-        if (!match.Recognized)
-        {
-            // The change is not (yet) explainable by a legal continuation; keep observing.
-            return StepResult.WaitForFrame;
-        }
-
-        // 1b. The board did not move after our submission. Retry ONLY the destination
-        // of the same move, after an independent read and a visible selection cue.
-        if (_pendingBaseMove is not null && needsVerify && _desktop.CanCompleteSelectedMove)
-        {
-            var endSquare = Square.TryParseUci(_pendingBaseMove[2..], out var retryTo) ? retryTo : default;
-            var fromPixel = _calibration!.Point(_pendingFrom);
-            var toPixel = _calibration.Point(endSquare);
-            var (x, y) = ExternalCaptureGeometry.ToWindowPoint(toPixel.X, toPixel.Y,
-                observation.Width, observation.Height, _target!);
-            _inputRetry.Submitted(_clock.Elapsed, retry: true);
-            await _desktop.CompleteSelectedMoveAsync(_target!, x, y, x, y, ct).ConfigureAwait(false);
-            Log("input-retry", $"{_pendingBaseMove} 终点补发 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
-            _pendingFrame = observation;
-            SetPhase(JieqiPhase.InputPending, $"目标未响应，补发终点 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
-            return StepResult.Progressed;
-        }
-
-        // 2. Nothing observed: when it is the controller's turn, decide and play.
-        if (game.RedToMove != _controllerRed)
-            return StepResult.WaitForFrame; // waiting for the opponent
+        // 3. Only a board that is understood to be unchanged lets the controller move.
+        if (change.State == BoardChangeState.Pending) return StepResult.WaitForFrame;
+        var game = _game;
+        if (_pendingBaseMove is not null || game.RedToMove != _controllerRed)
+            return StepResult.WaitForFrame; // waiting for our move to land, or for the opponent
         if (game.Result != GameResult.Ongoing)
         {
             // The engine is the authority on jieqi terminal rules (chase/repetition
@@ -401,38 +477,52 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.Finished;
         }
 
-        SetPhase(JieqiPhase.Thinking, $"请求引擎搜索（{game.CurrentFen().Split(' ')[2]} 池）");
-        var decision = await _engine.SearchAsync(game.CurrentFen(), game.UciMoveList, _settings, null, ct).ConfigureAwait(false);
-        BestMove = decision.BestMove;
-        if (string.IsNullOrEmpty(decision.BestMove) || decision.BestMove == "0000")
+        // 4. It is the controller's turn. A decision belongs to one position: until the
+        //    send-before verification below is passed, the same decision is reused and the
+        //    engine is not asked again.
+        var fen = game.CurrentFen();
+        var history = game.UciMoveList;
+        var prepared = _prepared;
+        if (prepared is null || prepared.Fen != fen || prepared.History != history)
         {
-            SetPhase(JieqiPhase.Finished, "引擎没有可用着法（对局可能已结束）");
-            return StepResult.Finished;
+            SetPhase(JieqiPhase.Thinking, $"请求引擎搜索（{fen.Split(' ')[2]} 池）");
+            var decision = await _engine.SearchAsync(fen, history, _settings, null, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(decision.BestMove) || decision.BestMove == "0000")
+            {
+                SetPhase(JieqiPhase.Finished, "引擎没有可用着法（对局可能已结束）");
+                return StepResult.Finished;
+            }
+            if (decision.BestMove.Length != 4 ||
+                !Square.TryParseUci(decision.BestMove[..2], out var legalFrom) ||
+                !Square.TryParseUci(decision.BestMove[2..], out var legalTo) ||
+                !game.IsMoveReachable(legalFrom, legalTo))
+            {
+                SetPhase(JieqiPhase.PausedVerification, $"引擎着法与当前揭棋局面不符：{decision.BestMove}");
+                return StepResult.Paused;
+            }
+            prepared = _prepared = new PreparedDecision(fen, history, decision.BestMove);
         }
-        if (decision.BestMove.Length != 4 ||
-            !Square.TryParseUci(decision.BestMove[..2], out var from) ||
-            !Square.TryParseUci(decision.BestMove[2..], out var to) ||
-            !game.IsMoveReachable(from, to))
-        {
-            SetPhase(JieqiPhase.PausedVerification, $"引擎着法与当前揭棋局面不符：{decision.BestMove}");
-            return StepResult.Paused;
-        }
+        BestMove = prepared.Move;
+        Square.TryParseUci(prepared.Move[..2], out var from);
+        Square.TryParseUci(prepared.Move[2..], out var to);
 
-        // Send-before re-verification: take a fresh frame and require the board to still
-        // match the confirmed state AND an independent full read before clicking.
+        // Send-before verification, as in the ordinary loop: take a fresh frame and
+        // require its pieces, independently read, to be exactly the confirmed board
+        // before clicking. An inconclusive picture only needs another verification —
+        // never another engine request.
         var verifyFrame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
-        var verifyObservation = BoardObservation.Read(verifyFrame, _calibration!);
+        var verifyObservation = await _reader.ReadAsync(verifyFrame, ct).ConfigureAwait(false);
         if (_lastStable is not null && !verifyObservation.StableWith(_lastStable))
         {
             SetPhase(JieqiPhase.Observing, "落子前画面仍在变化，延后发送");
             return StepResult.WaitForFrame;
         }
-        var verifyPixels = verifyFrame.Pixels ?? CapturedPixels.DecodePng(verifyFrame.Png);
-        var verifyRead = await _read(verifyPixels, ct).ConfigureAwait(false);
-        var verifyMatch = _tracker!.MatchRecognizedPosition(verifyRead, game, verifyObservation);
-        if (!verifyMatch.Recognized || verifyMatch.Moves.Count != 0)
+        var verification = await RecognizeAsync(verifyFrame, verifyObservation, null, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!verification.Position.Recognized || verification.Position.Moves.Count != 0)
         {
-            SetPhase(JieqiPhase.PausedVerification, "落子前独立身份核验未通过，已拦截本次输入。");
+            SetPhase(JieqiPhase.Observing, "落子前独立身份核验未通过，已拦截本次输入。");
             return StepResult.WaitForFrame;
         }
         var aPixel = _calibration!.Point(from);
@@ -442,24 +532,311 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             verifyObservation.Width, verifyObservation.Height, _target!);
         var (bX, bY) = ExternalCaptureGeometry.ToWindowPoint(bPixel.X, bPixel.Y,
             verifyObservation.Width, verifyObservation.Height, _target!);
-        SetPhase(JieqiPhase.InputPending, $"发送着法 {decision.BestMove}");
-        Log("input", $"{decision.BestMove} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0}) " +
+        SetPhase(JieqiPhase.InputPending, $"发送着法 {prepared.Move}");
+        Log("input", $"{prepared.Move} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0}) " +
             $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | history={game.UciMoveList}");
         await _desktop.MoveAsync(_target!, aX, aY, bX, bY, ct).ConfigureAwait(false);
-        _pendingBaseMove = decision.BestMove;
+        _pendingBaseMove = prepared.Move;
         _pendingFrom = from;
         _pendingFrame = verifyObservation;
-        _pendingSince = DateTime.Now;
+        _pendingSentAt = _clock.Elapsed;
         _inputRetry.Submitted(_clock.Elapsed);
-        _moves.Reset();
+        _changes.Accept();
         return StepResult.Progressed;
     }
 
-    /// <summary>Watches a pending input; if the board never confirms it, pause instead of resending.</summary>
-    public string CheckPendingTimeout(TimeSpan limit) =>
-        _pendingBaseMove is not null && DateTime.Now - _pendingSince > limit
-            ? "已发送的着法长时间未得到棋盘确认，已暂停以避免重复点击。"
-            : "";
+    private string PendingStatus(BoardChange change)
+    {
+        if (_unresolved is { } open)
+            return $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份还在识别中…";
+        // One sentence for the whole wait for our own input, as in the ordinary loop: the
+        // target lifts, flies and lands the piece, and none of that is news.
+        if (_pendingBaseMove is { } sent)
+            return $"已发送着法 {sent}，等待截图确认…";
+        return !change.Settled
+            ? change.Match is { Recognized: true, Moves.Count: 0 }
+                ? "正在核对画面是否稳定…"
+                : "检测到棋盘变化，等待画面稳定（落子动画中）…"
+            : $"棋盘变化尚不能确认，正在继续核验：{change.Match.Message}";
+    }
+
+    /// <summary>
+    /// Reconciles one frame. The pixel match against legal successors comes first, exactly
+    /// as in the ordinary tracker, and is also what keeps a full read away from an
+    /// animation: nothing is read while the picture is still changing, and a change the
+    /// pixels cannot place gets time to resolve before a read is paid for. The read's
+    /// confident statement about the whole board is then authoritative — the ordinary rule
+    /// as well — and supplies what pixels cannot: the identity a face-down mover turned up
+    /// with, and a reply that landed before the move before it could be read.
+    /// </summary>
+    private async Task<BoardChange> ObserveAsync(ExternalFrame frame, BoardObservation observation, CancellationToken ct)
+    {
+        var game = _game;
+        var tracker = _tracker!;
+        string? pending = _pendingBaseMove;
+        var pixel = tracker.Match(observation, game, pending);
+        if (_identityAnswer is { } stale && !ReferenceEquals(stale.Observation, observation))
+            _identityAnswer = null;
+        _diagnosis = null;
+
+        return await _changes.ObserveAsync(observation, _clock.Elapsed, pending, async settled =>
+        {
+            if (pixel.Recognized && pixel.Moves.Count == 0) return pixel;
+            // Pixels that are still changing have not reached a position yet.
+            if (!settled) return pixel;
+            if (!pixel.Recognized && _changes.PendingSince is { } since && _clock.Elapsed - since < IdentityRouteDelay)
+                return pixel; // given time to resolve on its own before a read is paid for
+            if (_identityAnswer is { } known && ReferenceEquals(known.Observation, observation))
+                return known.Match;
+
+            var recognition = await RecognizeAsync(frame, observation, pending, ct).ConfigureAwait(false);
+            var position = recognition.Position;
+            if (recognition.Named.Count > 0)
+                Log("reveal-identity", DescribeNamed(recognition) + "：" + recognition.Evidence);
+            _diagnosis = position.Recognized ? null : position.Diagnostics;
+            var answer = new BoardMatch(position.Recognized,
+                position.Moves.Select(m => m.Base.Uci).ToArray(), position.Error, position.Message);
+            _identityAnswer = new IdentityAnswer(observation, answer, position.Recognized ? position.Moves : []);
+            TrackUnresolved(position, pending, recognition.Evidence);
+            return answer;
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The identity route, as in the ordinary tracker: a full read reconciled with the
+    /// confirmed position. A changed cell the model cannot decide is put to an independent
+    /// second reader — the original client's per-cell OCR — and the name is used only when
+    /// the model had that piece among its first two choices and the board it completes is
+    /// exactly one legal line. Nothing is ever taken from the rules in its place.
+    /// </summary>
+    private async Task<Recognition> RecognizeAsync(ExternalFrame frame, BoardObservation observation,
+        string? pending, CancellationToken ct)
+    {
+        var tracker = _tracker!;
+        var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
+        var position = tracker.MatchRecognizedPosition(read, _game, observation, pending);
+        var cells = position.Unresolved;
+        if (cells.Count is 0 or > SecondOpinionLimit) return new(read, position, [], null);
+
+        var glyphs = new List<LocalGlyphOcr.Glyph>();
+        var names = new List<List<char>>();
+        foreach (var cell in cells)
+        {
+            var glyph = await ReadGlyphAsync(frame, cell, ct).ConfigureAwait(false);
+            glyphs.Add(glyph);
+            names.Add(SecondOpinionNames(glyph, read, cell));
+        }
+        var evidence = SecondOpinionEvidence(read, cells, glyphs, names);
+        // Each cell takes one of its names. A choice counts only when it makes the board
+        // one legal line, and only when no other choice does.
+        Recognition? found = null;
+        foreach (var choice in Choices(names))
+        {
+            var candidate = read;
+            var named = new List<(Square Cell, char Identity)>(cells.Count);
+            for (var i = 0; i < cells.Count; i++)
+            {
+                candidate = candidate.WithPiece(cells[i], choice[i]);
+                named.Add((cells[i], choice[i]));
+            }
+            var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
+            if (!resolved.Recognized) continue;
+            if (found is not null) { found = null; break; } // two lines fit: neither is chosen
+            found = new Recognition(candidate, resolved, named, evidence);
+        }
+        return found ?? new(read, position, [], evidence);
+    }
+
+    /// <summary>
+    /// What the second reader named on a cell. A glyph does not say which side the piece
+    /// is on: that comes from the model's own leading guess when it is a face-up piece,
+    /// and otherwise from the rules — a name is only ever used on a board that is one legal line.
+    /// </summary>
+    private List<char> SecondOpinionNames(LocalGlyphOcr.Glyph glyph, JieqiRead read, Square cell)
+    {
+        var shown = read.ToBoard()[cell.Rank, cell.File];
+        IEnumerable<bool> sides = shown != '\0' && !JieqiGame.IsDark(shown) && JieqiIdentityPool.SlotOf(shown) >= 0
+            ? [JieqiGame.IsRed(shown)] : [true, false];
+        return sides.Select(red => JieqiRevealIdentity.FromGlyph(glyph, read, cell, red, _game.Pool))
+            .Where(identity => identity is not null).Select(identity => identity!.Value).Distinct().ToList();
+    }
+
+    private static IEnumerable<IReadOnlyList<char>> Choices(IReadOnlyList<List<char>> names) =>
+        names.Aggregate((IEnumerable<IReadOnlyList<char>>)[[]],
+            (soFar, cell) => soFar.SelectMany(prefix => cell.Select(name => (IReadOnlyList<char>)[.. prefix, name])));
+
+    private static string SecondOpinionEvidence(JieqiRead read, IReadOnlyList<Square> cells,
+        IReadOnlyList<LocalGlyphOcr.Glyph> glyphs, IReadOnlyList<List<char>> names)
+    {
+        var parts = new List<string>();
+        for (var i = 0; i < cells.Count; i++)
+        {
+            var glyph = glyphs[i];
+            var second = string.IsNullOrEmpty(glyph.Text) ? "单字识别未认出"
+                : !LocalGlyphOcr.IsReliable(glyph) ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 不可靠"
+                : names[i].Count == 0 ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 与整盘识别不一致"
+                : $"单字识别 {glyph.Text} {glyph.Confidence:P0} 一致";
+            parts.Add($"{JieqiBoardTracker.Describe([cells[i]])}：{Leading(read, cells[i])}；{second}");
+        }
+        return string.Join("。", parts);
+    }
+
+    private static string Leading(JieqiRead read, Square cell)
+    {
+        if (read.ClassProbabilities is not { } distribution) return "整盘识别不确定该格";
+        var probabilities = distribution[cell.Rank * 9 + cell.File];
+        var leading = Enumerable.Range(0, probabilities.Length).OrderByDescending(i => probabilities[i]).Take(2)
+            .Select(i => $"{JieqiBoardClassifierWeb16.Classes[i]} {probabilities[i]:P0}");
+        return "整盘识别 " + string.Join(" / ", leading);
+    }
+
+    private string DescribeNamed(Recognition recognition) => string.Join("，", recognition.Named.Select(named =>
+        recognition.Position.Moves.FirstOrDefault(m => m.To == named.Cell && m.RevealedIdentity != '\0') is { } move
+            ? $"{move.Base.Uci} 翻开 {named.Identity}"
+            : $"{JieqiBoardTracker.Describe([named.Cell])} 读作 {named.Identity}"));
+
+    /// <summary>Remembers, from its first sighting, changed cells no reader could name —
+    /// the one thing waiting may not fix. Cleared as soon as the board is understood again.
+    /// Only what the second opinion was asked about counts: a wider unknown is something
+    /// lying over the board and neither adds to nor clears what is already unresolved; and
+    /// while our own input is outstanding the only identity being read is the one its
+    /// destination may have turned up with.</summary>
+    private void TrackUnresolved(JieqiPositionMatch position, string? pending, string? evidence)
+    {
+        var cells = position.Unresolved;
+        Square.TryParseUci(pending?[2..] ?? "", out var submitted);
+        if (position.Recognized || cells.Count == 0) { _unresolved = null; return; }
+        if (cells.Count > SecondOpinionLimit || pending is not null && cells.Any(cell => cell != submitted)) return;
+        // A cell that is still unresolved has been so since it first was.
+        var since = _unresolved is { } open && open.Cells.Any(cells.Contains) ? open.Since : _clock.Elapsed;
+        _unresolved = new Unresolved(cells, since, evidence ?? position.Message);
+    }
+
+    private async Task<LocalGlyphOcr.Glyph> ReadGlyphAsync(ExternalFrame frame, Square cell, CancellationToken ct)
+    {
+        if (_calibration is not { } geometry) return new LocalGlyphOcr.Glyph("", 0);
+        var glyph = await _glyph(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), geometry,
+            JieqiRevealIdentity.DisplayIndex(cell, geometry), ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return glyph;
+    }
+
+    /// <summary>The full read of one captured frame: once per frame, and once per picture.
+    /// A frame whose every cell looks exactly like the frame a read was made of gets that
+    /// read — the ordinary tracker's rule for reusing independently read identities — so
+    /// confirming a move on the next frame of a board at rest costs no second read.</summary>
+    private async Task<JieqiRead> ReadObservationAsync(ExternalFrame frame, BoardObservation observation, CancellationToken ct)
+    {
+        if (_readResult is not null && (ReferenceEquals(_readFrame, frame) || SamePicture(_readObservation!, observation)))
+            return _readResult;
+        var read = await _read(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        _readFrame = frame;
+        _readObservation = observation;
+        return _readResult = read;
+    }
+
+    /// <summary>Whether two frames show the same picture in every cell. The bound is the
+    /// ordinary tracker's for reusing a confirmed identity: essentially unchanged pixels.</summary>
+    private static bool SamePicture(BoardObservation before, BoardObservation after) =>
+        before.Width == after.Width && before.Height == after.Height &&
+        Enumerable.Range(0, 90).All(i => BoardObservation.Distance(before.Cells[i], after.Cells[i]) < .004);
+
+    /// <summary>
+    /// Resends the destination of our own submitted move — nothing else, and at most
+    /// <see cref="ExternalInputRetry.MaximumRetries"/> times — in the ordinary loop's order:
+    /// the pixels must first show our piece selected at its source and nothing else moved,
+    /// and an independent read must then confirm that the board holds nothing but that.
+    /// </summary>
+    private async Task<bool> TryCompleteSubmissionAsync(ExternalFrame frame, BoardChange change,
+        BoardObservation observation, CancellationToken ct)
+    {
+        // Nothing is concluded about a submission until the target had time to react.
+        if (!_desktop.CanCompleteSelectedMove ||
+            _clock.Elapsed - _pendingSentAt < TimeSpan.FromMilliseconds(1500)) return false;
+        if (!change.Settled ||
+            !ExternalInputRetry.HasSelectionEvidence(_pendingFrame ?? observation, observation, _pendingFrom))
+        { _inputRetry.Invalidate(); return false; }
+        var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
+        // Either the board is exactly as confirmed, or our piece stands revealed at its own
+        // square: the target turns a face-down piece over as soon as it is selected.
+        var unchanged = _tracker!.MatchRecognizedPosition(read, _game, observation, _pendingBaseMove) is
+            { Recognized: true, Moves.Count: 0 } ||
+            _tracker.IsSelectedSubmission(read, _game, observation, _pendingFrom);
+        if (!unchanged) { _inputRetry.Invalidate(); return false; }
+        if (!_inputRetry.ObserveUnchanged(_clock.Elapsed)) return false;
+        Square.TryParseUci(_pendingBaseMove![2..], out var endSquare);
+        var toPixel = _calibration!.Point(endSquare);
+        var (x, y) = ExternalCaptureGeometry.ToWindowPoint(toPixel.X, toPixel.Y,
+            observation.Width, observation.Height, _target!);
+        _inputRetry.Submitted(_clock.Elapsed, retry: true);
+        await _desktop.CompleteSelectedMoveAsync(_target!, x, y, x, y, ct).ConfigureAwait(false);
+        Log("input-retry", $"{_pendingBaseMove} 终点补发 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
+        SetPhase(JieqiPhase.InputPending, $"目标未响应，补发终点 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
+        return true;
+    }
+
+    /// <summary>Applies the confirmed line, one move or a move with the reply that landed
+    /// before it could be read. The screen is the record's source: a move by the
+    /// controller's side that this loop did not send is recorded like any other.</summary>
+    private StepResult Commit(BoardChange change, BoardObservation observation)
+    {
+        var game = _game;
+        var line = change.Match.Moves;
+        // A candidate the gate confirmed needs the identity read of that very frame; a
+        // frame whose identity was not read yet waits, and nothing is applied.
+        if (_identityAnswer is not { } answer || !ReferenceEquals(answer.Observation, observation) ||
+            !answer.Moves.Select(m => m.Base.Uci).SequenceEqual(line))
+        {
+            Report($"正在核验着法 {string.Join(" ", line)} 的落定画面与揭示身份…");
+            return StepResult.WaitForFrame;
+        }
+        if (_pendingBaseMove is not null && line[0] != _pendingBaseMove)
+        {
+            SetPhase(JieqiPhase.PausedVerification, "待确认输入期间出现了其他变化，请人工核对棋盘。");
+            return StepResult.Paused;
+        }
+        var external = _pendingBaseMove is null && game.RedToMove == _controllerRed;
+        var shown = new List<string>();
+        var tokens = new List<string>();
+        foreach (var move in answer.Moves)
+        {
+            var victim = game.Board[move.To.Rank, move.To.File];
+            // A jieqi move may reveal the mover and/or capture a face-down piece; both
+            // identities come from the recognition read, never from ordinary-chess rule
+            // validation. TryMove re-checks them against the jieqi pool.
+            if (!game.TryMove(move.From, move.To,
+                    move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
+                    move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out var committed))
+            {
+                for (var i = tokens.Count; i > 0; i--) game.Undo();
+                SetPhase(JieqiPhase.PausedVerification, $"合法变化提交失败：{move.Token}");
+                return StepResult.Paused;
+            }
+            tokens.Add(committed.Token);
+            shown.Add(committed.Token + (victim == '\0' ? "" : JieqiGame.IsDark(victim) ? " 吃未知暗子" : $" 吃 {victim}"));
+        }
+        var problem = game.ValidateIdentityBookkeeping();
+        if (problem is not null)
+        {
+            SetPhase(JieqiPhase.PausedAmbiguity, $"揭棋身份池不一致：{problem}");
+            return StepResult.Paused;
+        }
+        _tracker!.Accept(observation, game);
+        _lastStable = observation;
+        _changes.Accept();
+        _identityAnswer = null;
+        _unresolved = null;
+        _prepared = null;
+        _pendingBaseMove = null;
+        _inputRetry.Invalidate();
+        LastCommitted = tokens[^1];
+        Log("confirmed", string.Join(" ", tokens) + $" | fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
+            $"startFen={game.StartFen} | history={game.UciMoveList}" + (external ? " | external=true" : ""));
+        SetPhase(JieqiPhase.Observing, $"已确认 {string.Join("，", shown)}" +
+            (external ? "（接管方轮次的外部落子，已按画面记录）" : ""));
+        return StepResult.Progressed;
+    }
 
     private async Task PrepareEngineAsync(CancellationToken ct)
     {
@@ -486,7 +863,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _game.Pool.SerializeSide(true), _game.Pool.SerializeSide(false),
         JieqiGame.CountDark(_game.Board, true), JieqiGame.CountDark(_game.Board, false),
         LastCommitted, BestMove, _target?.Title,
-        _game.History.Select(m => m.Token).ToArray(), _events.ToArray(),
+        _game.History.Select(m => m.Token).ToArray(), Events,
         CanStart: _tracker is not null && Phase is JieqiPhase.Connected or JieqiPhase.Finished,
         CanStop: Phase is JieqiPhase.Observing or JieqiPhase.Thinking or JieqiPhase.InputPending,
         CanCorrectTurn: _tracker is not null);

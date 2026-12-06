@@ -327,8 +327,12 @@ public partial class MainWindow
         // Re-locate / re-connect is a fresh lifecycle: stop and release the previous
         // session first, otherwise its loop can keep capturing and posting input while
         // the review dialog is open, and its events get mixed into the new session.
+        // Its recorded line survives: a board corrected mid-game continues that history
+        // instead of restarting from the corrected position.
+        JieqiMoveLine? previousLine = null;
         if (_jieqiSession is not null)
         {
+            previousLine = _jieqiSession.Line;
             await StopJieqiAsync();
             _jieqiSession = null;
         }
@@ -449,7 +453,7 @@ public partial class MainWindow
             { UseDepthLimit = false };
             var calibration = geometry with { RedAtTop = result.RedAtTop };
             await session.ConnectAsync(target, calibration, result.ControllerRed, redToMove, pool, settings,
-                _externalPermissionLifetime.Token, correctedFen: result.Fen);
+                _externalPermissionLifetime.Token, correctedFen: result.Fen, continueFrom: previousLine);
             _jieqiSession = session;
             SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
             session.StateChanged += () => Dispatcher.UIThread.Post(() =>
