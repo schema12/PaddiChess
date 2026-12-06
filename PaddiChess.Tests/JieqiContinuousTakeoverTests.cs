@@ -732,4 +732,45 @@ public class JieqiContinuousTakeoverTests
         Assert.Contains("画面持续变化", Assert.Single(session.Events, e => e.Kind == "PausedAmbiguity").Detail);
         Assert.Contains(session.Events, e => e.Kind == "pending" && e.Detail.Contains("等待画面稳定"));
     }
+
+    [Fact]
+    public async Task ASecondReaderThatCannotRunOnlyCostsTheSecondOpinion()
+    {
+        // The jieqi-only package used to ship without the per-cell OCR model, and an
+        // installation may still lack it. The second reader is an optional opinion: when
+        // it throws, the loop goes on, nothing is guessed, and the player is told why the
+        // piece could not be read automatically.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        reader.UndecidedAt("h0", 'r', ('r', .558), ('n', .303));   // the ringed knight, as measured
+        var engine = new ScriptedEngine("0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync,
+            glyphReader: (_, _, _, _) => throw new IOException("识字模型缺失"))
+            { RevealIdentityGrace = TimeSpan.FromMilliseconds(1500) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        await PlayAsync(target, "h7", "h0", 'n');
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedAmbiguity, "the request about that one square", session);
+        await run;
+
+        Assert.Equal(0, session.Game.TotalPly);                 // the knight's identity was never taken from the rules
+        Assert.Empty(target.Inputs);
+        Assert.Equal(0, engine.Searches);
+        Assert.DoesNotContain(session.Events, e => e.Detail.Contains("接管中断"));
+        var request = Assert.Single(session.Events, e => e.Kind == "PausedAmbiguity");
+        Assert.Contains("身份无法确认", request.Detail);
+        Assert.Contains("单字识别不可用（识字模型缺失）", request.Detail);
+        Assert.Contains("Assets/Ocr", request.Detail);
+        // What was happening was reported while it happened, with the same reason.
+        var waited = Assert.Single(session.Events, e => e.Kind == "pending" && e.Detail.Contains("身份还在识别中"));
+        Assert.Contains("单字识别不可用（识字模型缺失）", waited.Detail);
+
+        // The correction continues the line exactly as it does when the reader can run.
+        var answered = Scene.Initial.Play("h7", "h0", 'n').Board;
+        Assert.True(JieqiTakeoverSession.TryContinueLine(session.Line, answered, out var resumed, out var completed));
+        Assert.Equal("h7h0n", Assert.Single(completed).Token);
+    }
 }

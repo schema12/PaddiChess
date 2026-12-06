@@ -129,12 +129,15 @@ jobs:
               # PaddiChess and play jieqi with the locally installed Web16 model. Engines are validated
               # only when actually started, so removing the ordinary xiangqi engine
               # and its NNUE/opening book is safe for the jieqi-only test package.
+              # The per-cell OCR model is NOT one of them: the jieqi takeover asks it about
+              # a piece the whole-board model cannot decide, so it ships in both modes.
+              assert (bundle / 'Assets' / 'Ocr' / 'ch_PP-OCRv5_rec_mobile.onnx').is_file(), \
+                  'OCR model must ship: the jieqi takeover reads single cells with it'
               trimmed = []
               for rel in [
                   'Engine/Pikafish-Windows-x86-64-universal.exe',
                   'Engine/pikafish.nnue',
                   'Assets/Recognition/xiangqi-nano-v3.onnx',
-                  'Assets/Ocr/ch_PP-OCRv5_rec_mobile.onnx',
                   'Assets/OpeningBooks/guagudao-20261118.xqb.gz',
               ]:
                   target = bundle / rel

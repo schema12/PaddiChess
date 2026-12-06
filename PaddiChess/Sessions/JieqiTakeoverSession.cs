@@ -78,6 +78,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private IdentityAnswer? _identityAnswer;
     private string? _diagnosis;
     private Unresolved? _unresolved;
+    /// <summary>Why the second reader could not run, when it could not: it is an optional
+    /// opinion whose model may be missing from the installation.</summary>
+    private string? _secondReader;
     private PreparedDecision? _prepared;
 
     /// <summary>How long a change gets to resolve on its own before a full read is paid for
@@ -180,7 +183,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         _changes.Reset();
         _readFrame = null; _readObservation = null; _readResult = null; _identityAnswer = null; _diagnosis = null;
-        _unresolved = null; _prepared = null;
+        _unresolved = null; _secondReader = null; _prepared = null;
         _pendingBaseMove = null; _pendingFrame = null;
         _inputRetry.Invalidate();
     }
@@ -416,6 +419,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             {
                 SetPhase(JieqiPhase.PausedAmbiguity,
                     $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份无法确认（{open.Evidence}）。\n" +
+                    (_secondReader is null ? "" :
+                        "本安装目录没有可用的单字识别模型（Assets/Ocr），落点带标记、整盘识别读不准的棋子无法自动复核；" +
+                        "把完整安装包中的 Assets/Ocr 复制到这里即可。\n") +
                     "未猜测身份，棋谱保持到上一手。请点击「重新定位」，在校对窗口核对这几格后确认；" +
                     "已记录的棋谱会保留并接续（对方若已应手，照当前画面核对即可）。");
                 return StepResult.Paused;
@@ -626,7 +632,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             glyphs.Add(glyph);
             names.Add(SecondOpinionNames(glyph, read, cell));
         }
-        var evidence = SecondOpinionEvidence(read, cells, glyphs, names);
+        var evidence = SecondOpinionEvidence(read, cells, glyphs, names, _secondReader);
         // Each cell takes one of its names. A choice counts only when it makes the board
         // one legal line, and only when no other choice does.
         Recognition? found = null;
@@ -666,13 +672,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             (soFar, cell) => soFar.SelectMany(prefix => cell.Select(name => (IReadOnlyList<char>)[.. prefix, name])));
 
     private static string SecondOpinionEvidence(JieqiRead read, IReadOnlyList<Square> cells,
-        IReadOnlyList<LocalGlyphOcr.Glyph> glyphs, IReadOnlyList<List<char>> names)
+        IReadOnlyList<LocalGlyphOcr.Glyph> glyphs, IReadOnlyList<List<char>> names, string? secondReader)
     {
         var parts = new List<string>();
         for (var i = 0; i < cells.Count; i++)
         {
             var glyph = glyphs[i];
-            var second = string.IsNullOrEmpty(glyph.Text) ? "单字识别未认出"
+            var second = string.IsNullOrEmpty(glyph.Text) ? secondReader ?? "单字识别未认出"
                 : !LocalGlyphOcr.IsReliable(glyph) ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 不可靠"
                 : names[i].Count == 0 ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 与整盘识别不一致"
                 : $"单字识别 {glyph.Text} {glyph.Confidence:P0} 一致";
@@ -712,13 +718,26 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = new Unresolved(cells, since, evidence ?? position.Message);
     }
 
+    /// <summary>
+    /// The second reader's answer about one cell. It is an optional opinion: when it cannot
+    /// run — its model is not installed, or it fails — it has said nothing, the cell stays
+    /// unresolved, and the reason is kept for the player. It never stops the loop.
+    /// </summary>
     private async Task<LocalGlyphOcr.Glyph> ReadGlyphAsync(ExternalFrame frame, Square cell, CancellationToken ct)
     {
         if (_calibration is not { } geometry) return new LocalGlyphOcr.Glyph("", 0);
-        var glyph = await _glyph(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), geometry,
-            JieqiRevealIdentity.DisplayIndex(cell, geometry), ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        return glyph;
+        try
+        {
+            var glyph = await _glyph(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), geometry,
+                JieqiRevealIdentity.DisplayIndex(cell, geometry), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return glyph;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _secondReader = $"单字识别不可用（{ex.Message}）";
+            return new LocalGlyphOcr.Glyph("", 0);
+        }
     }
 
     /// <summary>The full read of one captured frame: once per frame, and once per picture.

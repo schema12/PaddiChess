@@ -285,6 +285,9 @@ SHA256 = `618277a3...`，与验证模型一致，下载无误。
      由规则与唯一性决定。
    - 仍不一致：记录两个读取器的证据，继续等更可靠的画面；5 秒后请用户只校正这一格。
      不按规则补身份，不伪造着法记号。
+   - 第二读者是**可选**的意见：它的模型缺失或读取出错时，只当作"没认出"——格子保持未解决、
+     循环照常运行，提示里写明原因。它依赖安装目录里的 `Assets/Ocr/ch_PP-OCRv5_rec_mobile.onnx`
+     （原版单字 OCR 模型）。`jieqi-test` 轻量包原先把这个模型裁掉了，现在随包发布。
 3. **漏掉的两手与校正接续。** 我方发送的着法还没被读到、对方就已应手时（同一帧领先两手），
    整盘读必须唯一对应"该着法 + 一个合法应手"才一起确认；应手吃掉了刚翻开的子时，画面已无从得知
    那个身份，这种组合不提供（转为待定，请人校正）。「重新定位」时带上已记录的棋谱
@@ -324,6 +327,7 @@ SHA256 = `618277a3...`，与验证模型一致，下载无误。
 | `ASelectedPieceThatDidNotMoveGetsOnlyItsDestinationResent` | 第二下没点到：只补发终点，至多两次 |
 | `ASubmittedMoveTheBoardNeverShowsIsReportedThenStoppedNotResent` | 已发送却始终不出现：如实汇报、到时停止、不重复点击 |
 | `ABoardThatNeverComesToRestIsReportedAndStoppedNotGuessed` | 画面永不停歇：期间不读成任何局面，到时如实停止 |
+| `ASecondReaderThatCannotRunOnlyCostsTheSecondOpinion` | 单字 OCR 的模型缺失而抛异常：循环不中断、不猜身份，等待期间与暂停提示写明原因，校正接续照常 |
 
 ### 变更文件（只动揭棋专用模块，普通象棋核心文件未改）
 
@@ -334,6 +338,9 @@ SHA256 = `618277a3...`，与验证模型一致，下载无误。
 | `PaddiChess/External/JieqiBoardTracker.cs` | 去掉全部启发式；`ResolveLines`/`LinesTo`（1–2 步按身份解析）；暗子结构评分补齐"其余格子未变""目标格已被占住"；候选在私有重放上枚举 |
 | `PaddiChess/External/JieqiRevealIdentity.cs` | 新增。第二读者（单字 OCR）的采信条件 |
 | `PaddiChess/External/JieqiRecognition.cs` | `JieqiRead` 保留整盘模型每格的类别分布（`ClassProbabilities`）、`WithPiece` |
+| `PaddiChess/External/JieqiBoardClassifierWeb16.cs` | 公开 `ModelPath`（仅供测试判断模型是否安装） |
+| `.github/workflows/build-windows-artifact.yml` | `jieqi-test` 包不再裁掉单字 OCR 模型，并断言它在包内 |
+| `PaddiChess.Tests/Web16ModelFactAttribute.cs` | 新增。需要 Web16 模型的诊断在模型未安装处（CI）按"跳过"报告，而不是失败 |
 | `PaddiChess/Views/MainWindow.ExternalJieqi.cs` | 「重新定位」把已记录棋谱交给新会话（接续而非重建） |
 | `PaddiChess.Tests/JieqiContinuousTakeoverTests.cs`、`JieqiLinesToTests.cs`、`JieqiRevealIdentityTests.cs`、`BoardChangeConfirmationTests.cs`、`JieqiLastMoveMarkerDiagnostics.cs` | 新增测试与诊断 |
 | `PaddiChess.Tests/JieqiTakeoverTests.cs` | 两条启发式测试改写为"读不出不采信""动画帧不是陈述" |
