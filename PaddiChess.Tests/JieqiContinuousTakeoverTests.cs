@@ -291,13 +291,25 @@ public class JieqiContinuousTakeoverTests
     {
         private readonly Queue<string> _moves = new(moves);
         public TaskCompletionSource? Gate { get; set; }
+        // Written by Hold before the loop starts, read by the loop afterwards.
+        private readonly Dictionary<int, TaskCompletionSource> _held = [];
         public int Searches;
+
+        /// <summary>
+        /// Holds one decision — counted from the first — until <see cref="Release"/>. The loop
+        /// reaches a decision as soon as the position it is asked for is confirmed; holding it
+        /// keeps the loop on that position while the test looks at it, instead of racing a
+        /// loaded machine to see which of the two gets there first.
+        /// </summary>
+        public void Hold(int search) => _held[search] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Release(int search) => _held[search].SetResult();
 
         public async Task<SearchResult> SearchAsync(string startFen, string moveTokens, EngineSettings settings,
             Action<EngineInfo>? onInfo, CancellationToken cancellationToken)
         {
-            Interlocked.Increment(ref Searches);
+            var search = Interlocked.Increment(ref Searches);
             if (Gate is not null) await Gate.Task;
+            if (_held.TryGetValue(search, out var held)) await held.Task;
             return new SearchResult(_moves.Dequeue(), []);
         }
 
@@ -368,6 +380,9 @@ public class JieqiContinuousTakeoverTests
         var reveals = new Dictionary<string, char> { ["a3a4"] = 'P', ["a4a5"] = '\0', ["b2b6"] = 'N' };
         // The target keeps reacting on its own while the loop goes back to observing.
         target.OnMove = move => { AnswerInput(target, move, reveals[move]); return Task.CompletedTask; };
+        // Our second and third decisions follow the opponent's moves that are examined below.
+        engine.Hold(2);
+        engine.Hold(3);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150));
         await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
             cts.Token, correctedFen: JieqiGame.InitialFen);
@@ -385,10 +400,14 @@ public class JieqiContinuousTakeoverTests
         reader.GlyphAt("h0", "馬", .806);
         await PlayAsync(target, "h7", "h0", 'n', flyingMs: 400, effectMs: 300, pointer: "a0");
         await UntilAsync(() => session.Game.TotalPly == 2, "the opponent's dark capture", session);
+        // The loop is held in the decision this position leads to while it is examined.
+        await UntilAsync(() => engine.Searches == 2, "the decision it leads to", session);
         Assert.Equal("a3a4P h7h0n", session.Game.UciMoveList);
         Assert.Equal(1, session.Game.Pool[false, 'N']);   // the knight is out of black's pool
         Assert.Equal(2, session.Game.Pool[true, 'N']);    // our taken piece stays face-down: its pool is untouched
         Assert.Contains(session.Events, e => e.Kind == "reveal-identity" && e.Detail.Contains("h7h0 翻开 n"));
+        Assert.Equal("a3a4", Assert.Single(target.Inputs).Move);   // nothing was sent again while the pair was confirmed
+        engine.Release(2);
 
         // 3. Our now revealed soldier simply advances.
         await UntilAsync(() => session.Game.TotalPly == 3, "our revealed move", session);
@@ -398,8 +417,10 @@ public class JieqiContinuousTakeoverTests
         //    long enough to be a settled frame that is no position at all.
         await PlayAsync(target, "c6", "c5", 'a', flyingMs: 800, effectMs: 300);
         await UntilAsync(() => session.Game.TotalPly == 4, "the opponent's reveal", session);
+        await UntilAsync(() => engine.Searches == 3, "the decision it leads to", session);
         Assert.Equal("a3a4P h7h0n a4a5 c6c5a", session.Game.UciMoveList);
         Assert.Equal(1, session.Game.Pool[false, 'A']);
+        engine.Release(3);
 
         // 5. Our cannon-square piece moves up the file and turns up a horse.
         await UntilAsync(() => session.Game.TotalPly == 5, "our second reveal", session);
@@ -652,6 +673,9 @@ public class JieqiContinuousTakeoverTests
                 .Play(answers[move].From, answers[move].To, answers[move].Revealed);
             return Task.CompletedTask;
         };
+        // The loop asks for our second decision the moment the pair is confirmed; it waits
+        // there until the pair has been examined.
+        engine.Hold(2);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
             cts.Token, correctedFen: JieqiGame.InitialFen);
@@ -659,10 +683,14 @@ public class JieqiContinuousTakeoverTests
 
         // Our face-down soldier's move and the dark piece that took our corner piece.
         await UntilAsync(() => session.Game.TotalPly == 2, "our move together with the reply", session);
+        // The loop went straight on to our next decision and is held in it: what the record
+        // holds is the pair, and the second move has not been sent yet.
+        await UntilAsync(() => engine.Searches == 2, "the decision the pair leads to", session);
         Assert.Equal("a3a4P h7h0n", session.Game.UciMoveList);
         Assert.Equal(4, session.Game.Pool[true, 'P']);
         Assert.Equal(1, session.Game.Pool[false, 'N']);
-        Assert.Equal("a3a4", Assert.Single(target.Inputs).Move);
+        Assert.Equal("a3a4", Assert.Single(target.Inputs).Move);   // nothing was sent again while the pair was confirmed
+        engine.Release(2);
 
         // Our revealed soldier's move and the knight's: two moves by known pieces.
         await UntilAsync(() => session.Phase == JieqiPhase.Finished, "the end of the scripted game", session);
