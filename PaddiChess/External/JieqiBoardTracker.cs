@@ -224,6 +224,33 @@ public sealed class JieqiBoardTracker
         if (SameBoard(target, game.Board))
             return new(true, [], observed.Error, "整盘棋子一致") { Diagnostics = Diag("unchanged") };
 
+        // Guard against recognition noise on a live/animating target: a piece that
+        // simply vanished from a cell with no corresponding newcomer anywhere is not
+        // a legal xiangqi/jieqi move. On a static target this is typically a mouse
+        // cursor, a highlight or a partially painted frame. Wait for the next settled
+        // observation instead of pausing the whole takeover for a bogus "move".
+        // A real capture always adds a piece at the destination, so this cannot hide
+        // a genuine move.
+        if (pendingBaseMove is null)
+        {
+            var vanished = 0;
+            var appeared = 0;
+            for (var r = 0; r < 10; r++)
+            for (var f = 0; f < 9; f++)
+            {
+                var before = game.Board[r, f];
+                var after = target[r, f];
+                if (before != '\0' && after == '\0') vanished++;
+                else if (before == '\0' && after != '\0') appeared++;
+            }
+            // "appeared == 0" excludes a real capture/move: any legal move adds a
+            // piece at its destination. Genuine captures also leave the capturer on
+            // the board, so they always have at least one appeared cell.
+            if (vanished > 0 && appeared == 0)
+                return new(true, [], observed.Error, "识别到棋子凭空消失，按画面噪声忽略并继续观察")
+                { Diagnostics = Diag("vanished-piece-noise") };
+        }
+
         JieqiMove? matched = null;
         var ambiguous = false;
         var candidates = Candidates(game, pendingBaseMove, recoverMissedPair: true);
@@ -282,6 +309,15 @@ public sealed class JieqiBoardTracker
         // The victim (revealed or face-down) leaves the board; an unknown face-down capture
         // keeps its identity in the pool, which the committed token encodes by omission.
         return board;
+    }
+
+    private static int CountPieces(char[,] board)
+    {
+        var count = 0;
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (board[r, f] != '\0') count++;
+        return count;
     }
 
     private static bool SameBoard(char[,] a, char[,] b)

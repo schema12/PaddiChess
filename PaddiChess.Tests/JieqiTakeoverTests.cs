@@ -364,6 +364,52 @@ public class JieqiBoardTrackerTests
     }
 
     [Fact]
+    public void VanishedPieceNoise_IsIgnoredInsteadOfPausing()
+    {
+        // Live case: after our first move the read showed a dark piece simply
+        // disappear (cursor/highlight/partial paint) with no piece appearing
+        // anywhere. That is not a legal move; treating it as one paused every
+        // session. It must be ignored so the next settled frame can decide.
+        var game = GameOf(StartFen);
+        var tracker = new JieqiBoardTracker(
+            BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
+        var board = ParseBoard(StartFen.Split(' ')[0]);
+        board[3, 0] = '\0'; // a6 dark vanishes, nothing appears
+        var read = new JieqiRead(JieqiBoardClassifier.BoardFen(board), [], 0, null, [],
+            Enumerable.Repeat(0.99, 90).ToArray(), false);
+        // The frame reflects the vanished square so reconciliation cannot restore
+        // it from the baseline; this is the real "piece disappeared on screen" case.
+        var frame = BoardObservation.Read(RenderBoard(board), Geometry());
+
+        var position = tracker.MatchRecognizedPosition(read, game, frame);
+        Assert.True(position.Recognized, position.Message);
+        Assert.Empty(position.Moves);
+        Assert.Contains("vanished-piece-noise", position.Diagnostics);
+    }
+
+    [Fact]
+    public void RealCapture_IsNotMistakenForVanishedPieceNoise()
+    {
+        // A genuine capture also removes a piece, but the capturing piece appears
+        // on the board; the noise guard must not swallow it.
+        var game = GameOf(StartFen);
+        var board = ParseBoard(StartFen.Split(' ')[0]);
+        board[3, 0] = '\0'; // black a6 dark vanishes
+        board[6, 0] = 'P';  // red a4 dark reveals as P at a6 (appeared cell)
+        var read = new JieqiRead(JieqiBoardClassifier.BoardFen(board), [], 0, null, [],
+            Enumerable.Repeat(0.99, 90).ToArray(), false);
+        var frame = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
+        var position = trackerlessMatch(game, read, frame);
+        Assert.DoesNotContain("vanished-piece-noise", position.Diagnostics);
+    }
+
+    private static JieqiPositionMatch trackerlessMatch(JieqiGame game, JieqiRead read, BoardObservation frame)
+    {
+        var tracker = new JieqiBoardTracker(frame, game);
+        return tracker.MatchRecognizedPosition(read, game, frame);
+    }
+
+    [Fact]
     public void UnchangedBoard_MatchesAsWaiting()
     {
         var game = GameOf(StartFen);
