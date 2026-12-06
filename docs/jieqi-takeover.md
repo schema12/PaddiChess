@@ -96,14 +96,14 @@ Paddi象棋.exe --ui-preview jieqi-setup --shot setup.png
 
 | 项 | 值 |
 | --- | --- |
-| 交付 Commit | `e50058890925a3536bcbf25c43f66c72b185d2ef` |
+| 交付 Commit | `973ef7a`（含揭棋页窗口选择器修复） |
 | 分支 | `feature/jieqi-external-takeover` |
-| Verify Run ID | `47604041214` |
-| Windows 正式构建 Run ID | `47604041152`（success） |
-| 依赖/资产审计 Run ID | `47604041154`（success） |
-| Windows 全量测试 | 849 通过 / 3 失败 / 14 跳过（共 866） |
+| Verify Run ID | `47610266893` |
+| Windows 正式构建 Run ID | `47610266873`（success） |
+| 依赖/资产审计 Run ID | `47610266914`（success） |
+| Windows 全量测试 | 852 通过 / 3 失败 / 14 跳过（共 869） |
 | 失败项 | 仅 3 个基线布局测试：`FlatWorkspaceLayoutTests(1200×700)` 与 `ExternalWorkspaceLayoutTests(1200×700 / 1360×880)`，与基线失败消息一致，非本次回归 |
 | Windows 快速组 / 识别组 | 均 success |
-| macOS / Linux | 因既有 NU1004 锁文件不一致（`Microsoft.ML.OnnxRuntime` 条件引用）在 restore 阶段失败，与本次改动无关，基线运行同样失败 |
+| macOS / Linux | 按平台策略已从 `verify.yml` 移除，不作为交付阻塞 |
 
 正式 Windows 构建包为此前约定的产物，不覆盖 `F:\deveta_verify` 等历史验证材料。
