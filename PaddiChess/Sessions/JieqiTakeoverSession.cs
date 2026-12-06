@@ -472,7 +472,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             {
                 _terminalConfirmed = true;
                 SetPhase(JieqiPhase.Thinking, "对局可能结束，请求引擎终局确认");
-                var terminal = await _engine.SearchAsync(game.CurrentFen(), game.UciMoveList, _settings, null, ct).ConfigureAwait(false);
+                var terminal = await _engine.SearchAsync(game.StartFen, game.UciMoveList, _settings, null, ct).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(terminal.BestMove) && terminal.BestMove != "0000")
                 {
                     _terminalConfirmed = false;
@@ -486,13 +486,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // 4. It is the controller's turn. A decision belongs to one position: until the
         //    send-before verification below is passed, the same decision is reused and the
         //    engine is not asked again.
-        var fen = game.CurrentFen();
+        // The engine is told the recorded line — where it starts and the moves confirmed
+        // since — as the ordinary loop tells it. It replays those moves on top of the
+        // position it is given, so the position reached must not be given as well: it
+        // answers "bad move", keeps the position it had and searches that one instead.
+        var start = game.StartFen;
         var history = game.UciMoveList;
         var prepared = _prepared;
-        if (prepared is null || prepared.Fen != fen || prepared.History != history)
+        if (prepared is null || prepared.Fen != start || prepared.History != history)
         {
-            SetPhase(JieqiPhase.Thinking, $"请求引擎搜索（{fen.Split(' ')[2]} 池）");
-            var decision = await _engine.SearchAsync(fen, history, _settings, null, ct).ConfigureAwait(false);
+            SetPhase(JieqiPhase.Thinking, $"请求引擎搜索（{game.CurrentFen().Split(' ')[2]} 池）");
+            var decision = await _engine.SearchAsync(start, history, _settings, null, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(decision.BestMove) || decision.BestMove == "0000")
             {
@@ -507,7 +511,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 SetPhase(JieqiPhase.PausedVerification, $"引擎着法与当前揭棋局面不符：{decision.BestMove}");
                 return StepResult.Paused;
             }
-            prepared = _prepared = new PreparedDecision(fen, history, decision.BestMove);
+            prepared = _prepared = new PreparedDecision(start, history, decision.BestMove);
         }
         BestMove = prepared.Move;
         Square.TryParseUci(prepared.Move[..2], out var from);
