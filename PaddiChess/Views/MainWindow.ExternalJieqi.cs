@@ -219,6 +219,7 @@ public partial class MainWindow
         await StopJieqiAsync();
         _jieqiSession = null;
         _jieqiLastSetup = null;
+        _jieqiConfirmedRedAtTop = null;
         JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
     }
 
@@ -290,6 +291,11 @@ public partial class MainWindow
     }
 
     private JieqiSetupResult? _jieqiLastSetup;
+    // The board orientation is a property of the target window/camera setup, not of
+    // a single frame. Auto-detecting it on every re-connect makes identical boards
+    // flip between runs when K/k detection is uncertain. Remember the confirmed
+    // orientation and reuse it for subsequent re-locations.
+    private bool? _jieqiConfirmedRedAtTop;
 
     private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null)
     {
@@ -335,7 +341,11 @@ public partial class MainWindow
             // HasCanonicalKings check flips the image and returns a confident but fully
             // wrong board — exactly the "second connect shows a default-looking board"
             // the user reported. Use the same stable orientation source as ordinary mode.
-            var detectedOrientation = BoardLocator.DetectOrientation(frame, geometry);
+            // First connect: detect from the image. Re-locate: keep the orientation
+            // the user confirmed last time; only an explicit "翻转视角" in the review
+            // window may change it. This stops an identical board being read upside
+            // down on the second connect.
+            var detectedOrientation = _jieqiConfirmedRedAtTop ?? BoardLocator.DetectOrientation(frame, geometry);
             if (detectedOrientation is { } redAtTop)
                 geometry = geometry with { RedAtTop = redAtTop };
             else
@@ -367,6 +377,7 @@ public partial class MainWindow
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
             if (result is null) { JieqiNotice("已取消揭棋连接。"); return; }
             _jieqiLastSetup = result;
+            _jieqiConfirmedRedAtTop = result.RedAtTop;
 
             var corrections = CountBoardDiffs(read.ToBoard(), new JieqiRead(result.Fen.Split(' ')[0],
                 [], 0, null, [], new double[90], false).ToBoard());
