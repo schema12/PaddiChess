@@ -9,15 +9,17 @@
   <Grid RowDefinitions="Auto,*" RowSpacing="10" Margin="10">
     <Border x:Name="HeaderCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
       <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+        <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
           <TextBlock Text="揭棋接管" Classes="heading" FontSize="16" VerticalAlignment="Center"/>
-          <Border x:Name="ConnectionBadge" Grid.Column="1" Classes="sessionBadge" VerticalAlignment="Center"
-                  HorizontalAlignment="Left">
+          <Button x:Name="BackToOrdinaryButton" Grid.Column="1" Content="← 普通象棋" FontSize="11"
+                  ToolTip.Tip="切回普通象棋接管模式" Click="BackToOrdinary_Click"
+                  Padding="8,4" VerticalAlignment="Center"/>
+          <Border x:Name="ConnectionBadge" Grid.Column="2" Classes="sessionBadge" VerticalAlignment="Center">
             <TextBlock x:Name="ConnectionText" Text="未连接" FontSize="11" FontWeight="SemiBold"/>
           </Border>
-          <Button x:Name="StartButton" Grid.Column="2" Content="开始接管" Click="Start_Click"
+          <Button x:Name="StartButton" Grid.Column="4" Content="开始接管" Click="Start_Click"
                   Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
-          <Button x:Name="StopButton" Grid.Column="3" Content="停止" Click="Stop_Click"
+          <Button x:Name="StopButton" Grid.Column="5" Content="停止" Click="Stop_Click"
                   Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
         </Grid>
         <!-- The jieqi page owns its own target-window row. The ordinary panel used

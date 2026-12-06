@@ -172,6 +172,59 @@ public class JieqiTakeoverViewTests
     }
 
     [Fact]
+    public async Task ConnectFeedbackIsVisibleInTheJieqiPage()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverState.Idle);
+                window.UpdateLayout();
+                var status = page.FindControl<TextBlock>("StatusText")!;
+
+                page.SetNotice("正在检查屏幕录制与输入权限…");
+                Assert.Equal("正在检查屏幕录制与输入权限…", status.Text);
+
+                // A live phase takes over from the connect notice again.
+                page.ApplyState(JieqiTakeoverViewModel.Fixtures.Observing);
+                window.UpdateLayout();
+                Assert.Equal("观察中：等待对方落子。", status.Text);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task BackToOrdinaryButtonRequestsModeSwitch()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
+                window.UpdateLayout();
+                var back = page.FindControl<Button>("BackToOrdinaryButton")!;
+                Assert.True(back.IsVisible);
+                Assert.True(back.IsEnabled);
+
+                var commands = new List<JieqiViewCommand>();
+                page.CommandRequested += (_, c) => commands.Add(c);
+                back.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.Contains(JieqiViewCommand.SwitchToOrdinary, commands);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
     public async Task WindowChoicesCanBeSetAndSelectedWithoutASession()
     {
         await ExternalSessionTests.Session.Dispatch(() =>

@@ -151,6 +151,11 @@ public partial class MainWindow
     {
         switch (command)
         {
+            case JieqiViewCommand.SwitchToOrdinary:
+                // The mode selector lives in the ordinary panel, which is hidden in
+                // jieqi mode, so the page must request the switch itself.
+                ExternalGameModeBox.SelectedIndex = 0;
+                break;
             case JieqiViewCommand.RefreshWindows: _ = RefreshJieqiWindowsAsync(); break;
             case JieqiViewCommand.Connect:
                 if (JieqiPage.SelectedWindow is not null)
@@ -224,7 +229,11 @@ public partial class MainWindow
     private async Task RefreshJieqiWindowsAsync()
     {
         if (_externalCalibrating || _closing) return;
-        if (!await EnsureExternalPermissionsAsync()) return;
+        if (!await EnsureExternalPermissionsAsync())
+        {
+            JieqiNotice("权限未就绪：请先在「普通象棋」模式完成系统授权。");
+            return;
+        }
         try
         {
             _externalDesktop ??= ExternalDesktop.Create();
@@ -238,17 +247,33 @@ public partial class MainWindow
         catch (Exception ex) { ExternalStatusText.Text = ex.Message; }
     }
 
+    /// <summary>
+    /// Writes takeover feedback to both the shared status and the jieqi page. The
+    /// ordinary status lives in the hidden panel while in jieqi mode, so without
+    /// this the user saw no progress, no error and no reason a connect did nothing.
+    /// </summary>
+    private void JieqiNotice(string message)
+    {
+        ExternalStatusText.Text = message;
+        JieqiPage.SetNotice(message);
+    }
+
     private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null)
     {
         if (_jieqiRunning || _externalCalibrating || _closing) return;
-        if (!await EnsureExternalPermissionsAsync()) return;
+        JieqiNotice("正在检查屏幕录制与输入权限…");
+        if (!await EnsureExternalPermissionsAsync())
+        {
+            JieqiNotice("权限未就绪：请先在「普通象棋」模式完成系统授权，再回来连接揭棋。");
+            return;
+        }
         var target = chosen ?? JieqiPage.SelectedWindow ?? ExternalWindowBox.SelectedItem as ExternalWindow;
-        if (target is null) { ExternalStatusText.Text = "先选择要接管的窗口。"; return; }
+        if (target is null) { JieqiNotice("先选择要接管的窗口。"); return; }
         if (_externalDesktop is null) return;
         _externalCalibrating = true;
         try
         {
-            ExternalStatusText.Text = "正在读取揭棋棋盘…";
+            JieqiNotice("正在读取揭棋棋盘…");
             var frame = await _externalDesktop.CaptureAsync(target, _externalPermissionLifetime.Token);
             var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
                 ?? throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
@@ -267,17 +292,17 @@ public partial class MainWindow
             }
             catch (IOException ex)
             {
-                ExternalStatusText.Text = "电脑版揭棋模型加载失败：" + ex.Message + "（未回退到普通象棋模型）";
+                JieqiNotice("电脑版揭棋模型加载失败：" + ex.Message + "（未回退到普通象棋模型）");
                 return;
             }
             geometry = geometry with { RedAtTop = read.RedAtTop };
             var modelName = JieqiBoardClassifierWeb16.ModelName;
-            ExternalStatusText.Text = $"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。";
+            JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
             var restored = LoadJieqiPersistence(target.Id);
             var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
                 restored?.RedCaptures, restored?.BlackCaptures, modelName, frame.Png, geometry);
             var result = await setup.ShowDialog<JieqiSetupResult?>(this);
-            if (result is null) { ExternalStatusText.Text = "已取消揭棋连接。"; return; }
+            if (result is null) { JieqiNotice("已取消揭棋连接。"); return; }
 
             var corrections = CountBoardDiffs(read.ToBoard(), new JieqiRead(result.Fen.Split(' ')[0],
                 [], 0, null, [], new double[90], false).ToBoard());
@@ -314,10 +339,10 @@ public partial class MainWindow
                 RefreshJieqiPage();
             });
             JieqiPage.Bind(session);
-            ExternalStatusText.Text = $"[揭棋] 校对完成，可开始接管。暗子 红{JieqiGame.CountDark(session.Game.Board, true)}/黑{JieqiGame.CountDark(session.Game.Board, false)}。";
+            JieqiNotice($"[揭棋] 校对完成，可开始接管。暗子 红{JieqiGame.CountDark(session.Game.Board, true)}/黑{JieqiGame.CountDark(session.Game.Board, false)}。");
         }
-        catch (OperationCanceledException) { ExternalStatusText.Text = "已取消揭棋同步。"; }
-        catch (Exception ex) { ExternalStatusText.Text = "揭棋同步未完成：" + ex.Message; }
+        catch (OperationCanceledException) { JieqiNotice("已取消揭棋同步。"); }
+        catch (Exception ex) { JieqiNotice("揭棋同步未完成：" + ex.Message); }
         finally { _externalCalibrating = false; }
     }
 

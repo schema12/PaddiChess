@@ -22,6 +22,10 @@ public partial class JieqiTakeoverView : UserControl
     private JieqiGame? _board;
     private IReadOnlyList<ExternalWindow> _windows = [];
     private ExternalWindow? _selectedWindow;
+    // Connection feedback (permission check, model load, review result, errors) is
+    // written here by the bridge. It is distinct from the session Status projection:
+    // rendering a state must not wipe an in-flight progress or error message.
+    private string? _notice;
 
     /// <summary>Raised when the user asks to connect, refresh windows, start, stop,
     /// relocate or change side/turn.</summary>
@@ -42,6 +46,13 @@ public partial class JieqiTakeoverView : UserControl
 
     /// <summary>The window the user picked, used by the bridge when connecting.</summary>
     public ExternalWindow? SelectedWindow => _selectedWindow;
+
+    /// <summary>Shows connection feedback that is not part of a session projection.</summary>
+    public void SetNotice(string message)
+    {
+        _notice = message;
+        StatusText.Text = message;
+    }
 
     /// <summary>
     /// Fills the target-window picker. Called by the bridge after enumerating windows;
@@ -140,7 +151,13 @@ public partial class JieqiTakeoverView : UserControl
         RedPoolText.Text = "红 " + state.RedPoolText;
         BlackPoolText.Text = "黑 " + state.BlackPoolText;
         TargetText.Text = _model.TargetText;
-        StatusText.Text = _model.StatusText;
+        // A connection notice (loading / error / review prompt) outranks the idle
+        // projection text; a live session's own status takes over once connected.
+        StatusText.Text = _notice is not null && !_model.IsConnected
+            ? _notice
+            : string.IsNullOrEmpty(_model.StatusText)
+                ? "连接后持续同步并准备着法；开始接管后才发送落子。"
+                : _model.StatusText;
         StartButton.IsEnabled = _model.CanStart;
         StopButton.IsEnabled = _model.CanStop;
         // Connect is available only while no session exists; once connected the
@@ -162,6 +179,8 @@ public partial class JieqiTakeoverView : UserControl
     }
 
     private void Connect_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Connect);
+
+    private void BackToOrdinary_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.SwitchToOrdinary);
 
     private void RefreshWindows_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RefreshWindows);
 
@@ -199,6 +218,7 @@ public partial class JieqiTakeoverView : UserControl
 /// <summary>Commands the page can ask its owner to perform; the page never acts itself.</summary>
 public enum JieqiViewCommand
 {
+    SwitchToOrdinary,
     Connect,
     RefreshWindows,
     Start,
