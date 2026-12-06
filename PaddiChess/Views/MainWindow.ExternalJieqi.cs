@@ -364,6 +364,20 @@ public partial class MainWindow
             // Geometry is authoritative: a failed king read must never flip the board
             // or the review display.
             read = read with { RedAtTop = geometry.RedAtTop };
+
+            // Quality gate: an all-low-confidence or structurally invalid read means
+            // the sampled image/geometry is wrong (a stale frame, a mis-located grid,
+            // or UI overlays on the target). Showing that as a "review" board fools the
+            // user into thinking the model produced a default board. Refuse it with a
+            // precise message instead; the user can retry with a clean, settled view.
+            if (read.Uncertain.Count > 60 || read.Problem is not null)
+            {
+                JieqiNotice($"本次识别质量不足：{read.Uncertain.Count}/90 格低置信" +
+                    (read.Problem is null ? "" : $"；{read.Problem}") +
+                    "。未使用前一次或错误结果，请让目标棋盘静止后重新连接并重新定位。");
+                return;
+            }
+
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
             // A re-locate is a NEW identification of the CURRENT board: never
