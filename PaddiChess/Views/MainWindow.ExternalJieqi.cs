@@ -390,21 +390,71 @@ public partial class MainWindow
     /// produces a good board once and an all-dark board the next time, the only way to
     /// tell "input changed" from "model changed" is to compare these values.
     /// </summary>
-    private void TraceJieqiCapture(string stage, ExternalFrame frame, BoardCalibration geometry, JieqiRead read)
+    private int _jieqiCaptureAttempt;
+
+    /// <summary>
+    /// Structured, append-only capture diagnostics. The full frame hash, quality signals
+    /// and confidence summary are written on every refusal, and the latest rejected image
+    /// is kept so a black/incomplete PrintWindow result can be told apart from a real
+    /// model failure. Only the latest image is kept; the log stays bounded.
+    /// </summary>
+    private void TraceJieqiCapture(string stage, ExternalFrame frame, BoardCalibration geometry,
+        JieqiRead read, long captureMs = 0, long inferenceMs = 0)
     {
+        var attempt = ++_jieqiCaptureAttempt;
         var bytes = frame.Png;
-        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..16];
+        var shaFull = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
         var w = frame.Window;
-        var msg = $"{DateTimeOffset.Now:O} {stage}: frameSha={sha} pngBytes={bytes.Length} window={w.Id}@{w.X:F0},{w.Y:F0} {w.Width:F0}x{w.Height:F0} " +
-            $"geom={geometry.Left:F1},{geometry.Top:F1},{geometry.Right:F1},{geometry.Bottom:F1} redTop={geometry.RedAtTop} " +
-            $"uncertain={read.Uncertain.Count}/90 result={JieqiBoardClassifier.BoardFen(read.ToBoard())}";
-        // Write synchronously to a dedicated file: the queued history store only
-        // flushes on close, which hides the very trace needed while diagnosing a
-        // live second-connect failure.
+        var confidence = read.Confidence;
+        var low = Enumerable.Range(0, 90).Where(i => confidence.Length > i && confidence[i] < 0.8).ToArray();
+        var lowest = low.OrderBy(i => confidence[i]).Take(5)
+            .Select(i => $"{new Square(i % 9, i / 9).Uci}={confidence[i]:F2}");
+
+        // Black / near-black pixel ratio, overall and inside the board rectangle. A
+        // successful PrintWindow that only cleared to black is caught here, not blamed
+        // on the model.
+        double allBlack = 0, boardBlack = 0;
         try
         {
-            var path = Path.Combine(AppDataPaths.Current.DataDirectory, "jieqi-capture-trace.log");
-            File.AppendAllText(path, msg + Environment.NewLine);
+            var pixels = frame.Pixels ?? CapturedPixels.DecodePng(bytes);
+            var stride = pixels.RowBytes;
+            var bgra = pixels.Bgra;
+            int left = Math.Max(0, (int)Math.Floor(geometry.Left));
+            int right = Math.Min(pixels.Width, (int)Math.Ceiling(geometry.Right));
+            int top = Math.Max(0, (int)Math.Floor(geometry.Top));
+            int bottom = Math.Min(pixels.Height, (int)Math.Ceiling(geometry.Bottom));
+            long allCount = 0, allDark = 0, roiCount = 0, roiDark = 0;
+            for (var y = 0; y < pixels.Height; y++)
+            for (var x = 0; x < pixels.Width; x++)
+            {
+                var p = y * stride + x * 4;
+                var dark = bgra[p] < 24 && bgra[p + 1] < 24 && bgra[p + 2] < 24;
+                allCount++; if (dark) allDark++;
+                if (x >= left && x < right && y >= top && y < bottom)
+                { roiCount++; if (dark) roiDark++; }
+            }
+            allBlack = allCount == 0 ? 0 : (double)allDark / allCount;
+            boardBlack = roiCount == 0 ? 0 : (double)roiDark / roiCount;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException) { }
+
+        var msg = $"{DateTimeOffset.Now:O} stage={stage} attemptId={attempt} " +
+            $"frameSha256={shaFull} pngBytes={bytes.Length} captureMs={captureMs} inferenceMs={inferenceMs} " +
+            $"window={w.Id}@{w.X:F0},{w.Y:F0} {w.Width:F0}x{w.Height:F0} " +
+            $"geom={geometry.Left:F1},{geometry.Top:F1},{geometry.Right:F1},{geometry.Bottom:F1} " +
+            $"redAtTop={geometry.RedAtTop} modelSha={JieqiBoardClassifierWeb16.ModelSha256 ?? "none"} " +
+            $"blackRatio={allBlack:F4} boardBlackRatio={boardBlack:F4} " +
+            $"uncertain={read.Uncertain.Count}/90 problem={read.Problem ?? "none"} " +
+            $"lowest=[{string.Join(" ", lowest)}] result={JieqiBoardClassifier.BoardFen(read.ToBoard())}";
+        try
+        {
+            var folder = Path.Combine(AppDataPaths.Current.DataDirectory, "diagnostics");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "jieqi-capture-trace.log"), msg + Environment.NewLine);
+            // The trace log above is the bounded record; only the newest rejected frame
+            // is kept as an image so a black/cropped capture can be inspected directly.
+            if (stage.Contains("REJECTED", StringComparison.OrdinalIgnoreCase))
+                File.WriteAllBytes(Path.Combine(folder, "jieqi-rejected-latest.png"), bytes);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -507,9 +557,13 @@ public partial class MainWindow
                 TraceJieqiCapture("web16-REJECTED", frame, geometry, read);
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "reject",
                     $"低置信 {read.Uncertain.Count}/90, problem={read.Problem ?? "none"}", 0, read.BoardFen));
+                var lowCells = string.Join("，", read.Uncertain.Take(6).Select(sq =>
+                    $"{new Square(sq.File, sq.Rank).Uci} {read.Confidence[sq.Rank * 9 + sq.File]:P0}"));
                 JieqiNotice($"本次识别质量不足：{read.Uncertain.Count}/90 格低置信" +
-                    (read.Problem is null ? "" : $"；{read.Problem}") +
-                    "。未使用前一次或错误结果，请让目标棋盘静止后重新连接并重新定位。");
+                    (read.Problem is null ? "" : $"；规则问题：{read.Problem}") +
+                    (lowCells.Length == 0 ? "" : $"；低置信格：{lowCells}") +
+                    "。未使用前一次结果。请让棋盘静止后点「① 连接并同步」重新捕获；" +
+                    "若反复出现，点「暂停并校正」在主界面直接修正局面。");
                 return;
             }
 

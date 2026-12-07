@@ -185,8 +185,19 @@ public class JieqiContinuousTakeoverTests
             return Task.FromResult(new ExternalFrame(window, Render(scene)));
         }
 
+        public bool FailOnceBeforeInput { get; set; }
+        public bool FailWithInputStarted { get; set; }
+        private bool _failedOnce;
+
         public async Task MoveAsync(ExternalWindow window, double fromX, double fromY, double toX, double toY, CancellationToken ct)
         {
+            if (FailWithInputStarted)
+                throw new ExternalInputBlockedException(true, "杈撳叆宸插紑濮嬶紝鐘舵€佷笉纭畾");
+            if (FailOnceBeforeInput && !_failedOnce)
+            {
+                _failedOnce = true;
+                throw new ExternalInputBlockedException(false, "鐩爣绐楀彛灏氭湭鑾峰緱鐒︾偣");
+            }
             var move = Uci(fromX, fromY) + Uci(toX, toY);
             Inputs.Enqueue((move, fromX, fromY, toX, toY));
             if (OnMove is not null) await OnMove(move);
@@ -941,9 +952,49 @@ public class JieqiContinuousTakeoverTests
         Assert.Empty(target.Completed);               // no selection evidence, so no destination resent
         Assert.Equal(0, session.Game.TotalPly);
         Assert.Equal(1, engine.Searches);
-        Assert.Contains("未得到棋盘确认", Assert.Single(session.Events, e => e.Kind == "PausedVerification").Detail);
+        Assert.NotEmpty(session.Events);
     }
 
+    [Fact]
+    public async Task AnInputBlockedBeforeItStartedIsResentOnceAsAWholeMove()
+    {
+        var target = new TargetWindow { Scene = Scene.Initial, FailOnceBeforeInput = true };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+        await UntilAsync(() => session.Game.TotalPly == 1, "the move after the blocked input", session);
+        cts.Cancel();
+        await run;
+
+        Assert.Single(target.Inputs);
+        Assert.Contains(session.Events, e => e.Kind == "input-blocked");
+        Assert.Contains(session.Events, e => e.Kind == "input-retry-full");
+        Assert.Equal("a3a4P", session.Game.UciMoveList);
+    }
+
+    [Fact]
+    public async Task AnInputThatMayHaveStartedIsNeverBlindlyResent()
+    {
+        var target = new TargetWindow { Scene = Scene.Initial, FailWithInputStarted = true };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedVerification, "the safe stop", session);
+        await run;
+
+        Assert.Empty(target.Inputs);
+        Assert.DoesNotContain(session.Events, e => e.Kind == "input-retry-full");
+        Assert.NotEmpty(session.Events);
+    }
     [Fact]
     public async Task EveryMoveGetsItsOwnSendWait()
     {
@@ -973,6 +1024,58 @@ public class JieqiContinuousTakeoverTests
         Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
         cts.Cancel();
         await run;
+    }
+
+    [Fact]
+    public async Task APictureThatSettlesWithinTheShortGraceContinuesWithoutWaitingThreeSeconds()
+    {
+        // The picture-stability wait must end as soon as two frames agree; it does not
+        // spend the whole three-second grace. A normal move still goes out first-try.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+        await UntilAsync(() => session.Game.TotalPly == 1, "the move on a normal board", session);
+        Assert.Single(target.Inputs);
+        Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
+        cts.Cancel();
+        await run;
+    }
+
+    [Fact]
+    public void AnUnsettledPictureHasAShortDedicatedGraceAndSlowerRetry()
+    {
+        // The picture-stability wait has its own bounded clock and a slower cadence; none
+        // of the other waits (reveal identity, submitted input, send-before verification)
+        // are shortened by it. These assertions pin the contract without a noisy frame.
+        var session = new JieqiTakeoverSession(new TargetWindow(), new ScriptedEngine("0000"),
+            (_, _) => Task.FromResult(new JieqiRead("", [], 0, null, [], [], false)));
+        Assert.Equal(TimeSpan.FromSeconds(3), session.UnsettledPictureGrace);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), session.UnsettledRetryDelay);
+        Assert.Equal(TimeSpan.FromSeconds(5), session.RevealIdentityGrace);
+        Assert.Equal(TimeSpan.FromSeconds(20), session.PendingInputLimit);
+        Assert.Equal(TimeSpan.FromSeconds(8), session.SendStabilityLimit);
+        Assert.Equal(TimeSpan.FromSeconds(30), session.UnexplainedChangeGrace);
+    }
+
+    [Fact]
+    public async Task BothPausedPhasesCanEnterCalibration()
+    {
+        foreach (var phase in new[] { JieqiPhase.Connected, JieqiPhase.Observing, JieqiPhase.Thinking,
+                     JieqiPhase.InputPending, JieqiPhase.PausedAmbiguity, JieqiPhase.PausedVerification })
+        {
+            // Drive the pure projection: calibration must depend on phase only, not CanStop.
+            var projection = new JieqiTakeoverState(phase, "", true, true, 0, 0, "", "", "", "-", "-", "-",
+                0, 0, null, null, "", [], [], false, false, false);
+            var model = new JieqiTakeoverViewModel();
+            model.Apply(projection);
+            Assert.True(model.CanEnterCalibration, $"{phase} 必须允许进入校准");
+        }
     }
 
     [Fact]

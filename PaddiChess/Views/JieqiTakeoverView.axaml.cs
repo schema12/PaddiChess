@@ -255,7 +255,7 @@ public partial class JieqiTakeoverView : UserControl
         CalibrationTurnText.Text = $"{(CurrentState.ControllerRed ? "接管红方" : "接管黑方")} · " +
             $"{(CurrentState.RedToMove ? "红方走棋" : "黑方走棋")}";
         StartButton.IsEnabled = !busy && _model.CanStart;
-        PauseButton.IsEnabled = !busy && _model.CanStop;
+        PauseButton.IsEnabled = !busy && _model.CanEnterCalibration;
         StopButton.IsEnabled = !busy && _model.CanStop;
         ConnectButton.IsEnabled = !busy && !_model.IsConnected && !_model.IsRunning;
         RelocateButton.IsEnabled = !busy && _model.IsConnected && !_model.IsRunning;

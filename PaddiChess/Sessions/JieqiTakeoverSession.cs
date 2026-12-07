@@ -91,6 +91,18 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// the click is bounded by <see cref="SendStabilityLimit"/>, including the frames the
     /// observation itself does not understand.</summary>
     private TimeSpan? _sendWaitSince;
+    /// <summary>Set by the last StepAsync when the picture itself was still moving, so the
+    /// outer loop can back off to a slower cadence. Never affects normal frame handling.</summary>
+    private bool _lastWaitWasUnsettled;
+    private TimeSpan? _unsettledSince;
+    /// <summary>Per-move count of safe whole-move resends after an input was blocked before
+    /// it started. Independent of destination completion and of the next move.</summary>
+    private int _fullMoveResends;
+    private const int MaximumFullMoveResends = 1;
+    /// <summary>Per-move resends after the input was sent but the web board never
+    /// reacted. Independent of the blocked-before-start count and destination completion.</summary>
+    private int _silentMoveResends;
+    private const int MaximumSilentMoveResends = 1;
     // The picture after the last confirmed move: a move that has just landed keeps its
     // arrival ring and the target may still be playing it out. Our input waits until the
     // board has been seen at rest for a couple of captures spanning RestAfterCommit, counted
@@ -106,8 +118,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// <summary>How long the identity of a changed cell may stay unreadable before the
     /// player is asked about exactly those cells.</summary>
     public TimeSpan RevealIdentityGrace { get; set; } = TimeSpan.FromSeconds(5);
-    /// <summary>How long a change may wait without becoming a position before the player is
-    /// asked to look at the board.</summary>
+    /// <summary>A picture that will not come to rest is given this long before the loop
+    /// stops and offers in-page calibration. This is ONLY for the "picture still moving"
+    /// wait: an identity that cannot be read and a move that cannot be matched have their
+    /// own, longer windows.</summary>
+    public TimeSpan UnsettledPictureGrace { get; set; } = TimeSpan.FromSeconds(3);
+    /// <summary>How long a still-unsettled picture is retried before the timeout above.
+    /// Normal recognition/confirmation/input frames keep the loop's fast 80 ms cadence.</summary>
+    public TimeSpan UnsettledRetryDelay { get; set; } = TimeSpan.FromMilliseconds(500);
+    /// <summary>How long a settled but unmatched board may wait for the opponent's move.</summary>
     public TimeSpan UnexplainedChangeGrace { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>How long a submitted move may stay unseen on the board before the loop stops
     /// rather than click again.</summary>
@@ -219,8 +238,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = null; _secondReader = null; _prepared = null;
         _pendingBaseMove = null; _pendingFrame = null;
         _verifyPrevious = null; _verifyReported = null;
-        _sendWaitSince = null;
+        _sendWaitSince = null; _unsettledSince = null;
         _restFramesAfterCommit = 0; _restSince = null; _commitJustConfirmed = false;
+        _fullMoveResends = 0;
         _inputRetry.Invalidate();
     }
 
@@ -401,7 +421,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 var step = await StepAsync(_loopCts.Token).ConfigureAwait(false);
                 if (step == StepResult.Paused || step == StepResult.Finished) break;
                 if (step == StepResult.WaitForFrame)
-                    await Task.Delay(80, _loopCts.Token).ConfigureAwait(false);
+                    await Task.Delay(_lastWaitWasUnsettled ? UnsettledRetryDelay : TimeSpan.FromMilliseconds(80),
+                        _loopCts.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { SetPhase(Phase == JieqiPhase.Idle ? Phase : JieqiPhase.PausedVerification, "已停止观察"); }
@@ -420,6 +441,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
     private async Task<StepResult> StepAsync(CancellationToken ct)
     {
+        _lastWaitWasUnsettled = false;
         var frame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
         // A backing-scale change is invisible to the board; a real resize moves the
         // grid and must be re-located. The ordinary path does this on every frame.
@@ -470,15 +492,46 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             // Waiting is the normal state while a move lands or a reveal plays. The loop
             // only stops when waiting cannot help: an identity the screen will not give,
-            // a change that is nothing legal, or a picture that never comes to rest.
-            if (_unresolved is { } open && _clock.Elapsed - open.Since >= RevealIdentityGrace)
+            // a move that cannot be matched, or a picture that never comes to rest.
+            // A picture that keeps changing but whose pieces read as the SAME board is
+            // treated separately: a marker or a clock redrawing is not a move, and it gets
+            // a short bounded wait rather than the long "unmatched move" window.
+            var pictureMoving = !change.Settled &&
+                change.Match is { Recognized: true, Moves.Count: 0 } &&
+                _unresolved is null && _pendingBaseMove is null;
+            if (pictureMoving)
+            {
+                _lastWaitWasUnsettled = true;
+                var unsettledSince = _unsettledSince ??= _clock.Elapsed;
+                if (_clock.Elapsed - unsettledSince >= UnsettledPictureGrace)
+                {
+                    _unsettledSince = null;
+                    SetPhase(JieqiPhase.PausedAmbiguity,
+                        $"画面持续变化已超过 {UnsettledPictureGrace.TotalSeconds:F0} 秒，棋盘棋子始终没有变化，" +
+                        "无法确认是动画、覆盖物还是屏幕刷新。\n未改动棋谱，也未发送任何着法。" +
+                        "请点击页面上的「暂停并校正」直接核对当前局面，或检查目标窗口后继续。");
+                    return StepResult.Paused;
+                }
+                var waited = _clock.Elapsed - unsettledSince;
+                Report($"正在核对画面是否稳定…（已等待 {waited.TotalSeconds:F1} 秒）");
+            }
+            else
+            {
+                // Only a DIFFERENT kind of wait clears the unsettled clock. A frame that
+                // happened to be settled while the picture keeps flickering must not reset
+                // it — otherwise an intermittent redraw makes the three-second window
+                // never expire.
+                if (_unresolved is not null || _pendingBaseMove is not null ||
+                    change.Match is { Recognized: false } || change.Match.Moves.Count > 0)
+                    _unsettledSince = null;
+                if (_unresolved is { } open && _clock.Elapsed - open.Since >= RevealIdentityGrace)
             {
                 SetPhase(JieqiPhase.PausedAmbiguity,
                     $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份无法确认（{open.Evidence}）。\n" +
                     (_secondReader is null ? "" :
                         "本安装目录没有可用的单字识别模型（Assets/Ocr），落点带标记、整盘识别读不准的棋子无法自动复核；" +
                         "把完整安装包中的 Assets/Ocr 复制到这里即可。\n") +
-                    "未猜测身份，棋谱保持到上一手。请点击「重新定位」，在校对窗口核对这几格后确认；" +
+                    "未猜测身份，棋谱保持到上一手。请点击页面上的「暂停并校正」直接核对这几格；" +
                     "已记录的棋谱会保留并接续（对方若已应手，照当前画面核对即可）。");
                 return StepResult.Paused;
             }
@@ -489,10 +542,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                     ? $"棋盘上的变化持续 {UnexplainedChangeGrace.TotalSeconds:F0} 秒无法对应合法揭棋着法：{change.Match.Message}。\n" +
                       "已记录的局面未改动。请点击「重新定位」核对棋盘后继续。"
                     : $"画面持续变化已超过 {UnexplainedChangeGrace.TotalSeconds:F0} 秒，无法确认棋盘状态。\n" +
-                      "已记录的局面未改动。请检查目标窗口是否有动画、弹窗或遮挡，处理后点击「重新定位」。");
+                      "已记录的局面未改动。请检查目标窗口是否有动画、弹窗或遮挡，" +
+                      "然后点击页面上的「暂停并校正」直接核对棋盘。");
                 return StepResult.Paused;
             }
             Report(PendingStatus(change), _unresolved is { } pendingCells ? pendingCells.Evidence : _diagnosis);
+            }
         }
         // A board understood to be unchanged has no unread cell.
         else if (change.State == BoardChangeState.NoChange) _unresolved = null;
@@ -521,7 +576,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // is still a wait with a limit: report it, and stop when it runs out.
             if (_sendWaitSince is { } waiting && _clock.Elapsed - waiting >= SendStabilityLimit)
             {
-                _sendWaitSince = null; _verifyPrevious = null; _verifyReported = null;
+                _sendWaitSince = null; _unsettledSince = null; _verifyPrevious = null; _verifyReported = null;
                 SetPhase(JieqiPhase.PausedAmbiguity,
                     $"已决定着法{(BestMove is { } ready ? " " + ready : "")}，但画面持续变化超过 {SendStabilityLimit.TotalSeconds:F0} 秒，" +
                     "无法确认发送前的棋盘状态。\n已记录的局面未改动，也没有发送任何着法。" +
@@ -669,7 +724,42 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         SetPhase(JieqiPhase.InputPending, $"发送着法 {prepared.Move}");
         Log("input", $"{prepared.Move} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0}) " +
             $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | history={game.UciMoveList}");
-        await _desktop.MoveAsync(_target!, aX, aY, bX, bY, ct).ConfigureAwait(false);
+        try
+        {
+            await _desktop.MoveAsync(_target!, aX, aY, bX, bY, ct).ConfigureAwait(false);
+        }
+        catch (ExternalInputBlockedException blocked) when (!blocked.InputStarted &&
+            _fullMoveResends < MaximumFullMoveResends)
+        {
+            // The platform refused the click before any input began. A whole-move resend
+            // cannot duplicate a partial submission, but only after a fresh frame proves
+            // the board is still exactly the one this decision was made for.
+            Log("input-blocked", $"{prepared.Move} 输入未开始即被拒绝：{blocked.Message}");
+            await Task.Delay(500, ct).ConfigureAwait(false);
+            var retryFrame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
+            var retryObservation = await _reader.ReadAsync(retryFrame, ct).ConfigureAwait(false);
+            if (!retryObservation.SettledWith(verifyObservation))
+            {
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"着法 {prepared.Move} 的输入被拒绝，重新截图期间画面不稳定，" +
+                    "无法确认是否可安全重发。请点击「暂停并校正」核对局面。");
+                return StepResult.Paused;
+            }
+            var retryRead = await ReadObservationAsync(retryFrame, retryObservation, ct).ConfigureAwait(false);
+            var stillSame = _tracker!.MatchRecognizedPosition(retryRead, _game, retryObservation, null) is
+                { Recognized: true, Moves.Count: 0 };
+            if (!stillSame)
+            {
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"着法 {prepared.Move} 的输入被拒绝，且画面已不再是发送前的局面，" +
+                    "为避免重复落子已暂停。请点击「暂停并校正」核对局面。");
+                return StepResult.Paused;
+            }
+            _fullMoveResends++;
+            Log("input-retry-full", $"{prepared.Move} 输入未开始，整步安全重发 {_fullMoveResends}/{MaximumFullMoveResends}");
+            SetPhase(JieqiPhase.InputPending, $"输入被拒绝，安全重发着法 {prepared.Move}");
+            await _desktop.MoveAsync(_target!, aX, aY, bX, bY, ct).ConfigureAwait(false);
+        }
         // The input call has returned. Whether the game took it is a separate question,
         // answered only by the screen: "input-sent" here, "input-selected" when the source
         // square shows the selection, and the confirmed move when it lands.
@@ -684,7 +774,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // timestamp behind made every move after the first look like it had already been
         // waiting for the whole session, so the loop stopped on "画面持续变化超过 8 秒"
         // before the board had even been looked at.
-        _sendWaitSince = null;
+        _sendWaitSince = null; _unsettledSince = null;
         _verifyPrevious = null;
         _verifyReported = null;
         _restFramesAfterCommit = 0;
@@ -921,7 +1011,38 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             Log("input-selected", $"{_pendingBaseMove} 起点已显示选中，等待终点落子");
         }
         if (!change.Settled || !selected)
-        { _inputRetry.Invalidate(); return false; }
+        {
+            _inputRetry.Invalidate();
+            // Case C: the whole input was sent but the target shows nothing. Only after
+            // the picture is settled AND an independent read confirms the exact pre-move
+            // board may the whole move be sent once more. With no selection evidence we
+            // must not send just the destination. An unclear picture never resends.
+            if (change.Settled && !selected && _silentMoveResends < MaximumSilentMoveResends &&
+                _clock.Elapsed - _pendingSentAt >= TimeSpan.FromMilliseconds(2500))
+            {
+                var silentRead = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
+                var stillBefore = _tracker!.MatchRecognizedPosition(silentRead, _game, observation,
+                    _pendingBaseMove) is { Recognized: true, Moves.Count: 0 };
+                if (stillBefore)
+                {
+                    _silentMoveResends++;
+                    Log("input-retry-silent", $"{_pendingBaseMove} 网页无响应，原局面已独立确认，整步重发 " +
+                        $"{_silentMoveResends}/{MaximumSilentMoveResends}");
+                    SetPhase(JieqiPhase.InputPending, $"网页未响应，重发着法 {_pendingBaseMove}");
+                    Square.TryParseUci(_pendingBaseMove![2..], out var silentEnd);
+                    var silentFrom = _calibration!.Point(_pendingFrom);
+                    var silentTo = _calibration.Point(silentEnd);
+                    var (fsx, fsy) = ExternalCaptureGeometry.ToWindowPoint(silentFrom.X, silentFrom.Y,
+                        observation.Width, observation.Height, _target!);
+                    var (tsx, tsy) = ExternalCaptureGeometry.ToWindowPoint(silentTo.X, silentTo.Y,
+                        observation.Width, observation.Height, _target!);
+                    await _desktop.MoveAsync(_target!, fsx, fsy, tsx, tsy, ct).ConfigureAwait(false);
+                    _pendingSentAt = _clock.Elapsed;
+                    return true;
+                }
+            }
+            return false;
+        }
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
         // Either the board is exactly as confirmed, or our piece stands revealed at its own
         // square: the target turns a face-down piece over as soon as it is selected.
@@ -994,6 +1115,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = null;
         _prepared = null;
         _pendingBaseMove = null;
+        _fullMoveResends = 0;   // each move starts with its own retry budget
         _inputRetry.Invalidate();
         // The board has only just changed: our own input waits for the target to finish
         // drawing this move, counted in settled captures rather than in milliseconds.

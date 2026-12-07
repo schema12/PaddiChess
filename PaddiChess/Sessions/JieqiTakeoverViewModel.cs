@@ -64,6 +64,11 @@ public sealed class JieqiTakeoverViewModel
     public bool CanStart => _snapshot.CanStart;
     public bool CanStop => _snapshot.CanStop;
     public bool CanCorrectTurn => _snapshot.CanCorrectTurn;
+    /// <summary>Calibration is a separate capability from stopping the loop: every connected
+    /// state, including both paused ones, must be able to open the in-page editor.</summary>
+    public bool CanEnterCalibration => IsConnected && _snapshot.Phase is
+        JieqiPhase.Connected or JieqiPhase.Observing or JieqiPhase.Thinking or
+        JieqiPhase.InputPending or JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification;
 
     /// <summary>Compact badge text, e.g. "观察中 · 揭棋".</summary>
     public string ConnectionText => _snapshot.Phase switch
