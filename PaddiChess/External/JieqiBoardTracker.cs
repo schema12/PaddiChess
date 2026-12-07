@@ -234,6 +234,20 @@ public sealed class JieqiBoardTracker
             $"| unresolved={string.Join(",", unresolved.Select(s => s.Uci))} | candidates={candidateCount} " +
             $"| pending={pendingBaseMove ?? "-"} | outcome={outcome}";
 
+        // A changed cell only needs an identity when the rules cannot supply it: the arrival
+        // of a piece that was already face-up is known before the read is made (the same
+        // piece moved there), and a square a piece left says nothing about identity. Only a
+        // face-down mover's arrival does. So the line is resolved first, with the read's
+        // undecided cells named, and an undecided cell that the line cannot explain still
+        // stops the frame — while a revealed piece's own move no longer waits for a read of
+        // a square the rules already answer.
+        var undecided = unresolved.Select(s => s.Rank * 9 + s.File).ToHashSet();
+        var lines = ResolveLines(game, Candidates(game, pendingBaseMove, recoverMissedPair: true), board,
+            out var singlePly, undecided);
+        if (lines.Count == 1 && undecided.All(cell => ExplainedByRules(game, lines[0], cell)))
+            return new(true, lines[0], observed.Error, "已按棋子身份核验合法揭棋变化")
+            { Diagnostics = Diag("matched", singlePly) };
+
         if (unresolved.Length > 0)
             return new(false, [], observed.Error, $"发生变化的格子尚不能确定：{Describe(unresolved)}")
             { Diagnostics = Diag("changed-uncertain"), Unresolved = unresolved };
@@ -245,7 +259,6 @@ public sealed class JieqiBoardTracker
         if (SameBoard(board, game.Board))
             return new(true, [], observed.Error, "整盘棋子一致") { Diagnostics = Diag("unchanged") };
 
-        var lines = ResolveLines(game, Candidates(game, pendingBaseMove, recoverMissedPair: true), board, out var singlePly);
         if (lines.Count > 1) return new(false, [], observed.Error, "多个合法着法序列对应同一局面，请人工核对")
         { Diagnostics = Diag("ambiguous", singlePly) };
         if (lines.Count == 0)
@@ -270,9 +283,13 @@ public sealed class JieqiBoardTracker
     /// stands with in that board, so the rules supply nothing. A pair is a move and the
     /// reply to it that were both unseen; when the reply took the piece the first move
     /// uncovered, the screen no longer shows what it was, and that pair is not offered.
+    /// <para><paramref name="undecided"/> names cells the read could not settle. For a
+    /// revealed mover the arrival is known without them, so the comparison takes the
+    /// mover's own identity there instead of the read's guess; everywhere else the
+    /// undecided cell keeps what the read said and the line will not match.</para>
     /// </summary>
     private static List<JieqiMove[]> ResolveLines(JieqiGame game, IReadOnlyList<ChessMove[]> candidates,
-        char[,] board, out int singlePly)
+        char[,] board, out int singlePly, IReadOnlySet<int>? undecided = null)
     {
         var lines = new List<JieqiMove[]>();
         JieqiGame? replay = null;
@@ -284,8 +301,19 @@ public sealed class JieqiBoardTracker
                 singlePly++;
                 var move = moves[0];
                 var expected = ExpectedBoard(game, move, board);
-                if (expected is null || !SameBoard(expected, board)) continue;
-                lines.Add([new JieqiMove(move.From, move.To, RevealOf(move, game, board) ?? '\0', '\0')]);
+                if (expected is null) continue;
+                // A revealed mover's arrival is the piece that moved; a cell the read could
+                // not decide is compared with that instead of with the read's guess.
+                var observed = board;
+                var target = move.To.Rank * 9 + move.To.File;
+                if (undecided is not null && undecided.Contains(target) &&
+                    !JieqiGame.IsDark(game.Board[move.From.Rank, move.From.File]))
+                {
+                    observed = (char[,])board.Clone();
+                    observed[move.To.Rank, move.To.File] = expected[move.To.Rank, move.To.File];
+                }
+                if (!SameBoard(expected, observed)) continue;
+                lines.Add([new JieqiMove(move.From, move.To, RevealOf(move, game, observed) ?? '\0', '\0')]);
             }
             else if (moves.Length == 2)
             {
@@ -364,6 +392,25 @@ public sealed class JieqiBoardTracker
         for (var i = 0; i < 90; i++)
             if (!changed.Contains(i)) board[i / 9, i % 9] = game.Board[i / 9, i % 9];
         return (board, changed);
+    }
+
+    /// <summary>
+    /// Whether the rules alone fix this cell: a square a piece left, or the arrival of a
+    /// piece that was already face-up when the line started. A face-down mover's arrival is
+    /// not among them — what it turned up with exists only on the screen.
+    /// </summary>
+    private static bool ExplainedByRules(JieqiGame game, IReadOnlyList<JieqiMove> line, int cell)
+    {
+        var from = new Square(cell % 9, cell / 9);
+        var mover = line[0];
+        if (mover.From == from) return true;
+        var startPiece = game.Board[mover.From.Rank, mover.From.File];
+        if (mover.To == from) return !JieqiGame.IsDark(startPiece);
+        // A reply's arrival: the second mover is whatever the first move left on its square.
+        if (line.Count == 2 && line[1].To == from && line[1].From == mover.To)
+            return !JieqiGame.IsDark(startPiece) && !JieqiGame.IsDark(line[1].RevealedIdentity == '\0'
+                ? startPiece : line[1].RevealedIdentity);
+        return false;
     }
 
     /// <summary>"h0" in a form a player can find on the board: rows and columns counted from the top left.</summary>
