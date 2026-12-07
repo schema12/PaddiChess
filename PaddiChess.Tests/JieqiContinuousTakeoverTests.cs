@@ -176,11 +176,11 @@ public class JieqiContinuousTakeoverTests
             else if (_flicker) scene = scene with { RevealEffect = true };
             else if (_jitter)
             {
-                // A bright block stepping between two spots inside an EMPTY area of the
-                // board on every capture: the pieces never change, so the board reads the
-                // same, but no two captures look alike.
+                // A small pointer stepping between two spots inside EMPTY squares on every
+                // capture. It never covers a piece, so the board still reads the same, yet
+                // no two captures are identical — exactly a cursor resting on the board.
                 var step = Interlocked.Increment(ref _noise) % 2;
-                scene = scene with { Overlay = step == 0 ? (240, 240) : (300, 240) };
+                scene = scene with { Pointer = step == 0 ? (4, 3, false) : (4, 5, false) };
             }
             return Task.FromResult(new ExternalFrame(window, Render(scene)));
         }
@@ -835,12 +835,12 @@ public class JieqiContinuousTakeoverTests
     }
 
     [Fact]
-    public async Task APointerThatComesAndGoesDoesNotHoldTheSendBack()
+    public async Task APointerThatKeepsMovingDoesNotHoldTheSendBackForEver()
     {
-        // A pointer moving over the board between captures makes consecutive frames differ,
-        // but the board under it is at rest: the check must settle as soon as the pointer
-        // stops being the only difference, not wait for a pixel-perfect board.
-        var target = new TargetWindow { Scene = Scene.Initial };
+        // A pointer resting somewhere on the board is part of the picture and moves between
+        // captures. The board under it never changes, so the wait must end: the loop looks
+        // at the pieces, not at whether two screenshots are byte-identical.
+        var target = new TargetWindow { Scene = Scene.Initial, Jitter = true };
         var reader = new TargetReader();
         var engine = new ScriptedEngine("a3a4", "0000");
         var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
@@ -850,18 +850,8 @@ public class JieqiContinuousTakeoverTests
             cts.Token, correctedFen: JieqiGame.InitialFen);
         var run = session.RunAsync(cts.Token);
 
-        // The pointer moves across the board while the loop is deciding, then leaves.
-        var moving = Task.Run(async () =>
-        {
-            for (var i = 0; i < 12; i++)
-            {
-                target.Scene = Scene.Initial with { Pointer = (2 + i % 4, 3 + i % 3, false) };
-                await Task.Delay(70);
-            }
-            target.Scene = Scene.Initial;
-        });
-        await moving;
-        await UntilAsync(() => session.Game.TotalPly == 1, "the move after the pointer left", session);
+        // The pointer never stops moving; the move must still be sent.
+        await UntilAsync(() => session.Game.TotalPly == 1, "the move while the pointer kept moving", session);
         Assert.Single(target.Inputs);
         Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
         cts.Cancel();
@@ -952,6 +942,37 @@ public class JieqiContinuousTakeoverTests
         Assert.Equal(0, session.Game.TotalPly);
         Assert.Equal(1, engine.Searches);
         Assert.Contains("未得到棋盘确认", Assert.Single(session.Events, e => e.Kind == "PausedVerification").Detail);
+    }
+
+    [Fact]
+    public async Task EveryMoveGetsItsOwnSendWait()
+    {
+        // The send wait belongs to one decision. When it was not cleared after a delivery,
+        // the next move inherited the first one's timestamp and the loop stopped at once
+        // with "画面持续变化超过 8 秒" — the fault that made a live session stop after one
+        // move. A short limit keeps a fast test from hiding the mistake.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "a4a5", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
+            { SendStabilityLimit = TimeSpan.FromMilliseconds(600) };
+        var reveals = new Dictionary<string, char> { ["a3a4"] = 'P', ["a4a5"] = '\0' };
+        target.OnMove = move => { AnswerInput(target, move, reveals[move]); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        // Our first move, then the opponent's answer, then our second: each send needs its
+        // own wait, and the second must not inherit the first one's clock.
+        await UntilAsync(() => session.Game.TotalPly == 1, "our first move", session);
+        await PlayAsync(target, "h7", "h0", 'n', basis: Scene.Initial.Play("a3", "a4", 'P'));
+        await UntilAsync(() => session.Game.TotalPly >= 3, "our second move", session);
+
+        Assert.Equal(2, target.Inputs.Count);
+        Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
+        cts.Cancel();
+        await run;
     }
 
     [Fact]

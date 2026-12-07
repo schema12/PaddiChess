@@ -680,6 +680,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _pendingSentAt = _clock.Elapsed;
         _inputRetry.Submitted(_clock.Elapsed);
         _changes.Accept();
+        // This decision is delivered: the next one starts its own send wait. Leaving the
+        // timestamp behind made every move after the first look like it had already been
+        // waiting for the whole session, so the loop stopped on "画面持续变化超过 8 秒"
+        // before the board had even been looked at.
+        _sendWaitSince = null;
+        _verifyPrevious = null;
+        _verifyReported = null;
+        _restFramesAfterCommit = 0;
+        _restSince = null;
         return StepResult.Progressed;
     }
 
