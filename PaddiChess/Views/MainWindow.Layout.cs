@@ -14,6 +14,9 @@ public partial class MainWindow
     private GridLength[]? _externalReviewWidths;
     private bool _workspaceLayoutInitialized;
     private bool? _compactExternalRows;
+    // True while the jieqi takeover owns the whole workspace. The ordinary panes are only
+    // hidden for that scene; they are never rebound to jieqi data or destroyed.
+    private bool JieqiWorkspaceOwnsScene => ExternalJieqiMode && _workspaceScene == WorkspaceScene.External;
 
     private void PlayWorkspace_Click(object? sender, RoutedEventArgs e) => MainTabs.SelectedIndex = 0;
     private void ExternalWorkspace_Click(object? sender, RoutedEventArgs e) => MainTabs.SelectedIndex = 3;
@@ -169,9 +172,11 @@ public partial class MainWindow
             Grid.SetColumnSpan(DetailsPane, scene == WorkspaceScene.Configuration ? 5 : 1);
             _workspaceScene = scene;
         }
-        BoardPane.IsVisible = BoardPaneSplitter.IsVisible = scene != WorkspaceScene.Configuration;
-        RecordPane.IsVisible = scene != WorkspaceScene.Configuration;
-        DetailsPaneSplitter.IsVisible = scene == WorkspaceScene.Play;
+        BoardPane.IsVisible = BoardPaneSplitter.IsVisible = scene != WorkspaceScene.Configuration && !JieqiWorkspaceOwnsScene;
+        RecordPane.IsVisible = scene != WorkspaceScene.Configuration && !JieqiWorkspaceOwnsScene;
+        DetailsPane.IsVisible = !JieqiWorkspaceOwnsScene;
+        JieqiWorkspaceHost.IsVisible = JieqiWorkspaceOwnsScene;
+        DetailsPaneSplitter.IsVisible = scene == WorkspaceScene.Play && !JieqiWorkspaceOwnsScene;
         RecordPane.MinWidth = scene == WorkspaceScene.External ? 0 : 190;
         RecordPane.Padding = new Thickness(scene == WorkspaceScene.External ? 0 : 12);
         RecordPane.BorderThickness = new Thickness(scene == WorkspaceScene.External ? 0 : 1);

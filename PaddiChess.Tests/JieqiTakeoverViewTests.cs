@@ -428,4 +428,89 @@ public class JieqiSetupPreviewTests
             return true;
         }, CancellationToken.None);
     }
+
+    [Theory]
+    [InlineData(1360, 880)]
+    [InlineData(1200, 700)]
+    public async Task CalibrationWorkspaceRendersAtBothSizes(int width, int height)
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var window = new Window { Width = width, Height = height };
+            var page = new JieqiTakeoverView();
+            window.Content = page;
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
+                var game = new JieqiGame();
+                page.BeginCalibration(game, flipped: false);
+                window.UpdateLayout();
+                Assert.True(page.IsCalibrating);
+                Assert.True(page.FindControl<Border>("CalibrationCard")!.IsVisible);
+                Assert.False(page.FindControl<Border>("SummaryCard")!.IsVisible);
+                var folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../artifacts/ui"));
+                Directory.CreateDirectory(folder);
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                frame!.Save(Path.Combine(folder, $"jieqi-calibration-{width}x{height}.png"));
+
+                page.EndCalibration();
+                window.UpdateLayout();
+                Assert.False(page.IsCalibrating);
+                Assert.False(page.FindControl<Border>("CalibrationCard")!.IsVisible);
+                Assert.True(page.FindControl<Border>("SummaryCard")!.IsVisible);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task TheSideSelectorsWorkBeforeConnectingAndCarryIntoTheConnect()
+    {
+        // The takeover page's 接管 / 轮到 selectors are the connect parameters. They used to
+        // be disabled until a session existed, so a choice made here before connecting was
+        // impossible to express and the session took the review window's default — which is
+        // how a takeover ended up waiting for a side that was never going to move.
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverState.Idle);
+                window.UpdateLayout();
+
+                var side = page.FindControl<SafeComboBox>("SideBox")!;
+                var turn = page.FindControl<SafeComboBox>("TurnBox")!;
+                Assert.True(side.IsEnabled, "未连接时接管方选择必须可用");
+                Assert.True(turn.IsEnabled, "未连接时轮到谁选择必须可用");
+
+                Assert.True(page.SelectedControllerRed);
+                Assert.True(page.SelectedTurnRed);
+                var commands = new List<JieqiViewCommand>();
+                page.CommandRequested += (_, c) => commands.Add(c);
+                // LoadFixture is the preview seam and deliberately raises no commands, so
+                // drive the selector the way the real page does.
+                turn.SelectedIndex = 1;
+                page.RaiseForTest(JieqiViewCommand.TurnBlack);
+                Assert.Contains(JieqiViewCommand.TurnBlack, commands);
+                Assert.False(page.SelectedTurnRed, "页面必须保留用户选的黑方行棋");
+                Assert.True(page.SelectedControllerRed, "接管方没有被动过");
+
+                // ShowSelection seeds the page before the user touches it, and raises no
+                // commands. Once touched, the connect flow reads these values instead of
+                // the review window's.
+                var before = commands.Count;
+                page.ShowSelection(controllerRed: false, turnRed: false);
+                Assert.False(page.SelectedControllerRed);
+                Assert.False(page.SelectedTurnRed);
+                Assert.Equal(before, commands.Count);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
 }

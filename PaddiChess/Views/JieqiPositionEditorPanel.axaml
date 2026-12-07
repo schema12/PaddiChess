@@ -1,0 +1,62 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:PaddiXiangqi" xmlns:views="using:PaddiXiangqi.Views"
+             x:Class="PaddiXiangqi.Views.JieqiPositionEditorPanel"
+             Background="Transparent">
+  <!-- Shared jieqi position-calibration tools. Both JieqiSetupWindow and the in-place
+       takeover workspace use this one control, so the palette, capture chips, pool
+       computation and validation cannot drift into two rule sets. The board itself is
+       owned by the host; this panel only edits a draft JieqiGame exposed by the host. -->
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="10" Margin="2">
+
+      <!-- tools -->
+      <Border Background="White" BorderBrush="#E0E7F0" BorderThickness="1" CornerRadius="12" Padding="12">
+        <StackPanel Spacing="8">
+          <TextBlock Text="校准工具" Classes="sectionTitle"/>
+          <WrapPanel x:Name="ToolRow">
+            <WrapPanel.Styles>
+              <Style Selector="Button"><Setter Property="Margin" Value="0,0,6,4"/><Setter Property="Padding" Value="9,6"/></Style>
+            </WrapPanel.Styles>
+            <Button x:Name="TurnButton" Content="轮到红方" ToolTip.Tip="点击切换揭棋局面行棋方"/>
+            <Button x:Name="FlipButton" Content="翻转视角" ToolTip.Tip="目标窗口红上黑下时翻转校对棋盘"/>
+          </WrapPanel>
+          <views:PiecePaletteView x:Name="Palette"/>
+          <WrapPanel x:Name="EditRow">
+            <WrapPanel.Styles>
+              <Style Selector="Button"><Setter Property="Margin" Value="0,0,6,4"/><Setter Property="Padding" Value="9,6"/></Style>
+            </WrapPanel.Styles>
+            <Button x:Name="DarkButton" Content="暗子（统一）" ToolTip.Tip="点击后在棋盘起始格放置暗子；红黑由揭棋规则确定"/>
+            <Button x:Name="MoveButton" Content="选择 / 移动"/>
+            <Button x:Name="EraseButton" Content="擦除（或双击格子）"/>
+            <Button x:Name="UndoButton" Content="撤销编辑"/>
+            <Button x:Name="StandardButton" Content="标准开局"/>
+            <Button x:Name="ClearButton" Content="清空棋盘"/>
+          </WrapPanel>
+          <TextBlock x:Name="ToolHint" TextWrapping="Wrap" FontSize="11" Foreground="#42618B"/>
+        </StackPanel>
+      </Border>
+
+      <!-- captures -->
+      <Border Background="White" BorderBrush="#E0E7F0" BorderThickness="1" CornerRadius="12" Padding="12">
+        <StackPanel Spacing="6">
+          <TextBlock Text="已吃棋子（左键 +1，到上限再点归零；右键 -1）" FontSize="12" FontWeight="SemiBold" Foreground="#26384C"/>
+          <TextBlock Text="红方吃掉（黑子）" FontSize="11" Foreground="#48607D"/>
+          <WrapPanel x:Name="RedCapturesPanel" Orientation="Horizontal"/>
+          <TextBlock Text="黑方吃掉（红子）" FontSize="11" Foreground="#48607D"/>
+          <WrapPanel x:Name="BlackCapturesPanel" Orientation="Horizontal"/>
+          <TextBlock Text="未知暗子被吃（只记数量）" FontSize="11" Foreground="#48607D"/>
+          <WrapPanel x:Name="DarkCapturesPanel" Orientation="Horizontal"/>
+        </StackPanel>
+      </Border>
+
+      <!-- status -->
+      <Border Background="#F0F5FD" BorderBrush="#A9C2EB" BorderThickness="3,0,0,0" CornerRadius="6" Padding="10,8">
+        <StackPanel Spacing="5">
+          <TextBlock x:Name="Validation" TextWrapping="Wrap" FontSize="11" Foreground="#A23840"/>
+          <TextBlock x:Name="PoolText" TextWrapping="Wrap" FontSize="11" Foreground="#345476"/>
+          <TextBlock x:Name="EditorStatus" TextWrapping="Wrap" FontSize="11" Foreground="#35445B"/>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

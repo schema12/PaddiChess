@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using PaddiXiangqi.Core;
@@ -136,9 +137,33 @@ public partial class MainWindow
         var jieqi = ExternalJieqiMode;
         ExternalWorkspaceRoot.IsVisible = !jieqi;
         JieqiPage.IsVisible = jieqi;
+        // Jieqi owns the whole takeover workspace. Move the existing page into its own
+        // host instead of leaving it squeezed into the ordinary DetailsPane tab; no second
+        // jieqi board is ever created, and the ordinary panes are only hidden, never
+        // rebound or destroyed, so switching back restores them exactly.
+        JieqiWorkspaceHost.IsVisible = jieqi;
+        BoardPane.IsVisible = !(jieqi && _workspaceScene == WorkspaceScene.External);
+        BoardPaneSplitter.IsVisible = BoardPane.IsVisible;
+        RecordPane.IsVisible = !jieqi && _workspaceScene != WorkspaceScene.Configuration;
+        DetailsPane.IsVisible = !(jieqi && _workspaceScene == WorkspaceScene.External);
+        DetailsPaneSplitter.IsVisible = !jieqi && _workspaceScene == WorkspaceScene.Play;
+        ExternalAnalysisPane.IsVisible = !jieqi && _workspaceScene == WorkspaceScene.External;
         if (jieqi)
         {
+            if (JieqiPage.Parent != JieqiWorkspaceHost)
+            {
+                if (JieqiPage.Parent is Panel old) old.Children.Remove(JieqiPage);
+                JieqiWorkspaceHost.Child = JieqiPage;
+            }
             RefreshJieqiPage();
+        }
+        else if (JieqiPage.Parent == JieqiWorkspaceHost)
+        {
+            JieqiWorkspaceHost.Child = null;
+            // Put it back where MainWindow.axaml declared it so the next jieqi switch and
+            // the preview fixtures see the same tree position again.
+            var root = ExternalTab.Content as Grid;
+            if (root is not null && !root.Children.Contains(JieqiPage)) root.Children.Insert(0, JieqiPage);
         }
     }
 
@@ -167,22 +192,92 @@ public partial class MainWindow
             case JieqiViewCommand.Stop: StopJieqi(); break;
             case JieqiViewCommand.Relocate: _ = ConnectJieqiExternalAsync(JieqiPage.SelectedWindow ?? _jieqiSession?.Target); break;
             case JieqiViewCommand.ControllerRed:
+                _jieqiPageSelectionTouched = true;
+                // Before a session exists the selectors are the connect parameters; the
+                // page keeps the value itself, so there is nothing to push to a session yet.
                 _jieqiSession?.SetControllerSide(true);
                 RefreshJieqiPage();
                 break;
             case JieqiViewCommand.ControllerBlack:
+                _jieqiPageSelectionTouched = true;
                 _jieqiSession?.SetControllerSide(false);
                 RefreshJieqiPage();
                 break;
             case JieqiViewCommand.TurnRed:
+                _jieqiPageSelectionTouched = true;
                 _jieqiSession?.SetTurn(true);
                 RefreshJieqiPage();
                 break;
             case JieqiViewCommand.TurnBlack:
+                _jieqiPageSelectionTouched = true;
                 _jieqiSession?.SetTurn(false);
                 RefreshJieqiPage();
                 break;
+            case JieqiViewCommand.PauseAndCalibrate:
+                _ = PauseJieqiForCalibrationAsync();
+                break;
+            case JieqiViewCommand.CancelCalibration:
+                JieqiPage.EndCalibration();
+                RefreshJieqiPage();
+                break;
+            case JieqiViewCommand.ApplyCalibration:
+                _ = ApplyJieqiCalibrationAsync();
+                break;
         }
+    }
+
+    /// <summary>Stops the loop and awaits it before opening the draft editor: no click may be
+    /// in flight while the board becomes editable, and the session/target stay alive.</summary>
+    private async Task PauseJieqiForCalibrationAsync()
+    {
+        var session = _jieqiSession;
+        if (session is null) return;
+        await StopJieqiAsync().ConfigureAwait(true);
+        JieqiPage.BeginCalibration(session.Game, session.Calibration?.RedAtTop ?? false);
+        JieqiPage.SetNotice("已暂停接管。当前棋盘进入校准草稿，修改只作用于草稿；确认后从校正局面继续。");
+        RefreshJieqiPage();
+    }
+
+    /// <summary>
+    /// Applies the reviewed draft as the new authoritative position. The recorded line is
+    /// kept only when it can be replayed onto the corrected board; otherwise the loop starts
+    /// a new line from the corrected position and the UI says so.
+    /// </summary>
+    private async Task ApplyJieqiCalibrationAsync()
+    {
+        var draft = JieqiPage.CalibrationResult();
+        if (draft is null)
+        {
+            JieqiPage.SetNotice("校准局面未通过校验，请修正后再应用。");
+            return;
+        }
+        var session = _jieqiSession;
+        var target = session?.Target;
+        var calibration = session?.Calibration;
+        if (session is null || target is null || calibration is null)
+        {
+            JieqiPage.SetNotice("没有正在接管的揭棋会话，无法应用校正。");
+            return;
+        }
+        var (fen, redCaptures, blackCaptures) = draft.Value;
+        var line = session.Line;
+        var continued = JieqiTakeoverSession.TryContinueLine(line,
+            new JieqiRead(fen, [], 0, null, [], [], false).ToBoard(), out _, out _);
+        // Disposing the old session releases its history store and engine gate. A fresh
+        // session is then connected on the corrected board with fresh observation caches.
+        await session.DisposeAsync().ConfigureAwait(true);
+        _jieqiSession = null;
+        JieqiPage.EndCalibration();
+        _jieqiLastSetup = null;
+        _jieqiPageSelectionTouched = true;
+        // Reuse the normal connect flow's correction path, but neither the old observation
+        // cache nor the old move list is silently carried into it when the line cannot replay.
+        await ConnectJieqiExternalAsync(target, correctedFen: fen,
+            continueFrom: continued ? line : null,
+            redCaptures: redCaptures, blackCaptures: blackCaptures).ConfigureAwait(true);
+        JieqiPage.SetNotice(continued
+            ? "已应用校正并从校正局面继续接管（原棋谱保留）。"
+            : "已应用校正；当前局面无法接续原棋谱，新棋谱从校正局面重新开始。");
     }
 
     // The shared top-row buttons dispatch to the active mode. In jieqi mode the
@@ -316,13 +411,18 @@ public partial class MainWindow
     }
 
     private JieqiSetupResult? _jieqiLastSetup;
+    // True once the user has worked the takeover page's own 接管 / 轮到 selectors. From then
+    // on those values win over the review window's proposal, including across re-locations.
+    private bool _jieqiPageSelectionTouched;
     // The board orientation is a property of the target window/camera setup, not of
     // a single frame. Auto-detecting it on every re-connect makes identical boards
     // flip between runs when K/k detection is uncertain. Remember the confirmed
     // orientation and reuse it for subsequent re-locations.
     private bool? _jieqiConfirmedRedAtTop;
 
-    private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null)
+    private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null,
+        string? correctedFen = null, JieqiMoveLine? continueFrom = null,
+        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
     {
         // Re-locate / re-connect is a fresh lifecycle: stop and release the previous
         // session first, otherwise its loop can keep capturing and posting input while
@@ -422,10 +522,28 @@ public partial class MainWindow
             // first connect for this window restores a prior session.
             var isRelocate = _jieqiLastSetup is not null;
             var restored = isRelocate ? null : LoadJieqiPersistence(target.Id);
-            var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
-                restored?.RedCaptures, restored?.BlackCaptures, modelName, frame.Png, geometry);
-            var result = await setup.ShowDialog<JieqiSetupResult?>(this);
-            if (result is null) { JieqiNotice("已取消揭棋连接。"); return; }
+            JieqiSetupResult result;
+            if (correctedFen is not null)
+            {
+                // In-place calibration already produced an authoritative board; no review
+                // dialog. Reuse the normal result shape so persistence and sample handling
+                // below stay on one path.
+                var rc = redCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
+                var bc = blackCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
+                var sides = JieqiPage.SelectedControllerRed;
+                result = new JieqiSetupResult(correctedFen, sides, 3, false,
+                    $"红吃 {rc.R}/{rc.N}/{rc.B}/{rc.A}/{rc.C}/{rc.P} 未知{rc.Unknown}；" +
+                    $"黑吃 {bc.R}/{bc.N}/{bc.B}/{bc.A}/{bc.C}/{bc.P} 未知{bc.Unknown}",
+                    rc, bc, _jieqiConfirmedRedAtTop ?? geometry.RedAtTop);
+            }
+            else
+            {
+                var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
+                    restored?.RedCaptures, restored?.BlackCaptures, modelName, frame.Png, geometry);
+                var shown = await setup.ShowDialog<JieqiSetupResult?>(this);
+                if (shown is null) { JieqiNotice("已取消揭棋连接。"); return; }
+                result = shown;
+            }
             _jieqiLastSetup = result;
             _jieqiConfirmedRedAtTop = result.RedAtTop;
 
@@ -452,8 +570,23 @@ public partial class MainWindow
             var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
             { UseDepthLimit = false };
             var calibration = geometry with { RedAtTop = result.RedAtTop };
-            await session.ConnectAsync(target, calibration, result.ControllerRed, redToMove, pool, settings,
-                _externalPermissionLifetime.Token, correctedFen: result.Fen, continueFrom: previousLine);
+            // The review window proposes both values; the two selectors on the takeover page
+            // can override them before connecting. They used to be ignored here, so a choice
+            // made on the page had no effect on the session at all and the loop sat waiting
+            // for a side that never came to move.
+            var controllerRed = JieqiPage.SelectedControllerRed;
+            var sideToMoveRed = JieqiPage.SelectedTurnRed;
+            // Seed the page from the review window only when the user has not expressed a
+            // preference of their own yet — the selectors keep their last position.
+            if (!_jieqiPageSelectionTouched)
+            {
+                JieqiPage.ShowSelection(result.ControllerRed, redToMove);
+                controllerRed = result.ControllerRed;
+                sideToMoveRed = redToMove;
+            }
+            await session.ConnectAsync(target, calibration, controllerRed, sideToMoveRed, pool, settings,
+                _externalPermissionLifetime.Token, correctedFen: result.Fen,
+                continueFrom: continueFrom ?? previousLine);
             _jieqiSession = session;
             SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
             session.StateChanged += () => Dispatcher.UIThread.Post(() =>

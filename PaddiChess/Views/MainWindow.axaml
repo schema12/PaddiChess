@@ -75,6 +75,11 @@
     </Grid>
 
     <Grid x:Name="WorkspaceGrid" Grid.Row="3" ColumnDefinitions="1.2*,5,240,5,1*" ColumnSpacing="6" Margin="13,6">
+      <!-- Jieqi gets the whole takeover workspace, not the narrow right-hand tab. The page
+           is moved here at runtime from ExternalTab, the same way RecordPane is reparented;
+           ordinary-chess BoardPane and RecordPane are hidden while it is shown. -->
+      <Border x:Name="JieqiWorkspaceHost" Grid.Column="0" Grid.ColumnSpan="5" IsVisible="False"
+              Background="#F5F7FB" CornerRadius="16" ClipToBounds="True"/>
       <Border x:Name="BoardPane" Grid.Column="0" Background="White" CornerRadius="16" BorderBrush="#E1E6ED" BorderThickness="1" Padding="12">
         <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="8">
           <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,1,4,0">

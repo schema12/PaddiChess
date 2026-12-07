@@ -26,6 +26,10 @@ public partial class JieqiTakeoverView : UserControl
     // written here by the bridge. It is distinct from the session Status projection:
     // rendering a state must not wipe an in-flight progress or error message.
     private string? _notice;
+    // The in-place calibration draft. While it is open, the board shows this draft and no
+    // live session is driving it: the host stops the loop before handing us the position.
+    private PositionEditorState? _calibrationDraft;
+    private bool _calibrating;
 
     /// <summary>Raised when the user asks to connect, refresh windows, start, stop,
     /// relocate or change side/turn.</summary>
@@ -167,8 +171,13 @@ public partial class JieqiTakeoverView : UserControl
         ConnectButton.Content = connected ? "① 已连接" : "① 连接并同步";
         RefreshWindowsButton.IsEnabled = !connected && !_model.IsRunning;
         RelocateButton.IsEnabled = connected && !_model.IsRunning;
-        SideBox.IsEnabled = _model.CanCorrectTurn;
-        TurnBox.IsEnabled = _model.CanCorrectTurn;
+        // The two selectors are also the connect parameters: before a session exists they
+        // say which side this takeover will control and who moves first. They used to be
+        // disabled until a session existed, so a choice made on this page before connecting
+        // could not be expressed at all, and the session silently took the review window's
+        // default. They stay usable while no move is being played.
+        SideBox.IsEnabled = _model.CanCorrectTurn || !connected;
+        TurnBox.IsEnabled = _model.CanCorrectTurn || !connected;
         WindowBox.IsEnabled = !connected && !_model.IsRunning;
         if (!connected && _selectedWindow is not null)
             TargetText.Text = "目标窗口：" + _selectedWindow.Title;
@@ -176,6 +185,7 @@ public partial class JieqiTakeoverView : UserControl
             ? "尚未确认任何着法。"
             : string.Join("　", state.MoveTokens.Select((token, index) => $"{index + 1}.{token}"));
         Board.Refresh();
+        RefreshCalibrationState();
     }
 
     private void Connect_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Connect);
@@ -197,6 +207,59 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Relocate_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Relocate);
 
+    private void Pause_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.PauseAndCalibrate);
+
+    private void ApplyCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ApplyCalibration);
+
+    private void CancelCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.CancelCalibration);
+
+    /// <summary>Opens the in-place calibration editor on a copy of the confirmed board.</summary>
+    public void BeginCalibration(JieqiGame game, bool flipped)
+    {
+        if (game is null) return;
+        _calibrationDraft = new((char[,])game.Board.Clone());
+        _calibrating = true;
+        Editor.Attach(Board, _calibrationDraft, flipped);
+        CalibrationActions.IsVisible = true;
+        RefreshCalibrationState();
+    }
+
+    /// <summary>Closes the editor and returns the board to the live projection.</summary>
+    public void EndCalibration()
+    {
+        _calibrating = false;
+        _calibrationDraft = null;
+        Editor.Detach();
+        CalibrationActions.IsVisible = false;
+        RefreshCalibrationState();
+    }
+
+    /// <summary>True while the board is showing an editable draft, not a live session.</summary>
+    public bool IsCalibrating => _calibrating;
+
+    /// <summary>The draft FEN, pool and captures the host must apply.</summary>
+    public (string Fen, JieqiCaptureState Red, JieqiCaptureState Black)? CalibrationResult()
+    {
+        if (!_calibrating) return null;
+        var (problem, fen, _) = Editor.Build();
+        if (problem is not null || _calibrationDraft is null) return null;
+        return (fen, Editor.RedCaptures, Editor.BlackCaptures);
+    }
+
+    private void RefreshCalibrationState()
+    {
+        var busy = _calibrating;
+        CalibrationCard.IsVisible = busy;
+        SummaryCard.IsVisible = !busy;
+        StartButton.IsEnabled = !busy && _model.CanStart;
+        PauseButton.IsEnabled = !busy && _model.CanStop;
+        StopButton.IsEnabled = !busy && _model.CanStop;
+        ConnectButton.IsEnabled = !busy && !_model.IsConnected && !_model.IsRunning;
+        RelocateButton.IsEnabled = !busy && _model.IsConnected && !_model.IsRunning;
+        SideBox.IsEnabled = !busy && (_model.CanCorrectTurn || !_model.IsConnected);
+        TurnBox.IsEnabled = !busy && (_model.CanCorrectTurn || !_model.IsConnected);
+    }
+
     private void Side_Changed(object? sender, SelectionChangedEventArgs e)
     {
         if (!IsBound || SideBox.SelectedIndex < 0) return;
@@ -207,6 +270,23 @@ public partial class JieqiTakeoverView : UserControl
     {
         if (!IsBound || TurnBox.SelectedIndex < 0) return;
         Raise(TurnBox.SelectedIndex == 0 ? JieqiViewCommand.TurnRed : JieqiViewCommand.TurnBlack);
+    }
+
+    /// <summary>Which side this takeover controls, as chosen on this page.</summary>
+    public bool SelectedControllerRed => SideBox.SelectedIndex != 1;
+
+    /// <summary>Who moves next, as chosen on this page.</summary>
+    public bool SelectedTurnRed => TurnBox.SelectedIndex != 1;
+
+    /// <summary>Puts both selectors where a caller says, without raising commands: the
+    /// review window's answer is the starting point, and the page may then be corrected.</summary>
+    public void ShowSelection(bool controllerRed, bool turnRed)
+    {
+        var wasBound = IsBound;
+        IsBound = false;
+        SideBox.SelectedIndex = controllerRed ? 0 : 1;
+        TurnBox.SelectedIndex = turnRed ? 0 : 1;
+        IsBound = wasBound;
     }
 
     private void Raise(JieqiViewCommand command) => CommandRequested?.Invoke(this, command);
@@ -227,5 +307,8 @@ public enum JieqiViewCommand
     ControllerRed,
     ControllerBlack,
     TurnRed,
-    TurnBlack
+    TurnBlack,
+    PauseAndCalibrate,
+    ApplyCalibration,
+    CancelCalibration
 }
