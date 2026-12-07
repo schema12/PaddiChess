@@ -347,4 +347,10 @@ public partial class JieqiSetupWindow : Window
             SampleCheck.IsEnabled && SampleCheck.IsChecked == true, captures, redState, blackState,
             Board.Flipped));
     }
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        WindowPlacementHelper.Apply(this, 1160, 880, 860, 700);
+    }
 }

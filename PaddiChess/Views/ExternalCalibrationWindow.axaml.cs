@@ -64,4 +64,10 @@ public partial class ExternalCalibrationWindow : Window
     private void Reset_Click(object? sender, RoutedEventArgs e) { _revision++; LocateButton.IsEnabled = true; Preview.Reset(); }
     private void Cancel_Click(object? sender, RoutedEventArgs e) => Close();
     private void Accept_Click(object? sender, RoutedEventArgs e) { if (_selected != null) Close(_selected); }
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        WindowPlacementHelper.Apply(this, 980, 820, 700, 500);
+    }
 }

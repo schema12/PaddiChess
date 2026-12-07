@@ -6,7 +6,7 @@
         x:Class="PaddiXiangqi.Views.MainWindow"
         Title="Paddi象棋"
         Icon="{x:Static local:BrandAssets.Icon}"
-        Width="1360" Height="880" MinWidth="1200" MinHeight="700"
+        Width="1360" Height="880" MinWidth="900" MinHeight="620"
         Background="#F2F5FA" RequestedThemeVariant="Light" Classes="motion">
 
 

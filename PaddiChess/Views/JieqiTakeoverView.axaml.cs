@@ -220,7 +220,6 @@ public partial class JieqiTakeoverView : UserControl
         _calibrationDraft = new((char[,])game.Board.Clone());
         _calibrating = true;
         Editor.Attach(Board, _calibrationDraft, flipped);
-        CalibrationActions.IsVisible = true;
         RefreshCalibrationState();
     }
 
@@ -230,7 +229,6 @@ public partial class JieqiTakeoverView : UserControl
         _calibrating = false;
         _calibrationDraft = null;
         Editor.Detach();
-        CalibrationActions.IsVisible = false;
         RefreshCalibrationState();
     }
 
@@ -249,8 +247,13 @@ public partial class JieqiTakeoverView : UserControl
     private void RefreshCalibrationState()
     {
         var busy = _calibrating;
-        CalibrationCard.IsVisible = busy;
-        SummaryCard.IsVisible = !busy;
+        // Calibration is a distinct layout: hide the normal control rows entirely instead
+        // of showing their buttons disabled next to the two calibration actions.
+        CalibrationWorkspace.IsVisible = busy;
+        NormalWorkspace.IsVisible = !busy;
+        ModeRow.IsVisible = TargetRow.IsVisible = SideRow.IsVisible = !busy;
+        CalibrationTurnText.Text = $"{(CurrentState.ControllerRed ? "接管红方" : "接管黑方")} · " +
+            $"{(CurrentState.RedToMove ? "红方走棋" : "黑方走棋")}";
         StartButton.IsEnabled = !busy && _model.CanStart;
         PauseButton.IsEnabled = !busy && _model.CanStop;
         StopButton.IsEnabled = !busy && _model.CanStop;

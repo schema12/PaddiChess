@@ -272,4 +272,10 @@ public partial class ExternalPositionEditorWindow : Window
         ExternalEditorValidation.Foreground = problem == null ? Avalonia.Media.Brushes.SeaGreen : Avalonia.Media.Brushes.Firebrick;
         ExternalEditorAccept.IsEnabled = problem == null && _canAcceptCurrentFrame();
     }
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        WindowPlacementHelper.Apply(this, 1160, 880, 860, 700);
+    }
 }

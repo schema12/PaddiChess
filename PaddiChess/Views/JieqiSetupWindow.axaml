@@ -8,10 +8,15 @@
        status / tool row / original image + board / piece palette / actions. The piece
        palette is the same PiecePaletteView (red row incl. 帥 K, black row incl. 將 k);
        one unified dark button is added, and the empty tool is replaced by double-click. -->
-  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="16" RowSpacing="10">
-    <TextBlock x:Name="EditorStatus" TextWrapping="Wrap" Foreground="#35445B"/>
+  <!-- Three-band layout: only the middle region scrolls; the status/options header and the
+       Confirm/Cancel bar stay visible so the native title bar and primary actions are never
+       pushed off a small work area. -->
+  <Grid RowDefinitions="Auto,*,Auto" Margin="12" RowSpacing="8">
+    <!-- Top band: status above options, both fixed and never pushed off-screen. -->
+    <StackPanel Grid.Row="0" Spacing="6">
+      <TextBlock x:Name="EditorStatus" TextWrapping="Wrap" Foreground="#35445B"/>
 
-    <WrapPanel Grid.Row="1" Orientation="Horizontal">
+      <WrapPanel Orientation="Horizontal">
       <WrapPanel.Styles>
         <Style Selector="Button"><Setter Property="Margin" Value="0,0,8,4"/><Setter Property="Padding" Value="10,7"/></Style>
       </WrapPanel.Styles>
@@ -28,8 +33,11 @@
       <TextBlock Text="思考" VerticalAlignment="Center" FontSize="12" Foreground="#65748A" Margin="0,0,4,4"/>
       <NumericUpDown x:Name="ThinkBox" Value="3" Minimum="1" Maximum="30" Increment="1" Width="86" Height="30" Margin="0,0,8,4"/>
     </WrapPanel>
+    </StackPanel>
 
-    <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="12">
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="10">
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
       <external:CalibrationView x:Name="Preview" IsPicking="False"/>
       <TextBlock x:Name="NoImage" Text="无原图预览（未随识别结果提供截图）。可直接在校对棋盘上修正。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#65748A"/>
       <Viewbox Grid.Column="1" Stretch="Uniform">
@@ -37,7 +45,7 @@
       </Viewbox>
     </Grid>
 
-    <Border Grid.Row="3" Background="White" CornerRadius="12" Padding="12" BorderBrush="#E0E7F0" BorderThickness="1">
+    <Border Background="White" CornerRadius="12" Padding="12" BorderBrush="#E0E7F0" BorderThickness="1">
       <StackPanel Spacing="10">
         <Grid x:Name="EditBar" ColumnDefinitions="Auto,*" ColumnSpacing="18">
           <views:PiecePaletteView x:Name="Palette"/>
@@ -69,7 +77,11 @@
       </StackPanel>
     </Border>
 
-    <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="2" Background="White" CornerRadius="10" BorderBrush="#E0E7F0" BorderThickness="1" Padding="10,8">
+    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
       <StackPanel Spacing="3" VerticalAlignment="Center">
         <TextBlock x:Name="Validation" TextWrapping="Wrap" FontSize="12" Foreground="#A23840"/>
         <TextBlock x:Name="PoolText" TextWrapping="Wrap" FontSize="11" Foreground="#345476"/>
@@ -80,5 +92,6 @@
       <Button x:Name="CancelButton" Grid.Column="2" Content="取消" IsCancel="True"/>
       <Button x:Name="ConfirmButton" Grid.Column="3" Content="确认并连接" Classes="primary"/>
     </Grid>
+    </Border>
   </Grid>
 </Window>

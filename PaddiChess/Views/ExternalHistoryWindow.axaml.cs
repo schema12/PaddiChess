@@ -249,4 +249,10 @@ public partial class ExternalHistoryWindow : Window
 
     private async void Refresh_Click(object? sender, RoutedEventArgs e) => await RefreshAsync();
     private void Close_Click(object? sender, RoutedEventArgs e) => Close();
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        WindowPlacementHelper.Apply(this, 1100, 720, 760, 520);
+    }
 }

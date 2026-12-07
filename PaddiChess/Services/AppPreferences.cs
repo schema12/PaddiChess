@@ -58,6 +58,14 @@ public sealed class AppPreferences
     /// with the start-square rule, so it hides rather than fixes the domain gap. Off by
     /// default; only meaningful together with <see cref="JieqiUseV2Model"/>.</summary>
     public bool JieqiRescueDarks { get; set; }
+    /// <summary>Normal (not maximised) main-window bounds in device-independent pixels.
+    /// Zero or missing values fall back to the first-run screen-fitting policy, so old
+    /// settings files keep working.</summary>
+    public double MainWindowWidth { get; set; }
+    public double MainWindowHeight { get; set; }
+    public int MainWindowX { get; set; }
+    public int MainWindowY { get; set; }
+    public bool MainWindowMaximized { get; set; }
     /// <summary>Use the PC/web-only 16-class jieqi model instead of the ordinary 16-class
     /// classifier or the phone-side 17-class jieqi model. Off by default: it is an
     /// opt-in mode and never changes normal xiangqi or the 17-class experimental path.

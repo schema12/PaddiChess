@@ -276,6 +276,14 @@ public partial class MainWindow : Window
         _preferences.RedEngine = RedEngineCheck.IsChecked == true;
         _preferences.BlackEngine = BlackEngineCheck.IsChecked == true;
         _preferences.AutoAnalyze = AutoAnalyzeCheck.IsChecked == true;
+        _preferences.MainWindowMaximized = WindowState == WindowState.Maximized;
+        if (WindowState == WindowState.Normal)
+        {
+            _preferences.MainWindowWidth = Width;
+            _preferences.MainWindowHeight = Height;
+            _preferences.MainWindowX = Position.X;
+            _preferences.MainWindowY = Position.Y;
+        }
         _preferences.Flipped = Board.Flipped;
         _preferences.SoundEnabled = _sound.Enabled;
         _preferences.ShowCoordinates = ShowCoordinatesCheck.IsChecked == true;
@@ -1076,6 +1084,19 @@ public partial class MainWindow : Window
             MaybeStartSearch();
         }
         catch (Exception ex) { BoardFooter.Text = "导入失败：" + ex.Message; }
+    }
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        // Fit the window to the monitor actually hosting it. Screen.WorkingArea is in
+        // physical pixels while Window bounds are DIPs; WindowPlacementHelper converts.
+        // A restored position outside the current monitor is corrected back into view.
+        var saved = _preferences.MainWindowWidth > 0 && _preferences.MainWindowHeight > 0;
+        WindowPlacementHelper.Apply(this, 1360, 880, 900, 620,
+            saved, _preferences.MainWindowWidth, _preferences.MainWindowHeight,
+            new PixelPoint(_preferences.MainWindowX, _preferences.MainWindowY));
+        if (_preferences.MainWindowMaximized) WindowState = WindowState.Maximized;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

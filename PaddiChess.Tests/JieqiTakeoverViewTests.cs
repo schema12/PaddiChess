@@ -430,6 +430,37 @@ public class JieqiSetupPreviewTests
     }
 
     [Theory]
+    [InlineData(1366, 768)]
+    [InlineData(1600, 900)]
+    public async Task JieqiSetupWindowKeepsActionsVisibleAtWorkstationSizes(int width, int height)
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var window = JieqiSetupPreview.Create(width, height);
+            window.Show();
+            try
+            {
+                window.UpdateLayout();
+                var confirm = window.FindControl<Button>("ConfirmButton")!;
+                var cancel = window.FindControl<Button>("CancelButton")!;
+                var confirmPos = confirm.TranslatePoint(new Point(0, 0), window)!.Value;
+                var cancelPos = cancel.TranslatePoint(new Point(0, 0), window)!.Value;
+                Assert.True(confirmPos.Y + confirm.Bounds.Height <= window.Bounds.Height,
+                    $"确认按钮超出窗口：{confirmPos.Y + confirm.Bounds.Height} > {window.Bounds.Height}");
+                Assert.True(cancelPos.Y + cancel.Bounds.Height <= window.Bounds.Height,
+                    $"取消按钮超出窗口：{cancelPos.Y + cancel.Bounds.Height} > {window.Bounds.Height}");
+                var folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../artifacts/ui"));
+                Directory.CreateDirectory(folder);
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                frame!.Save(Path.Combine(folder, $"jieqi-setup-fit-{width}x{height}.png"));
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Theory]
     [InlineData(1360, 880)]
     [InlineData(1200, 700)]
     public async Task CalibrationWorkspaceRendersAtBothSizes(int width, int height)
@@ -447,8 +478,8 @@ public class JieqiSetupPreviewTests
                 page.BeginCalibration(game, flipped: false);
                 window.UpdateLayout();
                 Assert.True(page.IsCalibrating);
-                Assert.True(page.FindControl<Border>("CalibrationCard")!.IsVisible);
-                Assert.False(page.FindControl<Border>("SummaryCard")!.IsVisible);
+                Assert.True(page.FindControl<Grid>("CalibrationWorkspace")!.IsVisible);
+                Assert.False(page.FindControl<Grid>("NormalWorkspace")!.IsVisible);
                 var folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../artifacts/ui"));
                 Directory.CreateDirectory(folder);
                 using var frame = window.CaptureRenderedFrame();
@@ -458,8 +489,8 @@ public class JieqiSetupPreviewTests
                 page.EndCalibration();
                 window.UpdateLayout();
                 Assert.False(page.IsCalibrating);
-                Assert.False(page.FindControl<Border>("CalibrationCard")!.IsVisible);
-                Assert.True(page.FindControl<Border>("SummaryCard")!.IsVisible);
+                Assert.False(page.FindControl<Grid>("CalibrationWorkspace")!.IsVisible);
+                Assert.True(page.FindControl<Grid>("NormalWorkspace")!.IsVisible);
             }
             finally { window.Close(); }
             return true;
