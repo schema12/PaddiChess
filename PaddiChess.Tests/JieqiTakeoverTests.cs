@@ -535,8 +535,12 @@ public class JieqiSessionLoopTests
     {
         var desktop = new FakeDesktop();
         var engine = new FakeEngine("a3a4", "0000");
+        // The frames are supplied one by one and there is no real time passing between
+        // them, so the "target is still drawing the move" window is switched off here: the
+        // test is about the line being confirmed and played, not about that timing.
         var session = new JieqiTakeoverSession(desktop, engine,
-            (pixels, ct) => Task.FromResult(ReadOfPng(pixels)));
+            (pixels, ct) => Task.FromResult(ReadOfPng(pixels)))
+            { RestAfterCommit = TimeSpan.Zero, RestFramesAfterCommit = 0 };
 
         char[,] BoardOf(string fen) => ParseBoard(fen.Split(' ')[0]);
         desktop.EnqueueBoard(BoardOf(StartFen)); // connect
@@ -544,7 +548,9 @@ public class JieqiSessionLoopTests
         desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // dark move seen once
         desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // dark move confirmed
         desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // idle, controller's turn -> engine
-        desktop.EnqueueBoard(BoardOf(RevealFenBoard)); // send-before verification frame
+        // The send-before check needs the picture at rest and the target to have finished
+        // drawing the move just confirmed: further settled captures of the same board.
+        for (var i = 0; i < 5; i++) desktop.EnqueueBoard(BoardOf(RevealFenBoard));
         desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our dark move seen once
         desktop.EnqueueBoard(BoardOf(OwnRevealBoard)); // our dark move confirmed
         desktop.EnqueueBoard(BoardOf(OpponentFollowUpBoard)); // black slides the revealed rook once

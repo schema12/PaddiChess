@@ -147,7 +147,7 @@ public class JieqiContinuousTakeoverTests
     {
         public ExternalWindow Window { get; } = new(1, 100, "jieqi-target", 0, 0, 480, 530);
         private volatile Scene _scene = Scene.Initial;
-        private volatile bool _flicker, _restless;
+        private volatile bool _flicker, _restless, _jitter;
         private int _noise;
         public Scene Scene { get => _scene; set => _scene = value; }
         /// <summary>An effect flashing over the board whatever else the target shows.</summary>
@@ -155,6 +155,10 @@ public class JieqiContinuousTakeoverTests
         /// <summary>Something moving across the board on every capture: the picture never
         /// comes to rest, and the board itself never changes.</summary>
         public bool Restless { get => _restless; set => _restless = value; }
+        /// <summary>A small mark that moves every capture. Each frame differs from the last
+        /// by more than the "essentially unchanged" bound but less than the "still moving"
+        /// bound, which is what a marker or a cursor over a resting board looks like.</summary>
+        public bool Jitter { get => _jitter; set => _jitter = value; }
         public Func<string, Task>? OnMove { get; set; }
         public Func<double, double, Task>? OnComplete { get; set; }
         public ConcurrentQueue<(string Move, double FX, double FY, double TX, double TY)> Inputs { get; } = new();
@@ -170,6 +174,14 @@ public class JieqiContinuousTakeoverTests
                 scene = scene with { Overlay = Interlocked.Increment(ref _noise) % 2 == 0 ? (247, 247) : (297, 297) };
             }
             else if (_flicker) scene = scene with { RevealEffect = true };
+            else if (_jitter)
+            {
+                // A bright block stepping between two spots inside an EMPTY area of the
+                // board on every capture: the pieces never change, so the board reads the
+                // same, but no two captures look alike.
+                var step = Interlocked.Increment(ref _noise) % 2;
+                scene = scene with { Overlay = step == 0 ? (240, 240) : (300, 240) };
+            }
             return Task.FromResult(new ExternalFrame(window, Render(scene)));
         }
 
@@ -476,7 +488,9 @@ public class JieqiContinuousTakeoverTests
         Assert.Equal(1, engine.Searches);                       // not once per retry of the verification
         Assert.Equal("a3a4P", session.Game.UciMoveList);
         Assert.Single(target.Inputs);
-        Assert.Contains(session.Events, e => e.Kind == "Observing" && e.Detail.Contains("延后发送"));
+        // The send-before check waited for a settled picture instead of clicking into the
+        // flash, and the decision was never searched for twice.
+        Assert.Contains(session.Events, e => e.Detail.Contains("等待稳定后再发送"));
         Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
         cts.Cancel();
         await run;
@@ -492,7 +506,7 @@ public class JieqiContinuousTakeoverTests
         reader.UndecidedAt("a4", 'R', ('R', .55), ('P', .30));
         var engine = new ScriptedEngine("a3a4", "0000");
         var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
-            { RevealIdentityGrace = TimeSpan.FromMilliseconds(1500) };
+            { RevealIdentityGrace = TimeSpan.FromMilliseconds(1500), RestAfterCommit = TimeSpan.Zero, RestFramesAfterCommit = 0 };
         target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
@@ -762,6 +776,185 @@ public class JieqiContinuousTakeoverTests
     }
 
     [Fact]
+    public async Task AStableBoardWithTheLastMoveMarkersStillSends()
+    {
+        // The frame the previous move was confirmed on carries its arrival ring; the picture
+        // since then is at rest and differs from that frame. Judging stability against that
+        // old frame waited for a board that can never come back, so the send never happened.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        await UntilAsync(() => session.Game.TotalPly == 1, "the move", session);
+        // One move was sent; the confirmation frame's own markers did not block it.
+        Assert.Single(target.Inputs);
+        Assert.Equal("a3a4P", session.Game.UciMoveList);
+        Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
+        cts.Cancel();
+        await run;
+    }
+
+    [Fact]
+    public async Task ABoardThatNeverSettlesBeforeTheSendIsReportedAndStoppedNotWaitedOn()
+    {
+        // The observation phase is at rest; only once the decision is ready does something
+        // start flashing over the board, so the send-before check can never see two frames
+        // agree. It must give up in bounded time instead of retrying for ever.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
+            { SendStabilityLimit = TimeSpan.FromSeconds(2), UnexplainedChangeGrace = TimeSpan.FromSeconds(30) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        // The opponent's move is confirmed, which makes it our turn.
+        await PlayAsync(target, "h7", "h0", 'n');
+        await UntilAsync(() => session.Game.TotalPly == 1, "the opponent's move", session);
+        // From the moment the decision is searched, a pointer keeps moving over the board:
+        // no two captures agree, so the send-before check can never pass.
+        target.Jitter = true;
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedAmbiguity, "the bounded stop", session);
+        await run;
+
+        // Nothing was clicked, the record did not move, and the stop says what was seen.
+        Assert.Empty(target.Inputs);
+        Assert.Equal(1, session.Game.TotalPly);
+        Assert.Equal(1, engine.Searches);
+        var stop = Assert.Single(session.Events, e => e.Kind == "PausedAmbiguity");
+        Assert.True(stop.Detail.Contains("画面持续变化超过") || stop.Detail.Contains("无法确认发送前"),
+            stop.Detail);
+    }
+
+    [Fact]
+    public async Task APointerThatComesAndGoesDoesNotHoldTheSendBack()
+    {
+        // A pointer moving over the board between captures makes consecutive frames differ,
+        // but the board under it is at rest: the check must settle as soon as the pointer
+        // stops being the only difference, not wait for a pixel-perfect board.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        // The pointer moves across the board while the loop is deciding, then leaves.
+        var moving = Task.Run(async () =>
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                target.Scene = Scene.Initial with { Pointer = (2 + i % 4, 3 + i % 3, false) };
+                await Task.Delay(70);
+            }
+            target.Scene = Scene.Initial;
+        });
+        await moving;
+        await UntilAsync(() => session.Game.TotalPly == 1, "the move after the pointer left", session);
+        Assert.Single(target.Inputs);
+        Assert.True(NeverPaused(session), string.Join("\n", session.Events.Select(e => e.Detail)));
+        cts.Cancel();
+        await run;
+    }
+
+    [Fact]
+    public async Task OurInputWaitsForTheOpponentsMoveToFinishDrawing()
+    {
+        // The opponent's move is confirmed the moment its pieces read right, but the target
+        // keeps drawing it (its ring, its glow) for a while. Our input must not be clicked
+        // into that window: it waits until the board has been seen at rest for long enough.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
+            { RestAfterCommit = TimeSpan.FromMilliseconds(900) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        // The opponent's move lands, and its arrival ring stays on the board for a while.
+        var landed = Scene.Initial.Play("h7", "h0", 'n');
+        target.Scene = landed;
+        await UntilAsync(() => session.Game.TotalPly == 1, "the opponent's move", session);
+        var confirmedAt = DateTime.UtcNow;
+        await UntilAsync(() => target.Inputs.Count == 1, "our input", session);
+        var waited = DateTime.UtcNow - confirmedAt;
+
+        // It waited for the rest window, not for the first frame that happened to look still.
+        Assert.True(waited >= TimeSpan.FromMilliseconds(800), $"sent after only {waited.TotalMilliseconds:F0} ms");
+        Assert.Single(target.Inputs);
+        cts.Cancel();
+        await run;
+    }
+
+    [Fact]
+    public async Task OurInputIsSentOnceEvenWhenTheTargetTakesItsTime()
+    {
+        // The target accepts the selection but its reply takes a while. Nothing may be
+        // clicked a second time in the meantime, and the engine is not asked again.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        target.OnMove = move =>
+        {
+            // The clicks register; the game shows the move only much later.
+            _ = Task.Run(async () => { await Task.Delay(1200); target.Scene = Scene.Initial.Play("a3", "a4", 'P'); });
+            return Task.CompletedTask;
+        };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        await UntilAsync(() => session.Game.TotalPly == 1, "our move", session);
+        cts.Cancel();
+        await run;
+
+        Assert.Equal("a3a4P", session.Game.UciMoveList);
+        Assert.Single(target.Inputs);                 // exactly one full move was ever sent
+        Assert.Empty(target.Completed);               // and no destination was resent
+        Assert.Equal(1, engine.Searches);
+    }
+
+    [Fact]
+    public async Task ASubmissionTheTargetIgnoresIsNotSentAgainInFull()
+    {
+        // The clicks go out, the target ignores them, and the board never changes. The loop
+        // must not repeat the whole move: it stops and says so.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
+            { PendingInputLimit = TimeSpan.FromSeconds(3) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedVerification, "the loop stopping", session);
+        await run;
+
+        Assert.Single(target.Inputs);                 // sent once, never repeated in full
+        Assert.Empty(target.Completed);               // no selection evidence, so no destination resent
+        Assert.Equal(0, session.Game.TotalPly);
+        Assert.Equal(1, engine.Searches);
+        Assert.Contains("未得到棋盘确认", Assert.Single(session.Events, e => e.Kind == "PausedVerification").Detail);
+    }
+
+    [Fact]
     public async Task ASecondReaderThatCannotRunOnlyCostsTheSecondOpinion()
     {
         // The jieqi-only package used to ship without the per-cell OCR model, and an
@@ -774,7 +967,7 @@ public class JieqiContinuousTakeoverTests
         var engine = new ScriptedEngine("0000");
         var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync,
             glyphReader: (_, _, _, _) => throw new IOException("识字模型缺失"))
-            { RevealIdentityGrace = TimeSpan.FromMilliseconds(1500) };
+            { RevealIdentityGrace = TimeSpan.FromMilliseconds(1500), RestAfterCommit = TimeSpan.Zero, RestFramesAfterCommit = 0 };
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, OpeningPool, Settings,
             cts.Token, correctedFen: JieqiGame.InitialFen);

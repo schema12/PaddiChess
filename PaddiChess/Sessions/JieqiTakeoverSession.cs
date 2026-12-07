@@ -82,6 +82,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// opinion whose model may be missing from the installation.</summary>
     private string? _secondReader;
     private PreparedDecision? _prepared;
+    // Send-before verification: the previous capture of this wait, and when the wait began.
+    // Consecutive captures are compared with each other, never with the frame a move was
+    // confirmed on — that one still shows the marker and the pointer of the move just made.
+    private BoardObservation? _verifyPrevious;
+    private string? _verifyReported;
+    /// <summary>When the current decision became ready to send. Every wait between that and
+    /// the click is bounded by <see cref="SendStabilityLimit"/>, including the frames the
+    /// observation itself does not understand.</summary>
+    private TimeSpan? _sendWaitSince;
+    // The picture after the last confirmed move: a move that has just landed keeps its
+    // arrival ring and the target may still be playing it out. Our input waits until the
+    // board has been seen at rest for a couple of captures spanning RestAfterCommit, counted
+    // on the loop's own frames — separate from the send-before check's own pair, so a frame
+    // taken during verification can never be mistaken for the target having settled.
+    private int _restFramesAfterCommit;
+    private TimeSpan? _restSince;
+    private bool _commitJustConfirmed;
 
     /// <summary>How long a change gets to resolve on its own before a full read is paid for
     /// (the ordinary loop starts its background re-recognition after 500 ms).</summary>
@@ -95,6 +112,22 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// <summary>How long a submitted move may stay unseen on the board before the loop stops
     /// rather than click again.</summary>
     public TimeSpan PendingInputLimit { get; set; } = TimeSpan.FromSeconds(20);
+    /// <summary>How long the picture may keep changing before the input is sent. Two
+    /// consecutive captures must agree; a board that never comes to rest stops the loop
+    /// instead of being waited on for ever.</summary>
+    public TimeSpan SendStabilityLimit { get; set; } = TimeSpan.FromSeconds(8);
+    /// <summary>How many captured frames must agree before a decision is sent. Two frames
+    /// that agree rule out a one-frame flash; a marker or a pointer that stays put is part
+    /// of both and therefore does not stop the send.</summary>
+    public int SendStabilityFrames { get; set; } = 2;
+    /// <summary>How many settled captures the board must have shown since the last confirmed
+    /// move before our input goes out. The target keeps drawing the move it just made; the
+    /// click is only safe once that has played out.</summary>
+    public int RestFramesAfterCommit { get; set; } = 2;
+    /// <summary>And how long those settled captures must span. Two frames 80 ms apart say
+    /// the picture is momentarily still, not that the target has finished with the move:
+    /// a client that accepts a click only after its animation ends needs longer than that.</summary>
+    public TimeSpan RestAfterCommit { get; set; } = TimeSpan.FromMilliseconds(700);
 
     /// <summary>Changed cells no reader could name, with what the readers saw.</summary>
     private sealed record Unresolved(IReadOnlyList<Square> Cells, TimeSpan Since, string Evidence);
@@ -185,6 +218,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _readFrame = null; _readObservation = null; _readResult = null; _identityAnswer = null; _diagnosis = null;
         _unresolved = null; _secondReader = null; _prepared = null;
         _pendingBaseMove = null; _pendingFrame = null;
+        _verifyPrevious = null; _verifyReported = null;
+        _sendWaitSince = null;
+        _restFramesAfterCommit = 0; _restSince = null; _commitJustConfirmed = false;
         _inputRetry.Invalidate();
     }
 
@@ -399,6 +435,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _calibration = rebased;
             _lastStable = null;
             _tracker = null;
+            // A new geometry makes every stored frame meaningless: the pair the send-before
+            // check compares, and the frames counted after the last move, all belong to the
+            // old grid.
+            _verifyPrevious = null; _verifyReported = null;
+            _restFramesAfterCommit = 0; _restSince = null;
             SetPhase(JieqiPhase.PausedAmbiguity, "截图倍率变化，已按比例重标定；请确认画面后继续。");
             return StepResult.Paused;
         }
@@ -409,6 +450,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var change = await ObserveAsync(frame, observation, ct).ConfigureAwait(false);
         if (change.State == BoardChangeState.Confirmed)
             return Commit(change, observation);
+
+        // A confirmed move has just been drawn by the target. Count the loop's own settled
+        // frames after it — this is the only place they are counted, so the pair the
+        // send-before check keeps for itself cannot advance this window.
+        if (_commitJustConfirmed && change.State == BoardChangeState.NoChange && change.Settled)
+        {
+            _restFramesAfterCommit++;
+            _restSince ??= _clock.Elapsed;
+        }
+        else if (change.State != BoardChangeState.NoChange || !change.Settled)
+        {
+            // Anything moving restarts the window: the target is still busy with the move.
+            _restFramesAfterCommit = 0;
+            _restSince = null;
+        }
 
         if (change.State == BoardChangeState.Pending)
         {
@@ -459,7 +515,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
 
         // 3. Only a board that is understood to be unchanged lets the controller move.
-        if (change.State == BoardChangeState.Pending) return StepResult.WaitForFrame;
+        if (change.State == BoardChangeState.Pending)
+        {
+            // A decision that is ready but cannot be sent because the picture will not settle
+            // is still a wait with a limit: report it, and stop when it runs out.
+            if (_sendWaitSince is { } waiting && _clock.Elapsed - waiting >= SendStabilityLimit)
+            {
+                _sendWaitSince = null; _verifyPrevious = null; _verifyReported = null;
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"已决定着法{(BestMove is { } ready ? " " + ready : "")}，但画面持续变化超过 {SendStabilityLimit.TotalSeconds:F0} 秒，" +
+                    "无法确认发送前的棋盘状态。\n已记录的局面未改动，也没有发送任何着法。" +
+                    "请检查目标窗口是否有动画、弹窗或遮挡，处理后点击「重新定位」。");
+                return StepResult.Paused;
+            }
+            return StepResult.WaitForFrame;
+        }
         var game = _game;
         if (_pendingBaseMove is not null || game.RedToMove != _controllerRed)
             return StepResult.WaitForFrame; // waiting for our move to land, or for the opponent
@@ -516,25 +586,79 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         BestMove = prepared.Move;
         Square.TryParseUci(prepared.Move[..2], out var from);
         Square.TryParseUci(prepared.Move[2..], out var to);
+        // The decision is ready from here on. Whatever keeps the picture from being sent —
+        // a move landing, a marker redrawing, an unreadable square — this wait is bounded.
+        _sendWaitSince ??= _clock.Elapsed;
 
-        // Send-before verification, as in the ordinary loop: take a fresh frame and
-        // require its pieces, independently read, to be exactly the confirmed board
-        // before clicking. An inconclusive picture only needs another verification —
-        // never another engine request.
+        // Send-before verification, as in the ordinary loop: the picture has to come to rest
+        // on the confirmed position before anything is clicked. Stability is judged between
+        // two captures of THIS wait, never against the frame the last move was confirmed on:
+        // that frame still carries the arrival ring and the pointer of the move just made,
+        // and comparing with it waits for a board that can never come back.
         var verifyFrame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
         var verifyObservation = await _reader.ReadAsync(verifyFrame, ct).ConfigureAwait(false);
-        if (_lastStable is not null && !verifyObservation.StableWith(_lastStable))
+        var settled = _verifyPrevious is { } previous && verifyObservation.SettledWith(previous);
+        _verifyPrevious = verifyObservation;
+        if (!settled)
         {
-            SetPhase(JieqiPhase.Observing, "落子前画面仍在变化，延后发送");
+            if (_sendWaitSince is { } waited && _clock.Elapsed - waited >= SendStabilityLimit)
+            {
+                _verifyPrevious = null; _verifyReported = null;
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"画面持续变化超过 {SendStabilityLimit.TotalSeconds:F0} 秒，无法确认发送前的棋盘状态。\n" +
+                    "已记录的局面未改动，也没有发送任何着法。请检查目标窗口是否有动画、弹窗或遮挡，处理后点击「重新定位」。");
+                return StepResult.Paused;
+            }
+            // Reported once per wait, not once per frame: the wait itself is the news.
+            if (_verifyReported != "moving")
+            {
+                _verifyReported = "moving";
+                Report("落子前画面仍在变化，等待稳定后再发送…");
+            }
             return StepResult.WaitForFrame;
         }
+        // A move that has just been confirmed may still be playing out on the target even
+        // on a settled picture (its ring, its glow). Our input waits until the loop has seen
+        // the board at rest for a few captures spanning RestAfterCommit, so the click cannot
+        // land while the target is still finishing the move it just drew.
+        if (_commitJustConfirmed)
+        {
+            if (_restFramesAfterCommit < RestFramesAfterCommit ||
+                _restSince is not { } since || _clock.Elapsed - since < RestAfterCommit)
+            {
+                if (_verifyReported != "resting")
+                {
+                    _verifyReported = "resting";
+                    Report("对方着法刚落定，等待画面完全静止后再发送…");
+                }
+                return StepResult.WaitForFrame;
+            }
+            _commitJustConfirmed = false;
+        }
+        // The picture is at rest; it must now read as exactly the confirmed position. A
+        // marker or pointer that stays put is part of the settled picture, but the pieces
+        // under it are still checked independently.
         var verification = await RecognizeAsync(verifyFrame, verifyObservation, null, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (!verification.Position.Recognized || verification.Position.Moves.Count != 0)
         {
-            SetPhase(JieqiPhase.Observing, "落子前独立身份核验未通过，已拦截本次输入。");
+            if (_sendWaitSince is { } waited && _clock.Elapsed - waited >= SendStabilityLimit)
+            {
+                _verifyPrevious = null; _verifyReported = null;
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"画面已稳定，但连续 {SendStabilityLimit.TotalSeconds:F0} 秒无法读成已确认的局面：" +
+                    $"{verification.Position.Message}。\n已记录的局面未改动，也没有发送任何着法。" +
+                    "请点击「重新定位」核对棋盘后继续。");
+                return StepResult.Paused;
+            }
+            if (_verifyReported != "unread")
+            {
+                _verifyReported = "unread";
+                Report("落子前独立身份核验未通过，正在继续核验…");
+            }
             return StepResult.WaitForFrame;
         }
+        _verifyPrevious = null; _verifyReported = null;
         var aPixel = _calibration!.Point(from);
         var bPixel = _calibration.Point(to);
         // Screenshot pixels are not window points: Retina/backing scales differ.
@@ -546,6 +670,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Log("input", $"{prepared.Move} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0}) " +
             $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | history={game.UciMoveList}");
         await _desktop.MoveAsync(_target!, aX, aY, bX, bY, ct).ConfigureAwait(false);
+        // The input call has returned. Whether the game took it is a separate question,
+        // answered only by the screen: "input-sent" here, "input-selected" when the source
+        // square shows the selection, and the confirmed move when it lands.
+        Log("input-sent", $"{prepared.Move} 输入事件已发送，等待目标窗口响应");
         _pendingBaseMove = prepared.Move;
         _pendingFrom = from;
         _pendingFrame = verifyObservation;
@@ -777,8 +905,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // Nothing is concluded about a submission until the target had time to react.
         if (!_desktop.CanCompleteSelectedMove ||
             _clock.Elapsed - _pendingSentAt < TimeSpan.FromMilliseconds(1500)) return false;
-        if (!change.Settled ||
-            !ExternalInputRetry.HasSelectionEvidence(_pendingFrame ?? observation, observation, _pendingFrom))
+        var selected = ExternalInputRetry.HasSelectionEvidence(_pendingFrame ?? observation, observation, _pendingFrom);
+        if (selected && _verifyReported != "selected")
+        {
+            _verifyReported = "selected";
+            Log("input-selected", $"{_pendingBaseMove} 起点已显示选中，等待终点落子");
+        }
+        if (!change.Settled || !selected)
         { _inputRetry.Invalidate(); return false; }
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
         // Either the board is exactly as confirmed, or our piece stands revealed at its own
@@ -853,6 +986,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _prepared = null;
         _pendingBaseMove = null;
         _inputRetry.Invalidate();
+        // The board has only just changed: our own input waits for the target to finish
+        // drawing this move, counted in settled captures rather than in milliseconds.
+        _restFramesAfterCommit = 0;
+        _restSince = null;
+        _commitJustConfirmed = true;
         LastCommitted = tokens[^1];
         Log("confirmed", string.Join(" ", tokens) + $" | fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
             $"startFen={game.StartFen} | history={game.UciMoveList}" + (external ? " | external=true" : ""));
