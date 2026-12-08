@@ -11,7 +11,12 @@ public delegate Task<LocalGlyphOcr.Glyph> GlyphReader(CapturedPixels pixels, Boa
 public delegate Task<GlyphRead> DetailedGlyphReader(CapturedPixels pixels, BoardCalibration geometry,
     int displayIndex, CancellationToken ct);
 
-public sealed record GlyphRead(LocalGlyphOcr.Glyph Glyph, LocalGlyphOcr.ReadResult Stats);
+public sealed record GlyphRead(LocalGlyphOcr.Glyph Glyph, LocalGlyphOcr.ReadResult Stats,
+    OcrTraceContext? Trace = null);
+
+/// <summary>A glyph reader that fills a Deep trace context alongside the result.</summary>
+public delegate Task<GlyphRead> TracedGlyphReader(CapturedPixels pixels, BoardCalibration geometry,
+    int displayIndex, OcrTraceContext trace, CancellationToken ct);
 
 /// <summary>
 /// What stands on a cell the whole-board model could not decide, taken from the screen and
@@ -33,6 +38,13 @@ public static class JieqiRevealIdentity
     {
         var result = await LocalGlyphOcr.ReadCellsAsync(pixels, geometry, [displayIndex], ct).ConfigureAwait(false);
         return new GlyphRead(result.Glyphs[displayIndex], result);
+    };
+
+    /// <summary>Deep-diagnostic reader: identical recognition, but fills a raw per-variant trace.</summary>
+    public static readonly TracedGlyphReader OcrTraced = async (pixels, geometry, displayIndex, trace, ct) =>
+    {
+        var result = await LocalGlyphOcr.ReadCellsTracedAsync(pixels, geometry, [displayIndex], trace, ct).ConfigureAwait(false);
+        return new GlyphRead(result.Glyphs[displayIndex], result, trace);
     };
 
     /// <summary>The simple reader for callers that do not need timings.</summary>

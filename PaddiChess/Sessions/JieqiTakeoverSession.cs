@@ -185,7 +185,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null,
         bool useV2Model = false, bool rescueDarks = false, bool useWeb16Model = false,
         JieqiHistoryStore? history = null, GlyphReader? glyphReader = null,
-        DetailedGlyphReader? detailedGlyphReader = null)
+        DetailedGlyphReader? detailedGlyphReader = null, TracedGlyphReader? tracedGlyphReader = null,
+        JieqiDiagnosticSink? diagnostics = null)
     {
         _desktop = desktop;
         _engine = engine;
@@ -201,16 +202,106 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // client's per-cell OCR. Tests supply their own, or none.
         _glyph = glyphReader ?? (useWeb16Model ? JieqiRevealIdentity.Ocr : JieqiRevealIdentity.None);
         _glyphDetailed = detailedGlyphReader ?? (useWeb16Model ? JieqiRevealIdentity.OcrDetailed : null);
+        _glyphTraced = tracedGlyphReader ?? (useWeb16Model ? JieqiRevealIdentity.OcrTraced : null);
+        _diagnostics = diagnostics;
+    }
+
+    private readonly TracedGlyphReader? _glyphTraced;
+    private readonly JieqiDiagnosticSink? _diagnostics;
+    private int _userStopRequested;
+    private int _diagnosticCounter;
+    private bool _bundleEmittedForCurrentPause;
+
+    /// <summary>Any non-user pause produces a self-contained diagnostic bundle with the
+    /// ORIGINAL frame already captured by the loop — never an extra CaptureAsync.</summary>
+    private void EmitPauseDiagnostic(string phase, string reason, Exception? exception = null)
+    {
+        if (_userStopRequested != 0 || _diagnostics is null || _bundleEmittedForCurrentPause) return;
+        _bundleEmittedForCurrentPause = true;
+        var id = $"interruption-{++_diagnosticCounter:000}";
+        var frame = _lastFrame;
+        _ = Task.Run(() => WriteBundleAsync(id, phase, reason, exception, frame));
+    }
+
+    private async Task WriteBundleAsync(string id, string phase, string reason,
+        Exception? exception, ExternalFrame? frame)
+    {
+        var d = _diagnostics!;
+        var dir = Path.Combine(d.DiagnosticsDirectory, id);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string? capture = null, captureError = null;
+            if (frame is not null)
+            {
+                capture = "window-capture.png";
+                // Write raw bytes directly so no annotation and no re-encode of the frame.
+                try { await File.WriteAllBytesAsync(Path.Combine(dir, capture), frame.Png).ConfigureAwait(false); }
+                catch (Exception ex)
+                {
+                    captureError = ex.ToString();
+                    d.RecordExternalError($"capture save failed: {ex}");
+                }
+            }
+            else captureError = "无可用截图帧（异常发生在截图之前）";
+
+            var manifest = new
+            {
+                d.Run.RunId, DiagnosticId = id, Time = DateTimeOffset.Now.ToString("O"),
+                InterruptionType = phase, Phase = Phase.ToString(), Reason = reason,
+                d.Run.AppVersion, d.Run.ModelSha256,
+                Ply = _game.TotalPly, CurrentFen = _game.CurrentFen(), StartFen = _game.StartFen,
+                MoveTokens = _game.UciMoveList, RedToMove = _game.RedToMove, ControllerRed = _controllerRed,
+                Calibration = _calibration, Window = frame?.Window,
+                Screenshot = capture, ScreenshotError = captureError,
+                LastOcrCell = LastOcrTrace?.Cell,
+                Files = new[] { "manifest.json", "model-output.json", "ocr-raw-trace.json", "fusion-trace.json", "matcher-trace.json", "exception.txt" }
+            };
+            await d.WriteJsonAsync($"diagnostics/{id}/manifest.json", manifest).ConfigureAwait(false);
+            if (exception is not null)
+                await d.WriteTextAsync($"diagnostics/{id}/exception.txt",
+                    $"{exception.GetType().FullName}\nHResult={exception.HResult}\nMessage={exception.Message}\n" +
+                    $"Inner={exception.InnerException}\nStackTrace={exception.StackTrace}\n\n{exception}").ConfigureAwait(false);
+            if (LastOcrTrace is not null && d.IsDeep)
+                await d.WriteJsonAsync($"diagnostics/{id}/ocr-raw-trace.json", LastOcrTrace.ToJson()).ConfigureAwait(false);
+            if (d.IsDetailedOrDeep && _fusionTraces.Count > 0)
+                await d.WriteJsonAsync($"diagnostics/{id}/fusion-trace.json",
+                    new { Cells = _fusionTraces.ToArray() }).ConfigureAwait(false);
+            if (d.IsDetailedOrDeep && _matcherTraces.Count > 0)
+                await d.WriteJsonAsync($"diagnostics/{id}/matcher-trace.json",
+                    new { Plans = _matcherTraces.ToArray() }).ConfigureAwait(false);
+            await d.WriteJsonAsync($"diagnostics/{id}/model-output.json", new
+            {
+                _game.StartFen, CurrentFen = _game.CurrentFen(),
+                Diagnosis = _diagnosis, Unresolved = _unresolved?.Cells.Select(c => c.Uci).ToArray()
+            }).ConfigureAwait(false);
+            _history?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "diagnostic-bundle",
+                $"{id}: {phase} - {reason}", _game.TotalPly, _game.CurrentFen(), _game.LastMove?.Token,
+                $"screenshot={capture} error={captureError}"));
+        }
+        catch (Exception ex)
+        {
+            d.RecordExternalError($"bundle {id} failed: {ex}");
+        }
     }
 
     /// <summary>Timings/work counters from the most recent per-cell OCR, kept for stage logs.</summary>
     public LocalGlyphOcr.ReadResult? LastGlyphStats { get; private set; }
+    /// <summary>The raw per-variant trace of the most recent OCR, when Deep diagnostics are on.</summary>
+    public OcrTraceContext? LastOcrTrace { get; private set; }
+    private readonly List<CellFusionTrace> _fusionTraces = [];
+    private readonly List<MatcherTrace> _matcherTraces = [];
 
     private void SetPhase(JieqiPhase phase, string status)
     {
         Phase = phase;
         Status = status;
         Log(phase.ToString(), status);
+        if (phase is JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification)
+            EmitPauseDiagnostic(phase.ToString(), status);
+        else if (phase is JieqiPhase.Observing or JieqiPhase.Connected or JieqiPhase.Thinking or
+                 JieqiPhase.InputPending or JieqiPhase.Finished)
+            _bundleEmittedForCurrentPause = false;
         PhaseChanged?.Invoke(phase, status);
         StateChanged?.Invoke();
     }
@@ -433,15 +524,26 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                         _loopCts.Token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) { SetPhase(Phase == JieqiPhase.Idle ? Phase : JieqiPhase.PausedVerification, "已停止观察"); }
+        catch (OperationCanceledException ex)
+        {
+            // A cancellation of the CALLER's token is the user pressing Stop; an internal
+            // cancellation (dispose/reconnect) is not an interruption either. Any other
+            // cancellation source is a real interruption and gets a diagnostic bundle.
+            var userStop = ct.IsCancellationRequested || _userStopRequested != 0;
+            if (!userStop) EmitPauseDiagnostic("OperationCanceledException", ex.Message, ex);
+            SetPhase(Phase == JieqiPhase.Idle ? Phase : JieqiPhase.PausedVerification,
+                userStop ? "已停止观察" : $"接管被取消：{ex.Message}");
+        }
         catch (Exception ex)
         {
+            EmitPauseDiagnostic("Exception", ex.Message, ex);
             SetPhase(JieqiPhase.PausedVerification, $"接管中断：{ex.Message}");
         }
     }
 
     public void Stop()
     {
+        Interlocked.Exchange(ref _userStopRequested, 1);
         try { _loopCts?.Cancel(); } catch { }
     }
 
@@ -954,6 +1056,19 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                     named.Add((plan.NeedsEvidence[i], choice[i]));
                 }
                 var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
+                if (_diagnostics?.IsDetailedOrDeep == true)
+                {
+                    _matcherTraces.Add(new MatcherTrace(_matcherTraces.Count,
+                        plan.Line.Count > 0 ? plan.Line[0].From.Uci + plan.Line[0].To.Uci : "",
+                        plan.Line.Count > 0 ? plan.Line[0].From.Uci : "",
+                        plan.Line.Count > 0 ? plan.Line[0].To.Uci : "",
+                        plan.RuleExplained.Select(c => c.Uci).ToArray(),
+                        plan.NeedsEvidence.Select(c => c.Uci).ToArray(),
+                        string.Join(",", choice), JieqiBoardClassifier.BoardFen(candidate.ToBoard()),
+                        resolved.Recognized, string.Join(" ", resolved.Moves.Select(m => m.Token)),
+                        resolved.Diagnostics, resolved.Recognized,
+                        resolved.Recognized ? "" : resolved.Message));
+                }
                 if (!resolved.Recognized) continue;
                 accepted.Add((candidate, resolved, named));
             }
@@ -1042,6 +1157,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             names.Add(identity.Value);
         }
         effectiveRead = effective;
+        if (_diagnostics?.IsDetailedOrDeep == true)
+        {
+            var probs = distribution?[cell.Rank * 9 + cell.File] ?? [];
+            var redF = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: true);
+            var blackF = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: false);
+            var side = names.Count > 0 ? (char.IsUpper(names[0])) : (redF.Fused > blackF.Fused);
+            var chosen = side ? redF : blackF;
+            _fusionTraces.Add(new CellFusionTrace(cell.Uci, probs, glyph.Text, glyph.Confidence,
+                LocalGlyphOcr.IsValidGlyphCandidate(glyph), LocalGlyphOcr.GlyphSide(glyph)?.ToString() ?? "未定",
+                fusionEvidence ?? "未参与融合", redF.Probabilities, blackF.Probabilities,
+                redF.Fused, blackF.Fused, side ? "红" : "黑", chosen.Fused, chosen.Rank,
+                JieqiRevealIdentity.FusedAcceptance, chosen.Fused >= JieqiRevealIdentity.FusedAcceptance,
+                names.Count > 0, names.Count == 0 ? "无候选" : "通过",
+                names.Count > 0 ? string.Join(",", names) : "未产生身份候选"));
+        }
         return names.Distinct().ToList();
     }
 
@@ -1077,15 +1207,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         for (var i = 0; i < cells.Count; i++)
         {
             var glyph = glyphs[i];
-            // "一致" used to read as if a 98% glyph had confirmed the identity. It only
-            // means the glyph produced a candidate the whole-board model also ranked in
-            // its top two. The identity is still refused until the completed board is one
-            // unique legal successor, so say that plainly — a player seeing "98% 一致"
-            // next to a pause reasonably asks why 98% was not enough.
-            var second = string.IsNullOrEmpty(glyph.Text) ? secondReader ?? "单字识别未认出"
-                : !LocalGlyphOcr.IsReliable(glyph) ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 不可靠"
-                : names[i].Count == 0 ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 与整盘识别不一致"
-                : $"单字识别 {glyph.Text} {glyph.Confidence:P0} 与整盘候选相符（仅为候选，仍须整盘核验唯一合法着法）";
+            var valid = LocalGlyphOcr.IsValidGlyphCandidate(glyph);
+            var second = string.IsNullOrEmpty(glyph.Text) ? secondReader ?? "OCR 无结果"
+                : !valid ? $"OCR 输出「{glyph.Text}」{glyph.Confidence:P0}，不在支持字表内，未参与融合"
+                : names[i].Count == 0
+                    ? $"单字「{glyph.Text}」{glyph.Confidence:P0} 为有效棋子字形，已参与融合但未达到最终阈值或身份池无此棋子"
+                    : $"单字「{glyph.Text}」{glyph.Confidence:P0} 为有效字形，融合后达到阈值（仍须整盘核验唯一合法着法）";
             parts.Add($"{JieqiBoardTracker.Describe([cells[i]])}：{Leading(read, cells[i])}；{second}");
         }
         return string.Join("。", parts);
@@ -1134,6 +1261,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
             var displayIndex = JieqiRevealIdentity.DisplayIndex(cell, geometry);
+            if (_diagnostics?.IsDeep == true && _glyphTraced is not null)
+            {
+                var trace = new OcrTraceContext($"{cell.Uci}/display{displayIndex}");
+                var read = await _glyphTraced(pixels, geometry, displayIndex, trace, ct).ConfigureAwait(false);
+                LastGlyphStats = read.Stats;
+                LastOcrTrace = read.Trace ?? trace;
+                ct.ThrowIfCancellationRequested();
+                return read.Glyph;
+            }
             if (_glyphDetailed is not null)
             {
                 var read = await _glyphDetailed(pixels, geometry, displayIndex, ct).ConfigureAwait(false);

@@ -678,10 +678,20 @@ public partial class MainWindow
             }
 
             _jieqiEngine ??= new JieqiEngineClient();
+            var diagLevel = Enum.TryParse<JieqiDiagnosticLevel>(_preferences.JieqiDiagnosticLevel, true, out var parsed)
+                ? parsed : JieqiDiagnosticLevel.Deep;
+            var run = new JieqiDiagnosticRun(
+                $"{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}",
+                DateTimeOffset.Now.ToString("O"),
+                typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "unknown",
+                JieqiBoardClassifierWeb16.ModelSha256 ?? "none");
+            var diagnostics = new JieqiDiagnosticSink(
+                Path.Combine(AppDataPaths.Current.DataDirectory, "jieqi-history"), run, diagLevel);
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
                 useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
                 useWeb16Model: true, history: _jieqiHistory,
-                detailedGlyphReader: JieqiRevealIdentity.OcrDetailed);
+                detailedGlyphReader: JieqiRevealIdentity.OcrDetailed,
+                diagnostics: diagnostics);
             var fields = result.Fen.Split(' ');
             var pool = JieqiIdentityPool.TryParse(fields.ElementAtOrDefault(2))
                 ?? throw new InvalidOperationException("身份池字段无效。");

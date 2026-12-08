@@ -79,17 +79,31 @@ public static class LocalGlyphOcr
         => await ReadCellsAsync(pixels, geometry, displayIndices, ct, null).ConfigureAwait(false);
 
     internal static async Task<ReadResult> ReadCellsAsync(CapturedPixels pixels, BoardCalibration geometry,
-        IReadOnlyCollection<int> displayIndices, CancellationToken ct, InputCache? cache, TimeSpan? budget = null)
+        IReadOnlyCollection<int> displayIndices, CancellationToken ct, InputCache? cache, TimeSpan? budget = null,
+        OcrTraceContext? trace = null)
     {
         var requested = displayIndices.ToHashSet();
         if (requested.Any(i => i is < 0 or >= 90)) throw new ArgumentOutOfRangeException(nameof(displayIndices));
         await Gate.WaitAsync(ct).ConfigureAwait(false);
-        try { return await Task.Run(() => Read(pixels, geometry, ct, requested, cache, budget), ct).ConfigureAwait(false); }
+        try { return await Task.Run(() => Read(pixels, geometry, ct, requested, cache, budget, trace), ct).ConfigureAwait(false); }
+        finally { Gate.Release(); }
+    }
+
+    /// <summary>Deep-diagnostic overload. Fills <paramref name="trace"/> with raw per-variant
+    /// output; recognition results are byte-for-byte identical to the non-traced path.</summary>
+    public static async Task<ReadResult> ReadCellsTracedAsync(CapturedPixels pixels, BoardCalibration geometry,
+        IReadOnlyCollection<int> displayIndices, OcrTraceContext trace, CancellationToken ct)
+    {
+        var requested = displayIndices.ToHashSet();
+        if (requested.Any(i => i is < 0 or >= 90)) throw new ArgumentOutOfRangeException(nameof(displayIndices));
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try { return await Task.Run(() => Read(pixels, geometry, ct, requested, null, null, trace), ct).ConfigureAwait(false); }
         finally { Gate.Release(); }
     }
 
     private static ReadResult Read(CapturedPixels pixels, BoardCalibration geometry, CancellationToken ct,
-        HashSet<int>? requested = null, InputCache? cache = null, TimeSpan? budget = null)
+        HashSet<int>? requested = null, InputCache? cache = null, TimeSpan? budget = null,
+        OcrTraceContext? trace = null)
     {
         var timer = Stopwatch.StartNew();
         ct.ThrowIfCancellationRequested();
@@ -122,10 +136,62 @@ public static class LocalGlyphOcr
                 !HasStableCandidate(results[i]) && (variant >= 4 ? PieceSilhouette.HasDisc(discRays[i]) :
                     !(plainGrid[i] && IsGridText(results[i]) && !PieceSilhouette.HasDisc(discRays[i]))))).ToArray();
             var pending = new Dictionary<string, Prepared>();
+            // Deep trace is collected on the side. It only records what happened; it does
+            // not read from or feed back into any recognition decision.
+            var variantTimesteps = new Dictionary<int, List<OcrTimestepTrace>>();
+            var variantDecisions = new Dictionary<int, (bool Accepted, string Reason, bool Replaced, string? Previous)>();
+            var variantDecoded = new Dictionary<int, (string Raw, string Decoded, double Confidence)>();
+            void RecordVariant(int index, string raw, string deduped, Glyph glyph)
+            {
+                if (trace is null) return;
+                variantDecoded[index] = (raw.Length > 0 ? raw : deduped, glyph.Text, glyph.Confidence);
+            }
+            void CommitVariantTrace()
+            {
+                if (trace is null) return;
+                foreach (var index in variantDecoded.Keys)
+                {
+                    var (raw, decoded, confidence) = variantDecoded[index];
+                    var (accepted, reason, replaced, previous) = variantDecisions.GetValueOrDefault(
+                        index, (false, "该格在此变体未进入推理", false, null));
+                    var steps = variantTimesteps.GetValueOrDefault(index, []);
+                    trace.Add(new OcrVariantTrace(variant,
+                        variant switch { 0 => "原始居中裁剪", < 7 => "基础裁剪/半径", < 14 => "盘面居中+灰度", < 21 => "盘面居中+分量", _ => "盘面居中+抖动/线性采样" },
+                        raw, decoded, confidence, IsValidGlyphCandidate(new Glyph(decoded, confidence)),
+                        HasStableCandidate(new Glyph(decoded, confidence)), accepted, reason, replaced, previous,
+                        steps));
+                }
+                variantTimesteps.Clear(); variantDecisions.Clear(); variantDecoded.Clear();
+            }
+            void TraceStep(int index, int step, string t1, float c1, string t2, float c2,
+                string blank, float cb)
+            {
+                if (trace is null) return;
+                if (!variantTimesteps.TryGetValue(index, out var list))
+                    variantTimesteps[index] = list = [];
+                list.Add(new OcrTimestepTrace(step, t1, c1, t2, c2, blank, cb));
+            }
+            void TraceDecision(int index, bool accepted, string reason, bool replaced, string? previous)
+            {
+                if (trace is null) return;
+                variantDecisions[index] = (accepted, reason, replaced, previous);
+            }
             void Accept(int index, Glyph glyph)
             {
-                if (variant < 21 && variant % 7 is 4 or 5 && glyph.Text is not ("車" or "车" or "馬" or "马")) return;
-                if (glyph.Confidence > results[index].Confidence) results[index] = glyph;
+                var previousGlyph = results[index];
+                if (variant < 21 && variant % 7 is 4 or 5 && glyph.Text is not ("車" or "车" or "馬" or "马"))
+                {
+                    TraceDecision(index, false, $"变体 {variant} 组件视图仅接受 車/馬 类字形", false, null);
+                    return;
+                }
+                if (glyph.Confidence > results[index].Confidence)
+                {
+                    results[index] = glyph;
+                    TraceDecision(index, true, "置信度高于当前结果，已接受", true,
+                        string.IsNullOrEmpty(previousGlyph.Text) ? null : $"{previousGlyph.Text} {previousGlyph.Confidence:F2}");
+                }
+                else
+                    TraceDecision(index, false, $"置信度 {glyph.Confidence:F2} 不高于当前 {previousGlyph.Confidence:F2}", false, null);
             }
             bool Flush()
             {
@@ -151,6 +217,7 @@ public static class LocalGlyphOcr
                     for (int i = 0; i < batch.Length; i++)
                     {
                         var tokens = new List<(string Text, float Confidence)>(); int previous = -1;
+                        var rawSequence = new System.Text.StringBuilder(); // pre-dedup raw argmax sequence
                         for (int t = 0; t < steps; t++)
                         {
                             var row = values.Slice((i * steps + t) * classes, classes);
@@ -158,8 +225,23 @@ public static class LocalGlyphOcr
                             for (int c = 1; c < classes; c++) if (row[c] > score) { score = row[c]; best = c; }
                             if (best != 0 && best != previous) tokens.Add((model.Characters[best], score));
                             previous = best;
+                            if (trace is not null)
+                            {
+                                // Diagnostic-only Top2/blank read; never used by Decode.
+                                int second = -1; float secondScore = 0;
+                                for (int c = 0; c < classes; c++)
+                                    if (c != best && row[c] > secondScore) { secondScore = row[c]; second = c; }
+                                rawSequence.Append(model.Characters[best]);
+                                foreach (var index in batch[i].Value.Indices)
+                                    TraceStep(index, t, model.Characters[best], score,
+                                        second >= 0 ? model.Characters[second] : "", secondScore,
+                                        model.Characters[0], row[0]);
+                            }
                         }
                         var glyph = Decode(tokens);
+                        if (trace is not null)
+                            foreach (var index in batch[i].Value.Indices)
+                                RecordVariant(index, rawSequence.ToString(), string.Join("", tokens.Select(x => x.Text)), glyph);
                         foreach (var index in batch[i].Value.Indices) Accept(index, glyph);
                         // Retaining 256 inputs bounds this cache to
                         // 22.5 MiB of float data even when extra views are needed.
@@ -186,10 +268,12 @@ public static class LocalGlyphOcr
                     // Even a hash collision may never share a prediction.
                     while (pending.ContainsKey(key)) key += "_";
                     pending.Add(key, new(input, [index]));
-                    if (pending.Count == 8 && !Flush()) return Finish();
+                    if (pending.Count == 8 && !Flush()) { CommitVariantTrace(); return Finish(); }
                 }
             }
-            if (!Flush() || BudgetSpent()) return Finish();
+            var exhausted = !Flush() || BudgetSpent();
+            CommitVariantTrace();
+            if (exhausted) return Finish();
         }
         return Finish();
     }

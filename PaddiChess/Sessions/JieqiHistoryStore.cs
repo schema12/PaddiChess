@@ -66,6 +66,19 @@ public sealed class JieqiHistoryStore : IAsyncDisposable, IDisposable
         return events;
     }
 
+    /// <summary>Path of a separate error log. Never routes through the failed channel.</summary>
+    public string ErrorLogPath => Path.Combine(Path.GetDirectoryName(FilePath)!, "jieqi-history-errors.log");
+
+    private async Task RecordWriteErrorAsync(Exception ex)
+    {
+        try
+        {
+            await File.AppendAllTextAsync(ErrorLogPath,
+                $"{DateTimeOffset.Now:O} write {FilePath} failed: {ex}{Environment.NewLine}").ConfigureAwait(false);
+        }
+        catch { /* last-resort separate file also failed; nothing else can be done here */ }
+    }
+
     private async Task WriteLoopAsync()
     {
         await foreach (var write in _writes.Reader.ReadAllAsync())
@@ -78,8 +91,12 @@ public sealed class JieqiHistoryStore : IAsyncDisposable, IDisposable
                     await File.AppendAllTextAsync(FilePath, line).ConfigureAwait(false);
                 }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // No longer silent: a failed event write is kept in a separate error file.
+                // Never call AppendAsync/FlushAsync from here — the reader is this loop.
+                await RecordWriteErrorAsync(ex).ConfigureAwait(false);
+            }
             finally { write.Barrier?.TrySetResult(); }
         }
     }

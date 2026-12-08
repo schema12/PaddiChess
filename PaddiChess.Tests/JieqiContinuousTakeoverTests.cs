@@ -1084,6 +1084,43 @@ public class JieqiContinuousTakeoverTests
     }
 
     [Fact]
+    public async Task AnAutomaticPauseWritesADiagnosticBundleWithTheCapturedFrame()
+    {
+        // A stable pause: the board changes but no reader can name the arrival, so the loop
+        // pauses in PausedAmbiguity. The automatic bundle must use the frame the loop already
+        // captured, with no extra CaptureAsync and no call-site annotation.
+        var root = Path.Combine(Path.GetTempPath(), "jieqi-bundle-test-" + Guid.NewGuid().ToString("N"));
+        var run = new JieqiDiagnosticRun("run-bundle", DateTimeOffset.Now.ToString("O"), "test", "sha");
+        var sink = new JieqiDiagnosticSink(root, run, JieqiDiagnosticLevel.Deep);
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        reader.UndecidedAt("a4", 'R', ('R', .55), ('P', .30));
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync,
+            glyphReader: reader.ReadGlyphAsync, diagnostics: sink)
+        { RevealIdentityGrace = TimeSpan.FromMilliseconds(1200), RestAfterCommit = TimeSpan.Zero,
+          RestFramesAfterCommit = 0 };
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true,
+            OpeningPool, Settings, cts.Token, correctedFen: JieqiGame.InitialFen);
+        var runTask = session.RunAsync(cts.Token);
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedAmbiguity, "the pause", session);
+        var bundle = Path.Combine(sink.DiagnosticsDirectory, "interruption-001");
+        for (var i = 0; i < 80 && !File.Exists(Path.Combine(bundle, "manifest.json")); i++)
+            await Task.Delay(50);
+        Assert.True(Directory.Exists(bundle), "an automatic pause must create a bundle");
+        Assert.True(File.Exists(Path.Combine(bundle, "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(bundle, "window-capture.png")), "the captured frame must be saved");
+        var manifest = await File.ReadAllTextAsync(Path.Combine(bundle, "manifest.json"));
+        Assert.Contains("interruption-001", manifest);
+        Assert.Contains("PausedAmbiguity", manifest);
+        cts.Cancel();
+        try { await runTask; } catch (OperationCanceledException) { }
+        await session.DisposeAsync();
+    }
+
+    [Fact]
     public async Task ASessionInBothPausedPhasesAndFinishedCanStillBeStopped()
     {
         // Stop now means "end this game", so it must be available in every state that

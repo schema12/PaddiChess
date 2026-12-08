@@ -72,6 +72,9 @@ public sealed class AppPreferences
     /// The model emits a unified face-down class; red/black side is resolved by
     /// AB-JChess rules, and ambiguous cells are routed to human confirmation.</summary>
     public bool JieqiUseWeb16Model { get; set; }
+    /// <summary>Jieqi diagnostic verbosity: Normal, Detailed or Deep. Defaults to Deep so
+    /// field failures capture raw OCR variants; set to Normal to switch detailed logging off.</summary>
+    public string JieqiDiagnosticLevel { get; set; } = "Deep";
     public string LlmBaseUrl { get; set; } = "";
     public string LlmModel { get; set; } = "";
     public string RedLlmBaseUrl { get; set; } = "";
