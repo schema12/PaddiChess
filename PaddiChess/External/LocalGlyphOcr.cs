@@ -119,7 +119,7 @@ public static class LocalGlyphOcr
         for (int variant = 0; variant < 33; variant++)
         {
             var indices = Enumerable.Range(0, 90).Where(i => (requested == null || requested.Contains(i)) && (variant == 0 ||
-                !IsReliable(results[i]) && (variant >= 4 ? PieceSilhouette.HasDisc(discRays[i]) :
+                !HasStableCandidate(results[i]) && (variant >= 4 ? PieceSilhouette.HasDisc(discRays[i]) :
                     !(plainGrid[i] && IsGridText(results[i]) && !PieceSilhouette.HasDisc(discRays[i]))))).ToArray();
             var pending = new Dictionary<string, Prepared>();
             void Accept(int index, Glyph glyph)
@@ -194,8 +194,37 @@ public static class LocalGlyphOcr
         return Finish();
     }
 
+    /// <summary>Every glyph the OCR dictionary may legitimately name.</summary>
+    public const string PieceGlyphs = "車车俥馬马傌象相士仕將将帥帅炮砲兵卒";
+
+    /// <summary>A format-valid piece glyph with a finite, non-zero confidence. This is the
+    /// ONLY gate for using a glyph as soft fusion evidence: a 77% 卒 is a valid candidate
+    /// and must be allowed into the joint score. It deliberately does not apply the 0.80
+    /// strong-evidence threshold.</summary>
+    public static bool IsValidGlyphCandidate(Glyph glyph) => glyph.Text.Length == 1 &&
+        PieceGlyphs.Contains(glyph.Text[0]) && double.IsFinite(glyph.Confidence) && glyph.Confidence > 0;
+
+    /// <summary>The side a glyph states outright (red 兵/帥/相/仕/俥/傌, black 卒/將/象),
+    /// or null when the character is shared by both sides. A 卒 is black evidence and must
+    /// not be degraded to a side-less P just because the board model named P.</summary>
+    public static bool? GlyphSide(Glyph glyph)
+    {
+        if (!IsValidGlyphCandidate(glyph)) return null;
+        var c = glyph.Text[0];
+        if ("相仕帥帅兵俥傌".Contains(c)) return true;
+        if ("象將将卒".Contains(c)) return false;
+        if ("車车馬马炮砲士".Contains(c)) return null; // shared: side comes from evidence
+        return null;
+    }
+
+    /// <summary>A valid single-glyph candidate strong enough to stop trying more image
+    /// views. Unlike IsReliable (0.80, kept for ordinary chess), this soft threshold only
+    /// decides when OCR work is stable enough to stop — it never alone confirms a piece.
+    /// A 77% 卒 is stable evidence and must not force all 33 variants to be traversed.</summary>
+    public static bool HasStableCandidate(Glyph glyph) => IsValidGlyphCandidate(glyph) && glyph.Confidence >= .70;
+
     public static bool IsReliable(Glyph glyph) => glyph.Confidence >= .80 && glyph.Text.Length == 1 &&
-        "車车俥馬马傌象相士仕將将帥帅炮砲兵卒".Contains(glyph.Text[0]);
+        PieceGlyphs.Contains(glyph.Text[0]);
 
     private static bool IsGridText(Glyph glyph) => glyph.Text.Length >= 2 && glyph.Confidence >= .05 &&
         glyph.Text.All(c => "十ＴT工I1丨一┼|".Contains(c));

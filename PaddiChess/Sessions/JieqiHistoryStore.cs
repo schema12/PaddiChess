@@ -8,7 +8,8 @@ namespace PaddiXiangqi.Sessions;
 /// pool, so jieqi gets its own small append-only JSONL record.
 /// </summary>
 public sealed record JieqiHistoryEvent(
-    DateTimeOffset At, string Kind, string Detail, int Ply, string Fen, string? Move = null);
+    DateTimeOffset At, string Kind, string Detail, int Ply, string Fen, string? Move = null,
+    string? Timing = null);
 
 /// <summary>
 /// Append-only jieqi event log. Writes are serialized through a channel so the

@@ -967,6 +967,45 @@ public class JieqiContinuousTakeoverTests
         await session.DisposeAsync();
     }
 
+    [Fact]
+    public async Task A77PercentStrokeConfirmsThePawnRevealInTheFieldLine()
+    {
+        // Real field case: after 3 confirmed moves black moves a dark piece c6->c5, which
+        // turns up a pawn. Board p 70% / b 10%; OCR 卒 77%. The 77% used to be rejected by
+        // the 0.80 glyph gate, leaving zero candidates and a false "verification failed".
+        const string line = "i3i4P a6a5a a3a4A";
+        const string fen = "xxxxkxxxx/9/1x5x1/2x1x1x1x/a8/A7P/2X1X1X2/1X5X1/9/XXXXKXXXX b R2A1C2P4N2B2r2a1c2p5n2b2 3 2";
+        var replay = new JieqiGame();
+        foreach (var t in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            Assert.True(replay.TryMoveToken(t, out _), $"bad fixture token {t}");
+        Assert.Equal(fen, replay.CurrentFen());
+
+        var target = new TargetWindow { Scene = new Scene(Parse(fen.Split(' ')[0])) };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, replay.Pool, Settings,
+            cts.Token, correctedFen: fen, continueFrom: new(JieqiGame.InitialFen, line));
+        Assert.Equal(3, session.Game.TotalPly);
+        var run = session.RunAsync(cts.Token);
+
+        // c6 vacated below 0.80 with no glyph; c5 arrival n-model p 70%/b 10%, OCR 卒 77%.
+        reader.UndecidedAt("c6", '\0', ('.', .78), ('x', .06));
+        reader.UndecidedAt("c5", 'p', ('p', .70), ('b', .10));
+        reader.GlyphAt("c5", "卒", .77);
+        var pawnBefore = session.Game.Pool[false, 'P'];
+        await PlayAsync(target, "c6", "c5", 'p', basis: target.Scene);
+
+        await UntilAsync(() => session.Game.TotalPly == 4, "the pawn reveal", session);
+        Assert.Equal("c6c5p", session.Game.LastMove?.Token);
+        Assert.Equal(pawnBefore - 1, session.Game.Pool[false, 'P']);
+        Assert.Contains(session.Events, e => e.Kind == "reveal-identity" && e.Detail.Contains("c6c5 翻开 p"));
+        cts.Cancel();
+        try { await run; } catch (OperationCanceledException) { }
+        await session.DisposeAsync();
+    }
+
     private const string HorseLine = "i3i4N i6i5p a3a4B c6c5b e3e4P i5i4 g3g4P b7b0c a0b0A h7h0n c3c4P a6a5r a4c6 c9e7a i0h0C";
     private const string HorseFen = "xx1xkxxxx/9/4a4/2B1x1x2/r1b6/2P1P1P1p/9/1X5X1/9/1AXXKXXC1 b R2A1C1P2N1B1r1a1c1p4n1b1 0 8";
 

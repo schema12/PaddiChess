@@ -680,7 +680,8 @@ public partial class MainWindow
             _jieqiEngine ??= new JieqiEngineClient();
             var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
                 useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
-                useWeb16Model: true, history: _jieqiHistory);
+                useWeb16Model: true, history: _jieqiHistory,
+                detailedGlyphReader: JieqiRevealIdentity.OcrDetailed);
             var fields = result.Fen.Split(' ');
             var pool = JieqiIdentityPool.TryParse(fields.ElementAtOrDefault(2))
                 ?? throw new InvalidOperationException("身份池字段无效。");

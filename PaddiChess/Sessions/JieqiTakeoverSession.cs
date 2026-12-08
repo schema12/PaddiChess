@@ -53,6 +53,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly Func<CapturedPixels, CancellationToken, Task<JieqiRead>> _read;
     private readonly GlyphReader _glyph;
+    private readonly DetailedGlyphReader? _glyphDetailed;
     private ExternalObservationReader? _reader;
     private JieqiGame _game = new();
     private JieqiBoardTracker? _tracker;
@@ -183,7 +184,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public JieqiTakeoverSession(IExternalDesktop desktop, IJieqiEngine engine,
         Func<CapturedPixels, CancellationToken, Task<JieqiRead>>? fullReader = null,
         bool useV2Model = false, bool rescueDarks = false, bool useWeb16Model = false,
-        JieqiHistoryStore? history = null, GlyphReader? glyphReader = null)
+        JieqiHistoryStore? history = null, GlyphReader? glyphReader = null,
+        DetailedGlyphReader? detailedGlyphReader = null)
     {
         _desktop = desktop;
         _engine = engine;
@@ -198,7 +200,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // The independent second opinion for a cell the model cannot decide is the original
         // client's per-cell OCR. Tests supply their own, or none.
         _glyph = glyphReader ?? (useWeb16Model ? JieqiRevealIdentity.Ocr : JieqiRevealIdentity.None);
+        _glyphDetailed = detailedGlyphReader ?? (useWeb16Model ? JieqiRevealIdentity.OcrDetailed : null);
     }
+
+    /// <summary>Timings/work counters from the most recent per-cell OCR, kept for stage logs.</summary>
+    public LocalGlyphOcr.ReadResult? LastGlyphStats { get; private set; }
 
     private void SetPhase(JieqiPhase phase, string status)
     {
@@ -220,14 +226,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
-    private void Log(string kind, string detail)
+    private void Log(string kind, string detail, string? timing = null)
     {
         lock (_gate) _events.Add(new JieqiSessionEvent(DateTime.Now, kind, detail));
         // Persist each event with the player-known FEN. The store writes off the game
         // loop and is independent of the ordinary history store, whose FEN semantics
         // cannot express an identity pool.
         _history?.AppendAsync(new JieqiHistoryEvent(
-            DateTimeOffset.Now, kind, detail, _game.Ply, _game.CurrentFen(), _game.LastMove?.Token));
+            DateTimeOffset.Now, kind, detail, _game.Ply, _game.CurrentFen(), _game.LastMove?.Token, timing));
     }
 
     /// <summary>Forgets everything that was observed or decided about the previous position.</summary>
@@ -846,7 +852,16 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var recognition = await RecognizeAsync(frame, observation, pending, ct).ConfigureAwait(false);
             var position = recognition.Position;
             if (recognition.Named.Count > 0)
-                Log("reveal-identity", DescribeNamed(recognition) + "：" + recognition.Evidence);
+            {
+                var detectMs = _changes.PendingSince is { } detectSince
+                    ? (_clock.Elapsed - detectSince).TotalMilliseconds : 0;
+                var ocr = LastGlyphStats;
+                var timing = $"detectToConfirmMs={detectMs:F0}" +
+                    (ocr is null ? "" : $" ocrPreprocessMs={(ocr.ElapsedMs - ocr.NativeInferenceMs - ocr.ModelLoadMs):F1}" +
+                        $" ocrNativeMs={ocr.NativeInferenceMs:F1} ocrBatches={ocr.Batches}" +
+                        $" ocrInferenceCells={ocr.InferenceCells} ocrCacheHits={ocr.ReusedCells} ocrMs={ocr.ElapsedMs:F1}");
+                Log("reveal-identity", DescribeNamed(recognition) + "：" + recognition.Evidence, timing);
+            }
             _diagnosis = position.Recognized ? null : position.Diagnostics;
             var answer = new BoardMatch(position.Recognized,
                 position.Moves.Select(m => m.Base.Uci).ToArray(), position.Error, position.Message);
@@ -903,7 +918,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             if (namedByCell.TryGetValue(cell, out var cached)) return cached;
             var glyph = await ReadGlyphAsync(frame, cell, ct).ConfigureAwait(false);
             glyphByCell[cell] = glyph;
-            var names = SecondOpinionNames(glyph, read, cell, out var fusion);
+            var names = SecondOpinionNames(glyph, read, cell, out var fusion, out _);
             if (fusion is not null) fusionNotes.Add(fusion);
             return namedByCell[cell] = names;
         }
@@ -932,6 +947,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 var named = new List<(Square Cell, char Identity)>(plan.NeedsEvidence.Count);
                 for (var i = 0; i < plan.NeedsEvidence.Count; i++)
                 {
+                    // The fused score decided WHICH identity is a candidate; the completed
+                    // board is built from the original read with that identity written in.
+                    // MatchRecognizedPosition judges the board, not the probability table.
                     candidate = candidate.WithPiece(plan.NeedsEvidence[i], choice[i]);
                     named.Add((plan.NeedsEvidence[i], choice[i]));
                 }
@@ -947,7 +965,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes)) +
             $"；规则可解释格 {(plans.Count == 0 ? 0 : plans[0].RuleExplained.Count)}，" +
             $"需证据格 {(plans.Count == 0 ? 0 : plans[0].NeedsEvidence.Count)}，" +
-            $"候选线 {plans.Count}，尝试组合 {attempted}，成功 {accepted.Count}";
+            $"候选线 {plans.Count}，尝试组合 {attempted}，成功 {accepted.Count}" +
+            (attempted == 0
+                ? "；无身份组合被尝试，整盘核验未执行（原因见各格 OCR/融合说明）"
+                : "");
 
         // Several plans can write the same identity onto the same arrival (a face-down
         // mover has one legal (from,to) here), which is agreement, not ambiguity. Only
@@ -969,47 +990,59 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// and otherwise from the rules — a name is only ever used on a board that is one legal line.
     /// </summary>
     private List<char> SecondOpinionNames(LocalGlyphOcr.Glyph glyph, JieqiRead read, Square cell,
-        out string? fusionEvidence)
+        out string? fusionEvidence, out JieqiRead effectiveRead)
     {
         JieqiRead effective = read;
         fusionEvidence = null;
         var shown = read.ToBoard()[cell.Rank, cell.File];
         var distribution = read.ClassProbabilities;
-        // Only a HIGH-CONFIDENCE, already confirmed face-up piece fixes its side. A Top1
-        // class that is still in Uncertain (the case here: n 39% / p 18%) is not a confirmed
-        // identity, so its side must not be locked in — otherwise the joint board/OCR fusion
-        // is skipped exactly when the board model is least sure. An unreadable dark arrival
-        // likewise leaves both sides open.
         var uncertainCell = read.Uncertain.Any(s => s.Rank == cell.Rank && s.File == cell.File);
         var confirmedFaceUp = shown != '\0' && !JieqiGame.IsDark(shown) &&
             JieqiIdentityPool.SlotOf(shown) >= 0 && !uncertainCell;
         IEnumerable<bool> sides = confirmedFaceUp ? [JieqiGame.IsRed(shown)] : [true, false];
-        if (distribution is not null && LocalGlyphOcr.IsReliable(glyph) && !confirmedFaceUp)
+        // A confirmed high-confidence face-up piece is never rewritten. Any OTHER valid
+        // glyph — 77% included — is soft evidence that enters the joint fusion.
+        if (distribution is not null && LocalGlyphOcr.IsValidGlyphCandidate(glyph) && !confirmedFaceUp)
         {
             var probs = distribution[cell.Rank * 9 + cell.File];
             var redFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: true);
             var blackFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: false);
-            var redProb = ProbabilityOf(redFused.Probabilities, glyph, red: true);
-            var blackProb = ProbabilityOf(blackFused.Probabilities, glyph, red: false);
-            if (redProb > blackProb * 1.05)
-            {
+            var redProb = redFused.Fused;
+            var blackProb = blackFused.Fused;
+            // A glyph that states its side (卒=black) decides directly; otherwise the
+            // higher FUSED score picks the side. Both scores already passed fusion.
+            var glyphSide = LocalGlyphOcr.GlyphSide(glyph);
+            if (glyphSide is { } stated)
+                sides = [stated];
+            else if (redProb > blackProb * 1.05)
                 sides = [true];
-                effective = read with { ClassProbabilities = WithCellDistribution(read, cell, redFused.Probabilities) };
-                fusionEvidence = "联合证据偏向红方：" + redFused.Evidence;
-            }
             else if (blackProb > redProb * 1.05)
-            {
                 sides = [false];
-                effective = read with { ClassProbabilities = WithCellDistribution(read, cell, blackFused.Probabilities) };
-                fusionEvidence = "联合证据偏向黑方：" + blackFused.Evidence;
-            }
-            else
-            {
-                fusionEvidence = "红黑联合证据接近，仍保留两种阵营候选";
-            }
+            var chosenFused = sides.First() ? redFused : blackFused;
+            effective = read with { ClassProbabilities = WithCellDistribution(read, cell, chosenFused.Probabilities) };
+            fusionEvidence = $"融合 {glyph.Text} {glyph.Confidence:P0}：红方 {redFused.Fused:P0} / 黑方 {blackFused.Fused:P0}，" +
+                $"取{(sides.First() ? "红" : "黑")}方 → {chosenFused.Evidence}";
         }
-        return sides.Select(red => JieqiRevealIdentity.FromGlyph(glyph, effective, cell, red, _game.Pool))
-            .Where(identity => identity is not null).Select(identity => identity!.Value).Distinct().ToList();
+        else if (!LocalGlyphOcr.IsValidGlyphCandidate(glyph))
+            fusionEvidence = "单字不是有效棋子候选，未参与融合";
+        else if (confirmedFaceUp)
+            fusionEvidence = "已确认明子，不被单字改写";
+
+        // Judge the FUSED score with the side already decided; no raw Top1/Top2 gate.
+        var names = new List<char>();
+        foreach (var side in sides)
+        {
+            var probs = distribution?[cell.Rank * 9 + cell.File] ?? [];
+            var fused = JieqiRevealIdentity.Fuse(glyph, probs, cell, side);
+            if (fused.Fused < JieqiRevealIdentity.FusedAcceptance) continue;
+            var identity = JieqiRevealIdentity.IdentityOf(glyph, side);
+            if (identity is null) continue;
+            if (char.ToUpperInvariant(identity.Value) != 'K' && _game.Pool[side, char.ToUpperInvariant(identity.Value)] <= 0)
+            { fusionEvidence += "；身份池无此棋子"; continue; }
+            names.Add(identity.Value);
+        }
+        effectiveRead = effective;
+        return names.Distinct().ToList();
     }
 
     private static IReadOnlyList<double[]> WithCellDistribution(JieqiRead read, Square cell, double[] cellProbs)
@@ -1099,8 +1132,16 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (_calibration is not { } geometry) return new LocalGlyphOcr.Glyph("", 0);
         try
         {
-            var glyph = await _glyph(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), geometry,
-                JieqiRevealIdentity.DisplayIndex(cell, geometry), ct).ConfigureAwait(false);
+            var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
+            var displayIndex = JieqiRevealIdentity.DisplayIndex(cell, geometry);
+            if (_glyphDetailed is not null)
+            {
+                var read = await _glyphDetailed(pixels, geometry, displayIndex, ct).ConfigureAwait(false);
+                LastGlyphStats = read.Stats;
+                ct.ThrowIfCancellationRequested();
+                return read.Glyph;
+            }
+            var glyph = await _glyph(pixels, geometry, displayIndex, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             return glyph;
         }

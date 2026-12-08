@@ -55,7 +55,7 @@ public class JieqiRevealIdentityTests
         var distribution = Led(('a', .71), ('p', .16), ('P', .02));
         var glyph = new LocalGlyphOcr.Glyph("卒", .81);
 
-        var (fused, evidence) = JieqiRevealIdentity.Fuse(glyph, distribution, Destination, red: false);
+        var (fused, _, _, evidence) = JieqiRevealIdentity.Fuse(glyph, distribution, Destination, red: false);
 
         Assert.True(fused[Classes.IndexOf('p')] > distribution[Classes.IndexOf('p')],
             "black pawn must gain from the agreeing OCR");
@@ -73,7 +73,7 @@ public class JieqiRevealIdentityTests
         var others = Classes.Select((c, i) => (c, i))
             .Where(x => x.c != 'p').Select(x => x.i).ToArray();
 
-        var (fused, _) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .81), distribution, Destination, red: false);
+        var (fused, _, _, _) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .81), distribution, Destination, red: false);
 
         foreach (var i in others)
         foreach (var j in others)
@@ -87,7 +87,7 @@ public class JieqiRevealIdentityTests
         var distribution = Led(('a', .71), ('p', .16), ('P', .02));
         // The board leads with an advisor while OCR says 卒: they name different pieces.
         // Only the class the glyph names may be boosted; the advisor must not gain.
-        var (fused, _) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .81), distribution, Destination, red: false);
+        var (fused, _, _, _) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .81), distribution, Destination, red: false);
 
         Assert.True(fused[Classes.IndexOf('a')] < distribution[Classes.IndexOf('a')],
             "the advisor must lose share when the pawn is boosted");
@@ -98,9 +98,11 @@ public class JieqiRevealIdentityTests
     public void AnUnreliableGlyphChangesNothing()
     {
         var distribution = Led(('a', .71), ('p', .16));
-        var (fused, evidence) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .40), distribution, Destination, red: false);
-        Assert.Equal(distribution, fused);
-        Assert.Contains("不可靠", evidence);
+        var (fused, fusedScore, _, evidence) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .40), distribution, Destination, red: false);
+        // A 40% glyph is not a reliable independent identity, but as soft evidence it may
+        // still raise the pawn a little; its low fused score must stay below acceptance.
+        Assert.True(fusedScore < JieqiRevealIdentity.FusedAcceptance);
+        Assert.Contains("卒", evidence);
     }
 
     [Fact]
