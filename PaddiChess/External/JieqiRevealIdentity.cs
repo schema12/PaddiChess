@@ -71,6 +71,61 @@ public static class JieqiRevealIdentity
         return choice >= 0 && probabilities.Count(p => p > probabilities[choice]) <= 1 ? identity : null;
     }
 
+    private const double Prior = 1.0 / 16.0;
+
+    /// <summary>
+    /// Fuses one cell's whole-board distribution with one reliable glyph into a single
+    /// distribution over the 16 Web16 classes. The two readers are treated as independent
+    /// witnesses for the same class, combined in log-odds space against a uniform prior;
+    /// the result is renormalised, so it is never a bare sum of two percentages and never
+    /// claims a certainty the inputs did not support. Only the class the glyph actually
+    /// names is boosted — every other class keeps its relative share — so two different
+    /// pieces' evidence is never merged. The glyph's text decides the piece type, while
+    /// the side (upper/lower case) is passed in separately and is never guessed here.
+    /// </summary>
+    public static (double[] Probabilities, string Evidence) Fuse(LocalGlyphOcr.Glyph glyph,
+        IReadOnlyList<double> modelProbabilities, Square destination, bool red)
+    {
+        var fused = modelProbabilities.ToArray();
+        if (!LocalGlyphOcr.IsReliable(glyph) || fused.Length != Classes.Length)
+            return (fused, "单字识别不可靠，未参与融合");
+
+        var type = glyph.Text[0] switch
+        {
+            '車' or '车' or '俥' => 'R', '馬' or '马' or '傌' => 'N', '相' or '象' => 'B',
+            '仕' or '士' => 'A', '炮' or '砲' => 'C', '兵' or '卒' => 'P',
+            '帥' or '帅' => 'K', '將' or '将' => 'k', _ => '\0'
+        };
+        if (type == '\0') return (fused, "单字不在棋子字表中，未参与融合");
+
+        // Kings say their own side in the glyph; other pieces take the side handed in.
+        var side = type is 'K' or 'k' ? type == 'K' : red;
+        var identity = side ? char.ToUpperInvariant(type) : char.ToLowerInvariant(type);
+        var idx = Classes.IndexOf(identity);
+        if (idx < 0) return (fused, "单字类别不在整盘模型字表中，未参与融合");
+
+        var model = Math.Clamp(fused[idx], 1e-6, 1 - 1e-6);
+        var ocr = Math.Clamp(glyph.Confidence, 1e-6, 1 - 1e-6);
+        // log P(class|both) = logit(model) + logit(ocr) - logit(prior).
+        var logOdds = Math.Log(model / (1 - model)) + Math.Log(ocr / (1 - ocr)) -
+                      Math.Log(Prior / (1 - Prior));
+        var boosted = 1 / (1 + Math.Exp(-logOdds));
+        // Keep the class's original model probability as the floor: the glyph may agree
+        // but must never make the model's own estimate weaker.
+        boosted = Math.Max(boosted, model);
+
+        // Scale every OTHER class by the same factor so the distribution still sums to 1
+        // and no other class gains relative ground.
+        var scale = (1 - boosted) / Math.Max(1e-12, 1 - model);
+        for (var i = 0; i < fused.Length; i++)
+            fused[i] = i == idx ? boosted : fused[i] * scale;
+
+        var rank = 1 + fused.Count(p => p > fused[idx]);
+        var evidence = $"融合 {glyph.Text} {glyph.Confidence:P0} + 整盘 {identity} {model:P0} " +
+                       $"→ {identity} {boosted:P0}（排名 {rank}，未叠加其它类别）";
+        return (fused, evidence);
+    }
+
     private static char? Usable(char piece, bool red, JieqiIdentityPool pool) =>
         piece == '\0' || JieqiGame.IsDark(piece) || JieqiGame.IsRed(piece) != red ||
         pool[red, char.ToUpperInvariant(piece)] <= 0 ? null : piece;

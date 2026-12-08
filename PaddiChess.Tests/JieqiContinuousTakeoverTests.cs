@@ -297,7 +297,9 @@ public class JieqiContinuousTakeoverTests
                     continue;
                 }
                 board[r, f] = piece; confidence[i] = .99; distribution[i] = Certain(piece);
-                if (piece != '\0' && !JieqiGame.IsDark(piece) && _undecided.TryGetValue((r, f), out var weak))
+                // A face-down arrival is the case the joint board/OCR score exists for:
+                // its side is not yet known, so let a fixture declare one uncertain too.
+                if (piece != '\0' && _undecided.TryGetValue((r, f), out var weak))
                 {
                     board[r, f] = weak.RawTop;
                     uncertain.Add(new Square(f, r));
@@ -540,6 +542,7 @@ public class JieqiContinuousTakeoverTests
         var events = session.Events.ToList();
         Assert.True(events.IndexOf(waited) < events.IndexOf(request));
         Assert.Contains("R 55%", request.Detail);
+        Assert.Contains("整盘核验：", request.Detail);
 
         // The user names the piece on that square. The recorded line is completed by the
         // move the screen could not finish, not restarted from the corrected board.
@@ -928,6 +931,62 @@ public class JieqiContinuousTakeoverTests
         Assert.Single(target.Inputs);                 // exactly one full move was ever sent
         Assert.Empty(target.Completed);               // and no destination was resent
         Assert.Equal(1, engine.Searches);
+    }
+
+    [Fact]
+    public async Task BoardAndOcrJointlyConfirmTheBlackPawn()
+    {
+        // The field case: the whole-board model led with a black advisor and ranked the
+        // black pawn second; per-cell OCR read 卒. Both point at p, so the fused evidence
+        // must pick the black side and the unique legal line must be adopted — with no
+        // threshold lowered and no identity guessed from the rules.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+
+        await UntilAsync(() => session.Game.TotalPly == 1, "our first reveal", session);
+        reader.UndecidedAt("a5", 'x', ('a', .71), ('p', .16));
+        reader.GlyphAt("a5", "卒", .81);
+        await PlayAsync(target, "a6", "a5", 'p');
+        await UntilAsync(() => session.Game.TotalPly == 2, "the black pawn reveal", session);
+
+        Assert.Equal("a3a4P a6a5p", session.Game.UciMoveList);
+        Assert.Equal(OpeningPool[false, 'P'] - 1, session.Game.Pool[false, 'P']);   // black's pawn is out of the pool
+        Assert.Contains(session.Events, e => e.Kind == "reveal-identity" &&
+            e.Detail.Contains("a6a5 翻开 p") && e.Detail.Contains("联合证据偏向黑方"));
+        cts.Cancel();
+        await run;
+        await session.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ASessionInBothPausedPhasesAndFinishedCanStillBeStopped()
+    {
+        // Stop now means "end this game", so it must be available in every state that
+        // owns a live session — not just while the loop is running. Drive a real session
+        // into PausedVerification and check the projection the Stop button reads.
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("a3a4");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
+            { PendingInputLimit = TimeSpan.FromSeconds(3) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true, OpeningPool, Settings,
+            cts.Token, correctedFen: JieqiGame.InitialFen);
+
+        Assert.True(session.Project().CanStop, "a connected session must be stoppable");
+        var run = session.RunAsync(cts.Token);
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedVerification, "the loop stopping", session);
+        Assert.True(session.Project().CanStop, "PausedVerification must be stoppable");
+        await run;
+        Assert.True(session.Project().CanStop, "a finished/stopped-loop session still owns the game");
+        await session.DisposeAsync();
     }
 
     [Fact]

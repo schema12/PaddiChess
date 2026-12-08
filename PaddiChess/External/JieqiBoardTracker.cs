@@ -250,7 +250,10 @@ public sealed class JieqiBoardTracker
 
         if (unresolved.Length > 0)
             return new(false, [], observed.Error, $"发生变化的格子尚不能确定：{Describe(unresolved)}")
-            { Diagnostics = Diag("changed-uncertain"), Unresolved = unresolved };
+                // Report how many legal successors were actually found. A bare 0 here
+                // made every refusal look like "no candidate was ever considered", hiding
+                // the real reason (often several lines fitting, or a rule rejecting them).
+                { Diagnostics = Diag("changed-uncertain", lines.Count), Unresolved = unresolved };
 
         var problem = JieqiBoardClassifier.ValidateBoard(board);
         if (problem is not null)

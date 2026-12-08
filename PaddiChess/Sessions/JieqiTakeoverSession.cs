@@ -892,13 +892,16 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
         var glyphs = new List<LocalGlyphOcr.Glyph>();
         var names = new List<List<char>>();
+        var fusionNotes = new List<string>();
         foreach (var cell in cells)
         {
             var glyph = await ReadGlyphAsync(frame, cell, ct).ConfigureAwait(false);
             glyphs.Add(glyph);
-            names.Add(SecondOpinionNames(glyph, read, cell));
+            names.Add(SecondOpinionNames(glyph, read, cell, out var fusion));
+            if (fusion is not null) fusionNotes.Add(fusion);
         }
-        var evidence = SecondOpinionEvidence(read, cells, glyphs, names, _secondReader);
+        var evidence = SecondOpinionEvidence(read, cells, glyphs, names, _secondReader) +
+            (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes));
         // Each cell takes one of its names. A choice counts only when it makes the board
         // one legal line, and only when no other choice does.
         Recognition? found = null;
@@ -924,13 +927,68 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// is on: that comes from the model's own leading guess when it is a face-up piece,
     /// and otherwise from the rules — a name is only ever used on a board that is one legal line.
     /// </summary>
-    private List<char> SecondOpinionNames(LocalGlyphOcr.Glyph glyph, JieqiRead read, Square cell)
+    private List<char> SecondOpinionNames(LocalGlyphOcr.Glyph glyph, JieqiRead read, Square cell,
+        out string? fusionEvidence)
     {
+        JieqiRead effective = read;
+        fusionEvidence = null;
         var shown = read.ToBoard()[cell.Rank, cell.File];
+        var distribution = read.ClassProbabilities;
         IEnumerable<bool> sides = shown != '\0' && !JieqiGame.IsDark(shown) && JieqiIdentityPool.SlotOf(shown) >= 0
             ? [JieqiGame.IsRed(shown)] : [true, false];
-        return sides.Select(red => JieqiRevealIdentity.FromGlyph(glyph, read, cell, red, _game.Pool))
+        // When the board already shows a face-up piece its colour is settled. For a
+        // face-down arrival both colours are candidates, but the whole-board model and
+        // the glyph often disagree strongly between them (black pawn p vs red pawn P).
+        // Fuse each side's evidence and keep the side the two readers jointly prefer:
+        // that is evidence, not a guess, and the unique-legal-line gate still decides.
+        if (distribution is not null && LocalGlyphOcr.IsReliable(glyph) &&
+            sides.Count() > 1)
+        {
+            var probs = distribution[cell.Rank * 9 + cell.File];
+            var redFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: true);
+            var blackFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: false);
+            var redProb = ProbabilityOf(redFused.Probabilities, glyph, red: true);
+            var blackProb = ProbabilityOf(blackFused.Probabilities, glyph, red: false);
+            if (redProb > blackProb * 1.05)
+            {
+                sides = [true];
+                effective = read with { ClassProbabilities = WithCellDistribution(read, cell, redFused.Probabilities) };
+                fusionEvidence = "联合证据偏向红方：" + redFused.Evidence;
+            }
+            else if (blackProb > redProb * 1.05)
+            {
+                sides = [false];
+                effective = read with { ClassProbabilities = WithCellDistribution(read, cell, blackFused.Probabilities) };
+                fusionEvidence = "联合证据偏向黑方：" + blackFused.Evidence;
+            }
+            else
+            {
+                fusionEvidence = "红黑联合证据接近，仍保留两种阵营候选";
+            }
+        }
+        return sides.Select(red => JieqiRevealIdentity.FromGlyph(glyph, effective, cell, red, _game.Pool))
             .Where(identity => identity is not null).Select(identity => identity!.Value).Distinct().ToList();
+    }
+
+    private static IReadOnlyList<double[]> WithCellDistribution(JieqiRead read, Square cell, double[] cellProbs)
+    {
+        var all = read.ClassProbabilities!.ToArray();
+        all[cell.Rank * 9 + cell.File] = cellProbs;
+        return all;
+    }
+
+    private static double ProbabilityOf(double[] distribution, LocalGlyphOcr.Glyph glyph, bool red)
+    {
+        var type = glyph.Text[0] switch
+        {
+            '車' or '车' or '俥' => 'R', '馬' or '马' or '傌' => 'N', '相' or '象' => 'B',
+            '仕' or '士' => 'A', '炮' or '砲' => 'C', '兵' or '卒' => 'P',
+            '帥' or '帅' => 'K', '將' or '将' => 'k', _ => '\0'
+        };
+        if (type == '\0') return 0;
+        var identity = red ? char.ToUpperInvariant(type) : char.ToLowerInvariant(type);
+        var idx = JieqiBoardClassifierWeb16.Classes.IndexOf(identity);
+        return idx < 0 || idx >= distribution.Length ? 0 : distribution[idx];
     }
 
     private static IEnumerable<IReadOnlyList<char>> Choices(IReadOnlyList<List<char>> names) =>
@@ -1199,7 +1257,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         LastCommitted, BestMove, _target?.Title,
         _game.History.Select(m => m.Token).ToArray(), Events,
         CanStart: _tracker is not null && Phase is JieqiPhase.Connected or JieqiPhase.Finished,
-        CanStop: Phase is JieqiPhase.Observing or JieqiPhase.Thinking or JieqiPhase.InputPending,
+        // Stopping ends the current game, not just the running loop. Every state that
+        // owns a live session can be stopped — including both pauses and Finished —
+        // so a player who resigns or opens a new game always has one way out.
+        CanStop: Phase is JieqiPhase.Connected or JieqiPhase.Observing or JieqiPhase.Thinking or
+            JieqiPhase.InputPending or JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification or
+            JieqiPhase.Finished,
         CanCorrectTurn: _tracker is not null);
 
     public async ValueTask DisposeAsync()

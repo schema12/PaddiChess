@@ -189,7 +189,7 @@ public partial class MainWindow
                     ExternalStatusText.Text = "请先刷新并选择一个目标窗口。";
                 break;
             case JieqiViewCommand.Start: _ = StartJieqiAsync(); break;
-            case JieqiViewCommand.Stop: StopJieqi(); break;
+            case JieqiViewCommand.Stop: _ = EndJieqiGameAsync(); break;
             case JieqiViewCommand.Relocate: _ = ConnectJieqiExternalAsync(JieqiPage.SelectedWindow ?? _jieqiSession?.Target); break;
             case JieqiViewCommand.ControllerRed:
                 _jieqiPageSelectionTouched = true;
@@ -294,7 +294,7 @@ public partial class MainWindow
 
     private void ExternalModeStop_Click(object? sender, RoutedEventArgs e)
     {
-        if (ExternalJieqiMode) StopJieqi(); else ExternalStop_Click(sender, e);
+        if (ExternalJieqiMode) _ = EndJieqiGameAsync(); else ExternalStop_Click(sender, e);
     }
 
     private void ExternalModeResync_Click(object? sender, RoutedEventArgs e)
@@ -309,13 +309,37 @@ public partial class MainWindow
         _ = DisconnectJieqiAsync();
     }
 
-    private async Task DisconnectJieqiAsync()
+    private async Task DisconnectJieqiAsync() => await EndJieqiGameAsync().ConfigureAwait(true);
+
+    /// <summary>
+    /// Ends the current jieqi game for good. This is the single disposal path used by
+    /// both the Stop button and Disconnect: cancel the loop, wait for any in-flight
+    /// capture/engine/input to unwind, destroy the session and its history channel,
+    /// then clear every per-game state so the next connect starts a genuinely new game.
+    /// The JSONL files already written are left on disk; only the ability to continue
+    /// the old line is removed.
+    /// </summary>
+    private async Task EndJieqiGameAsync()
     {
-        await StopJieqiAsync();
+        await StopJieqiAsync().ConfigureAwait(true);
+        var session = _jieqiSession;
         _jieqiSession = null;
+        if (session is not null) await session.DisposeAsync().ConfigureAwait(true);
+        // The session disposes the history store it was given. Drop the reference too,
+        // otherwise a later connect would reuse a closed channel and silently lose
+        // every event of the new game.
+        _jieqiHistory = null;
         _jieqiLastSetup = null;
         _jieqiOrientation = null;
+        _jieqiPageSelectionTouched = false;
+        if (_externalCalibrating)
+        {
+            JieqiPage.EndCalibration();
+            _externalCalibrating = false;
+        }
         JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
+        JieqiNotice("已结束本局并退出会话。选择窗口后点「① 连接并同步」开始下一局。");
+        RefreshJieqiPage();
     }
 
     /// <summary>
@@ -478,7 +502,6 @@ public partial class MainWindow
     // same game is being re-located. A new game or another window re-detects from the
     // image; the user can still confirm a flip in the review window, which writes a new
     // memory for that window.
-    private sealed record JieqiOrientationMemory(long WindowId, int Pid, bool RedAtTop);
     private JieqiOrientationMemory? _jieqiOrientation;
 
     private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null,
@@ -540,10 +563,8 @@ public partial class MainWindow
             // A different window, a re-locate after a new game, or a calibration whose line
             // could not be continued all re-detect: inheriting a direction across those
             // boundaries was the cross-game state pollution seen in the field logs.
-            var sameWindow = _jieqiOrientation is { } remembered &&
-                remembered.WindowId == target.Id && remembered.Pid == target.Pid;
             var sameGame = previousLine is not null || continueFrom is not null;
-            var reuseOrientation = sameWindow && sameGame;
+            var reuseOrientation = JieqiOrientationPolicy.Reuse(_jieqiOrientation, target.Id, target.Pid, sameGame);
             var detectedOrientation = reuseOrientation
                 ? _jieqiOrientation!.RedAtTop
                 : BoardLocator.DetectOrientation(frame, geometry);

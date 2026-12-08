@@ -172,6 +172,50 @@ public class JieqiTakeoverViewTests
     }
 
     [Fact]
+    public async Task StopButtonWorksInEveryPausedPhaseAndDisablesWhenIdle()
+    {
+        await ExternalSessionTests.Session.Dispatch(() =>
+        {
+            var page = new JieqiTakeoverView();
+            var window = new Window { Width = 1360, Height = 880, Content = page };
+            window.Show();
+            try
+            {
+                var stop = page.FindControl<Button>("StopButton")!;
+                var connect = page.FindControl<Button>("ConnectButton")!;
+                var relocate = page.FindControl<Button>("RelocateButton")!;
+
+                page.LoadFixture(JieqiTakeoverState.Idle);
+                window.UpdateLayout();
+                Assert.False(stop.IsEnabled, "未连接时停止应禁用");
+                Assert.True(connect.IsEnabled, "停止后连接必须重新启用");
+                Assert.False(relocate.IsEnabled, "停止后重新定位必须禁用");
+
+                // Both paused phases and Finished own a live session, so the page must
+                // expose Stop. CanStop comes from the real session projection (covered
+                // by the session test), not from the page's own phase list.
+                foreach (var phase in new[] { JieqiPhase.Connected, JieqiPhase.Observing,
+                             JieqiPhase.Thinking, JieqiPhase.InputPending,
+                             JieqiPhase.PausedAmbiguity, JieqiPhase.PausedVerification,
+                             JieqiPhase.Finished })
+                {
+                    var state = JieqiTakeoverViewModel.Fixtures.Observing with { Phase = phase, CanStop = true };
+                    page.LoadFixture(state);
+                    window.UpdateLayout();
+                    Assert.True(stop.IsEnabled, $"{phase} 时停止按钮必须可点击");
+                }
+
+                var commands = new List<JieqiViewCommand>();
+                page.CommandRequested += (_, c) => commands.Add(c);
+                stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.Contains(JieqiViewCommand.Stop, commands);
+            }
+            finally { window.Close(); }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
     public async Task ConnectFeedbackIsVisibleInTheJieqiPage()
     {
         await ExternalSessionTests.Session.Dispatch(() =>

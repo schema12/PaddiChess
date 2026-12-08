@@ -46,6 +46,64 @@ public class JieqiRevealIdentityTests
         JieqiGame.InitialFen.Split(' ')[2])!;
 
     [Fact]
+    public void FieldCase_BoardAndOcrJointlyLiftBlackPawnToFirstChoice()
+    {
+        // The live case: the board model led with the black advisor (a 71%) and put the
+        // black pawn (p 16%) second; per-cell OCR read 卒 at 81%. Both point at p. A plain
+        // top-2 gate left it a candidate. The joint score must make p the leading class
+        // without touching any other class's relative order or inventing a 99% certainty.
+        var distribution = Led(('a', .71), ('p', .16), ('P', .02));
+        var glyph = new LocalGlyphOcr.Glyph("卒", .81);
+
+        var (fused, evidence) = JieqiRevealIdentity.Fuse(glyph, distribution, Destination, red: false);
+
+        Assert.True(fused[Classes.IndexOf('p')] > distribution[Classes.IndexOf('p')],
+            "black pawn must gain from the agreeing OCR");
+        var above = fused.Count(p => p > fused[Classes.IndexOf('p')]);
+        Assert.Equal(0, above);
+        Assert.True(fused[Classes.IndexOf('p')] < .99, "no invented certainty");
+        Assert.Contains("卒", evidence);
+        Assert.Contains("81", evidence);
+    }
+
+    [Fact]
+    public void FusionKeepsOtherClassesInTheSameRelativeOrder()
+    {
+        var distribution = Led(('a', .71), ('p', .16), ('P', .02), ('r', .03));
+        var others = Classes.Select((c, i) => (c, i))
+            .Where(x => x.c != 'p').Select(x => x.i).ToArray();
+
+        var (fused, _) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .81), distribution, Destination, red: false);
+
+        foreach (var i in others)
+        foreach (var j in others)
+            if (distribution[i] > distribution[j])
+                Assert.True(fused[i] > fused[j], $"{Classes[i]} must stay above {Classes[j]}");
+    }
+
+    [Fact]
+    public void FusionDoesNotCombineEvidenceForDifferentPieces()
+    {
+        var distribution = Led(('a', .71), ('p', .16), ('P', .02));
+        // The board leads with an advisor while OCR says 卒: they name different pieces.
+        // Only the class the glyph names may be boosted; the advisor must not gain.
+        var (fused, _) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .81), distribution, Destination, red: false);
+
+        Assert.True(fused[Classes.IndexOf('a')] < distribution[Classes.IndexOf('a')],
+            "the advisor must lose share when the pawn is boosted");
+        Assert.True(fused[Classes.IndexOf('p')] > distribution[Classes.IndexOf('p')]);
+    }
+
+    [Fact]
+    public void AnUnreliableGlyphChangesNothing()
+    {
+        var distribution = Led(('a', .71), ('p', .16));
+        var (fused, evidence) = JieqiRevealIdentity.Fuse(new LocalGlyphOcr.Glyph("卒", .40), distribution, Destination, red: false);
+        Assert.Equal(distribution, fused);
+        Assert.Contains("不可靠", evidence);
+    }
+
+    [Fact]
     public void FieldCase_SecondReaderNamesTheBoardModelsRunnerUp()
     {
         var read = Read('n', undecided: true, Led(('r', .558), ('n', .303)));
