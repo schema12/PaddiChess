@@ -314,7 +314,7 @@ public partial class MainWindow
         await StopJieqiAsync();
         _jieqiSession = null;
         _jieqiLastSetup = null;
-        _jieqiConfirmedRedAtTop = null;
+        _jieqiOrientation = null;
         JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
     }
 
@@ -392,13 +392,19 @@ public partial class MainWindow
     /// </summary>
     private int _jieqiCaptureAttempt;
 
+    // Evidence from the previous refusal, used to tell a recycled/stale capture
+    // (identical frame hash) from a stable model misread (different hashes, same
+    // result and problem). Both need calibration, but for different reasons.
+    private sealed record JieqiRejectEvidence(string Sha, string BoardFen, string? Problem);
+    private JieqiRejectEvidence? _jieqiLastReject;
+
     /// <summary>
     /// Structured, append-only capture diagnostics. The full frame hash, quality signals
     /// and confidence summary are written on every refusal, and the latest rejected image
     /// is kept so a black/incomplete PrintWindow result can be told apart from a real
     /// model failure. Only the latest image is kept; the log stays bounded.
     /// </summary>
-    private void TraceJieqiCapture(string stage, ExternalFrame frame, BoardCalibration geometry,
+    private JieqiRejectEvidence TraceJieqiCapture(string stage, ExternalFrame frame, BoardCalibration geometry,
         JieqiRead read, long captureMs = 0, long inferenceMs = 0)
     {
         var attempt = ++_jieqiCaptureAttempt;
@@ -458,17 +464,22 @@ public partial class MainWindow
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        return new JieqiRejectEvidence(shaFull, JieqiBoardClassifier.BoardFen(read.ToBoard()), read.Problem);
     }
 
     private JieqiSetupResult? _jieqiLastSetup;
     // True once the user has worked the takeover page's own 接管 / 轮到 selectors. From then
     // on those values win over the review window's proposal, including across re-locations.
     private bool _jieqiPageSelectionTouched;
-    // The board orientation is a property of the target window/camera setup, not of
-    // a single frame. Auto-detecting it on every re-connect makes identical boards
-    // flip between runs when K/k detection is uncertain. Remember the confirmed
-    // orientation and reuse it for subsequent re-locations.
-    private bool? _jieqiConfirmedRedAtTop;
+    // The board orientation belongs to a (target window, game generation) pair, not to
+    // the app. A bare bool? here leaked a confirmed direction from one game/window into
+    // the next: the log shows five fresh games in a single session all inheriting the
+    // first game's direction. Bind it to the window identity and only reuse it while the
+    // same game is being re-located. A new game or another window re-detects from the
+    // image; the user can still confirm a flip in the review window, which writes a new
+    // memory for that window.
+    private sealed record JieqiOrientationMemory(long WindowId, int Pid, bool RedAtTop);
+    private JieqiOrientationMemory? _jieqiOrientation;
 
     private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null,
         string? correctedFen = null, JieqiMoveLine? continueFrom = null,
@@ -523,11 +534,19 @@ public partial class MainWindow
             // HasCanonicalKings check flips the image and returns a confident but fully
             // wrong board — exactly the "second connect shows a default-looking board"
             // the user reported. Use the same stable orientation source as ordinary mode.
-            // First connect: detect from the image. Re-locate: keep the orientation
-            // the user confirmed last time; only an explicit "翻转视角" in the review
-            // window may change it. This stops an identical board being read upside
-            // down on the second connect.
-            var detectedOrientation = _jieqiConfirmedRedAtTop ?? BoardLocator.DetectOrientation(frame, geometry);
+            // First connect or a genuinely new game: detect from the board image. Re-locating
+            // the SAME game on the SAME window reuses the direction the user confirmed last
+            // time, so an uncertain K/k read cannot flip an identical board between runs.
+            // A different window, a re-locate after a new game, or a calibration whose line
+            // could not be continued all re-detect: inheriting a direction across those
+            // boundaries was the cross-game state pollution seen in the field logs.
+            var sameWindow = _jieqiOrientation is { } remembered &&
+                remembered.WindowId == target.Id && remembered.Pid == target.Pid;
+            var sameGame = previousLine is not null || continueFrom is not null;
+            var reuseOrientation = sameWindow && sameGame;
+            var detectedOrientation = reuseOrientation
+                ? _jieqiOrientation!.RedAtTop
+                : BoardLocator.DetectOrientation(frame, geometry);
             if (detectedOrientation is { } redAtTop)
                 geometry = geometry with { RedAtTop = redAtTop };
             else
@@ -554,19 +573,40 @@ public partial class MainWindow
             // precise message instead; the user can retry with a clean, settled view.
             if (read.Uncertain.Count > 60 || read.Problem is not null)
             {
-                TraceJieqiCapture("web16-REJECTED", frame, geometry, read);
+                var evidence = TraceJieqiCapture("web16-REJECTED", frame, geometry, read);
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "reject",
                     $"低置信 {read.Uncertain.Count}/90, problem={read.Problem ?? "none"}", 0, read.BoardFen));
                 var lowCells = string.Join("，", read.Uncertain.Take(6).Select(sq =>
                     $"{new Square(sq.File, sq.Rank).Uci} {read.Confidence[sq.Rank * 9 + sq.File]:P0}"));
+
+                // Classify repeated refusals using the exact bytes and result that were
+                // fed to Web16. An identical frame hash means the capture did not produce
+                // a new image (the platform stream can hand back the same frame); a
+                // different hash with the same result/problem is a stable model misread
+                // against this layout — no amount of blind retrying fixes either.
+                var previous = _jieqiLastReject;
+                _jieqiLastReject = evidence;
+                var repeatHint = "";
+                if (previous is not null && previous.Sha == evidence.Sha)
+                    repeatHint = "连续两次截到完全相同的画面（校验值一致），本次没有拿到新帧；" +
+                        "请检查窗口是否最小化/被遮挡，或稍后再试。";
+                else if (previous is not null && previous.BoardFen == evidence.BoardFen &&
+                         previous.Problem == evidence.Problem)
+                    repeatHint = "连续两次画面不同但识别结果和问题完全相同，说明该布局下模型稳定读错；" +
+                        "重试不会改变结果，请直接校正局面。";
+
                 JieqiNotice($"本次识别质量不足：{read.Uncertain.Count}/90 格低置信" +
                     (read.Problem is null ? "" : $"；规则问题：{read.Problem}") +
                     (lowCells.Length == 0 ? "" : $"；低置信格：{lowCells}") +
-                    "。未使用前一次结果。请让棋盘静止后点「① 连接并同步」重新捕获；" +
-                    "若反复出现，点「暂停并校正」在主界面直接修正局面。");
+                    "。未使用前一次结果。" + repeatHint +
+                    (repeatHint.Length == 0
+                        ? "请让棋盘静止后点「① 连接并同步」重新捕获；"
+                        : "") +
+                    "若仍失败，点「暂停并校正」在主界面直接修正局面。");
                 return;
             }
 
+            _jieqiLastReject = null;
             TraceJieqiCapture("web16-input", frame, geometry, read);
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
@@ -588,7 +628,7 @@ public partial class MainWindow
                 result = new JieqiSetupResult(correctedFen, sides, 3, false,
                     $"红吃 {rc.R}/{rc.N}/{rc.B}/{rc.A}/{rc.C}/{rc.P} 未知{rc.Unknown}；" +
                     $"黑吃 {bc.R}/{bc.N}/{bc.B}/{bc.A}/{bc.C}/{bc.P} 未知{bc.Unknown}",
-                    rc, bc, _jieqiConfirmedRedAtTop ?? geometry.RedAtTop);
+                    rc, bc, detectedOrientation ?? geometry.RedAtTop);
             }
             else
             {
@@ -599,7 +639,10 @@ public partial class MainWindow
                 result = shown;
             }
             _jieqiLastSetup = result;
-            _jieqiConfirmedRedAtTop = result.RedAtTop;
+            // The review/calibration window's RedAtTop is the user's final direction
+            // decision. Bind it to THIS window so a later same-game re-locate reuses it,
+            // while a new game on the same window starts from a fresh image detection.
+            _jieqiOrientation = new JieqiOrientationMemory(target.Id, target.Pid, result.RedAtTop);
 
             var corrections = CountBoardDiffs(read.ToBoard(), new JieqiRead(result.Fen.Split(' ')[0],
                 [], 0, null, [], new double[90], false).ToBoard());

@@ -239,8 +239,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _pendingBaseMove = null; _pendingFrame = null;
         _verifyPrevious = null; _verifyReported = null;
         _sendWaitSince = null; _unsettledSince = null;
+        _terminalConfirmed = false;   // a new connection/game must confirm its own terminal state
         _restFramesAfterCommit = 0; _restSince = null; _commitJustConfirmed = false;
         _fullMoveResends = 0;
+        _silentMoveResends = 0;
         _inputRetry.Invalidate();
     }
 
@@ -528,10 +530,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             {
                 SetPhase(JieqiPhase.PausedAmbiguity,
                     $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份无法确认（{open.Evidence}）。\n" +
+                    "单字识别即使读得很准也只是候选：按规则，候选写回后整盘必须恰好对应一条合法揭棋着法才会采纳；" +
+                    "若红黑未定或存在多条合法线，就不猜测、不改动棋谱。请核对这几格后校准。" +
                     (_secondReader is null ? "" :
-                        "本安装目录没有可用的单字识别模型（Assets/Ocr），落点带标记、整盘识别读不准的棋子无法自动复核；" +
-                        "把完整安装包中的 Assets/Ocr 复制到这里即可。\n") +
-                    "未猜测身份，棋谱保持到上一手。请点击页面上的「暂停并校正」直接核对这几格；" +
+                        "\n本安装目录没有可用的单字识别模型（Assets/Ocr），落点带标记、整盘识别读不准的棋子无法自动复核；" +
+                        "把完整安装包中的 Assets/Ocr 复制到这里即可。") +
+                    "\n未猜测身份，棋谱保持到上一手。请点击页面上的「暂停并校正」直接核对这几格；" +
                     "已记录的棋谱会保留并接续（对方若已应手，照当前画面核对即可）。");
                 return StepResult.Paused;
             }
@@ -586,9 +590,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.WaitForFrame;
         }
         var game = _game;
-        if (_pendingBaseMove is not null || game.RedToMove != _controllerRed)
-            return StepResult.WaitForFrame; // waiting for our move to land, or for the opponent
-        if (game.Result != GameResult.Ongoing)
+        // Terminal detection must not depend on whose turn it is. The old guard below
+        // returned before this block while waiting for the opponent, so a finished game
+        // reached on the opponent's turn was never noticed. The only state that must be
+        // excluded is a move we just sent but have not seen land: that recorded position
+        // can legitimately look terminal before the opponent replies.
+        if (_pendingBaseMove is null && game.Result != GameResult.Ongoing)
         {
             // The engine is the authority on jieqi terminal rules (chase/repetition
             // are not in the local core). Ask it once for a move before declaring the
@@ -607,6 +614,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             SetPhase(JieqiPhase.Finished, $"对局结束：{game.Result}");
             return StepResult.Finished;
         }
+        if (_pendingBaseMove is not null || game.RedToMove != _controllerRed)
+            return StepResult.WaitForFrame; // waiting for our move to land, or for the opponent
 
         // 4. It is the controller's turn. A decision belongs to one position: until the
         //    send-before verification below is passed, the same decision is reused and the
@@ -722,7 +731,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var (bX, bY) = ExternalCaptureGeometry.ToWindowPoint(bPixel.X, bPixel.Y,
             verifyObservation.Width, verifyObservation.Height, _target!);
         SetPhase(JieqiPhase.InputPending, $"发送着法 {prepared.Move}");
+        // Record the complete coordinate chain: board pixel -> window point -> target
+        // rectangle. When a move is silently ignored, the log must show whether the
+        // window moved under us between calibration and input, or whether the click
+        // landed outside the window entirely — both look like "the page ignored us".
+        var win = _target!;
         Log("input", $"{prepared.Move} @({aPixel.X:F0},{aPixel.Y:F0})->({bPixel.X:F0},{bPixel.Y:F0}) " +
+            $"window=({aX:F0},{aY:F0})->({bX:F0},{bY:F0}) " +
+            $"rect={win.X:F0},{win.Y:F0} {win.Width:F0}x{win.Height:F0} " +
+            $"frame={verifyObservation.Width}x{verifyObservation.Height} " +
             $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | history={game.UciMoveList}");
         try
         {
@@ -834,7 +851,25 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var answer = new BoardMatch(position.Recognized,
                 position.Moves.Select(m => m.Base.Uci).ToArray(), position.Error, position.Message);
             _identityAnswer = new IdentityAnswer(observation, answer, position.Recognized ? position.Moves : []);
-            TrackUnresolved(position, pending, recognition.Evidence);
+            // Carry the matcher's own diagnostics into the pause message. A 98% glyph and
+            // "候选相符" alone do not explain why the cell stayed unresolved; the decisive
+            // fact is whether the completed board was one unique legal successor. The
+            // diagnostics string states the outcome and candidate count so the player can
+            // tell a rule-level refusal from a screen/model problem and calibrate directly.
+            // Keep the decisive fields only: outcome and candidate count. The full FENs
+            // remain in the JSONL log; pasting both here would bury the actionable line.
+            string? brief = null;
+            if (position.Diagnostics is { } diag)
+            {
+                var parts = diag.Split('|').Select(p => p.Trim())
+                    .Where(p => p.StartsWith("outcome=", StringComparison.Ordinal) ||
+                                p.StartsWith("candidates=", StringComparison.Ordinal))
+                    .ToArray();
+                if (parts.Length > 0) brief = string.Join(" ", parts);
+            }
+            var pauseEvidence = recognition.Evidence +
+                (brief is null ? "" : "；整盘核验：" + brief);
+            TrackUnresolved(position, pending, pauseEvidence);
             return answer;
         }).ConfigureAwait(false);
     }
@@ -909,10 +944,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         for (var i = 0; i < cells.Count; i++)
         {
             var glyph = glyphs[i];
+            // "一致" used to read as if a 98% glyph had confirmed the identity. It only
+            // means the glyph produced a candidate the whole-board model also ranked in
+            // its top two. The identity is still refused until the completed board is one
+            // unique legal successor, so say that plainly — a player seeing "98% 一致"
+            // next to a pause reasonably asks why 98% was not enough.
             var second = string.IsNullOrEmpty(glyph.Text) ? secondReader ?? "单字识别未认出"
                 : !LocalGlyphOcr.IsReliable(glyph) ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 不可靠"
                 : names[i].Count == 0 ? $"单字识别 {glyph.Text} {glyph.Confidence:P0} 与整盘识别不一致"
-                : $"单字识别 {glyph.Text} {glyph.Confidence:P0} 一致";
+                : $"单字识别 {glyph.Text} {glyph.Confidence:P0} 与整盘候选相符（仅为候选，仍须整盘核验唯一合法着法）";
             parts.Add($"{JieqiBoardTracker.Describe([cells[i]])}：{Leading(read, cells[i])}；{second}");
         }
         return string.Join("。", parts);
@@ -1116,6 +1156,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _prepared = null;
         _pendingBaseMove = null;
         _fullMoveResends = 0;   // each move starts with its own retry budget
+        _silentMoveResends = 0;  // a silent-input resend budget is per move, not per session
+        _terminalConfirmed = false;
         _inputRetry.Invalidate();
         // The board has only just changed: our own input waits for the target to finish
         // drawing this move, counted in settled captures rather than in milliseconds.
