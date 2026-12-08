@@ -315,12 +315,12 @@ public sealed class JieqiBoardTracker
                 var move = moves[0];
                 var expected = ExpectedBoard(game, move, board);
                 if (expected is null) continue;
-                // A revealed mover's arrival is the piece that moved; a cell the read could
-                // not decide is compared with that instead of with the read's guess.
+                // A revealed mover's arrival is the piece that moved, so the rules already
+                // fix that square: whatever the model guessed there must not reject the
+                // move. This applies whether or not the read marked the cell undecided —
+                // a known face-up move never needs an identity from the screen.
                 var observed = board;
-                var target = move.To.Rank * 9 + move.To.File;
-                if (undecided is not null && undecided.Contains(target) &&
-                    !JieqiGame.IsDark(game.Board[move.From.Rank, move.From.File]))
+                if (!JieqiGame.IsDark(game.Board[move.From.Rank, move.From.File]))
                 {
                     observed = (char[,])board.Clone();
                     observed[move.To.Rank, move.To.File] = expected[move.To.Rank, move.To.File];
@@ -422,23 +422,46 @@ public sealed class JieqiBoardTracker
         var (_, changed) = Reconcile(observed, game, frame);
         var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
         if (unresolved.Length == 0) return [];
-        // Enumerate the game's legal successors directly. Do NOT require the board to
-        // match them: an undecided arrival still holds the model's low-confidence guess,
-        // which is exactly what makes ResolveLines reject every candidate here. Planning
-        // only needs each line's geometry (from/to) to decide which uncertain cells the
-        // rules explain; the full board match happens after the caller writes identities
-        // back, and still demands a unique legal successor.
-        var plans = new List<JieqiUnresolvedPlan>();
-        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: true))
+
+        var lines = Candidates(game, pendingBaseMove, recoverMissedPair: true)
+            .Where(m => m.Length == 1)
+            .Select(m => new[] { new JieqiMove(m[0].From, m[0].To) })
+            .ToArray();
+        if (lines.Length == 0) return [];
+
+        // A cell is "explainable" when AT LEAST ONE candidate legal line fixes it by the
+        // rules: the square a piece left, or the arrival of a piece that was already face
+        // up. A known face-up mover's arrival is therefore never asked of OCR, no matter
+        // what the model guessed there. Only a cell no legal line can explain (a face-down
+        // mover's arrival) needs external evidence.
+        var explainedByAny = new HashSet<int>();
+        foreach (var line in lines)
+            foreach (var cell in unresolved)
+                if (ExplainedByRules(game, line, cell.Rank * 9 + cell.File))
+                    explainedByAny.Add(cell.Rank * 9 + cell.File);
+
+        var unresolvedNeeding = unresolved.Where(s => !explainedByAny.Contains(s.Rank * 9 + s.File)).ToArray();
+        if (unresolvedNeeding.Length == 0)
         {
-            if (moves.Length != 1) continue;
-            var move = moves[0];
-            var line = new[] { new JieqiMove(move.From, move.To) };
+            // Everything is rule-explainable; no OCR is needed. Return one plan per line so
+            // the caller still runs the full unique-legal-successor check.
+            return lines.Select(line => new JieqiUnresolvedPlan(line,
+                unresolved.ToArray(), [])).ToArray();
+        }
+
+        var plans = new List<JieqiUnresolvedPlan>();
+        foreach (var line in lines)
+        {
             var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
-            var needs = unresolved.Where(s => !explained.Contains(s)).ToArray();
-            if (needs.Length == 0) continue; // nothing to ask the reader about
+            var needs = unresolvedNeeding.Where(s => !explained.Contains(s)).ToArray();
+            if (needs.Length == 0) continue;
             plans.Add(new JieqiUnresolvedPlan(line, explained, needs));
         }
+        // If no single line explains the needed cells, still hand the caller the global
+        // evidence cells so it can attempt identities and let the full match decide.
+        if (plans.Count == 0)
+            plans.Add(new JieqiUnresolvedPlan(lines[0], unresolved.Where(s => !unresolvedNeeding.Contains(s)).ToArray(),
+                unresolvedNeeding));
         return plans;
     }
 

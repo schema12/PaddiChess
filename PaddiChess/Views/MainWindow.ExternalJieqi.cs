@@ -169,7 +169,14 @@ public partial class MainWindow
 
     private void RefreshJieqiPage()
     {
-        if (_jieqiSession is not null) JieqiPage.Bind(_jieqiSession);
+        if (_jieqiSession is null) return;
+        JieqiPage.Bind(_jieqiSession);
+        // A paused identity read exposes the unresolved cells for manual confirmation;
+        // every other state hides the panel.
+        if (_jieqiSession.Phase is JieqiPhase.PausedAmbiguity)
+            JieqiPage.ShowCandidates(_jieqiSession.ProjectCandidates());
+        else
+            JieqiPage.HideCandidates();
     }
 
     private void OnJieqiCommand(object? sender, JieqiViewCommand command)
@@ -223,7 +230,55 @@ public partial class MainWindow
             case JieqiViewCommand.ApplyCalibration:
                 _ = ApplyJieqiCalibrationAsync();
                 break;
+            case JieqiViewCommand.RetryRecognition:
+                _ = RetryJieqiRecognitionAsync();
+                break;
+            case JieqiViewCommand.ApplyCandidates:
+                _ = ApplyJieqiCandidatesAsync();
+                break;
         }
+    }
+
+    /// <summary>Re-captures and fully re-recognises the current board without relocating,
+    /// resetting the side/turn or recreating the session. On success the loop resumes.</summary>
+    private async Task RetryJieqiRecognitionAsync()
+    {
+        var session = _jieqiSession;
+        if (session is null) { JieqiNotice("尚未连接，无法重新识别。"); return; }
+        if (_jieqiRunning) { JieqiNotice("接管正在运行，请先暂停再重新识别。"); return; }
+        try
+        {
+            JieqiNotice("正在重新截图并完整识别当前局面…");
+            var reason = await session.RetryRecognitionAsync(_externalPermissionLifetime.Token).ConfigureAwait(true);
+            RefreshJieqiPage();
+            if (reason is null)
+            {
+                JieqiNotice("重新识别成功，正在恢复接管…");
+                await StartJieqiAsync().ConfigureAwait(true);
+            }
+            else JieqiNotice("重新识别仍未确认：" + reason);
+        }
+        catch (OperationCanceledException) { JieqiNotice("已取消重新识别。"); }
+        catch (Exception ex) { JieqiNotice("重新识别失败：" + ex.Message); }
+    }
+
+    /// <summary>Applies the player's confirmed identities through the same full board check,
+    /// then resumes the loop automatically.</summary>
+    private async Task ApplyJieqiCandidatesAsync()
+    {
+        var session = _jieqiSession;
+        if (session is null) return;
+        var confirmed = JieqiPage.ConfirmedIdentities;
+        if (confirmed.Count == 0) { JieqiNotice("还没有确认任何棋子。"); return; }
+        var reason = session.ApplyManualIdentities(confirmed);
+        RefreshJieqiPage();
+        if (reason is null)
+        {
+            JieqiPage.HideCandidates();
+            JieqiNotice("已应用人工确认，正在恢复接管…");
+            await StartJieqiAsync().ConfigureAwait(true);
+        }
+        else JieqiNotice(reason);
     }
 
     /// <summary>Stops the loop and awaits it before opening the draft editor: no click may be
@@ -278,6 +333,10 @@ public partial class MainWindow
         JieqiPage.SetNotice(continued
             ? "已应用校正并从校正局面继续接管（原棋谱保留）。"
             : "已应用校正；当前局面无法接续原棋谱，新棋谱从校正局面重新开始。");
+        // A successful calibration resumes takeover on its own: the player must not have to
+        // click "开始接管" again after correcting the board.
+        if (_jieqiSession is { Phase: JieqiPhase.Connected or JieqiPhase.Observing })
+            await StartJieqiAsync().ConfigureAwait(true);
     }
 
     // The shared top-row buttons dispatch to the active mode. In jieqi mode the
@@ -653,11 +712,35 @@ public partial class MainWindow
             }
             else
             {
-                var setup = new JieqiSetupWindow(read, suggestRedToMove: true, _preferences.JieqiSampleCollection,
-                    restored?.RedCaptures, restored?.BlackCaptures, modelName, frame.Png, geometry);
-                var shown = await setup.ShowDialog<JieqiSetupResult?>(this);
-                if (shown is null) { JieqiNotice("已取消揭棋连接。"); return; }
-                result = shown;
+                // Initial connect and re-locate no longer open a modal review window: the
+                // page itself is the review surface. The recognised board is adopted as-is
+                // and the player can correct it in place with "暂停并校正" — the same UI as
+                // every other correction. Persisted capture counts still seed the pool.
+                var rc = restored?.RedCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
+                var bc = restored?.BlackCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
+                var sides = JieqiPage.SelectedControllerRed;
+                var redToMoveNow = JieqiPage.SelectedTurnRed;
+                var poolText = _jieqiLastSetup?.Fen.Split(' ').ElementAtOrDefault(2);
+                var readFen = JieqiBoardClassifier.BoardFen(read.ToBoard());
+                var poolForRead = JieqiIdentityPool.TryParse(
+                    (restored is not null && poolText is not null) ? poolText : JieqiGame.InitialFen.Split(' ')[2]);
+                // The pool must cover the face-down pieces actually on the board; if a
+                // restored pool is short, fall back to the full initial pool rather than
+                // silently dropping darks.
+                var darks = (JieqiGame.CountDark(read.ToBoard(), true), JieqiGame.CountDark(read.ToBoard(), false));
+                var readPool = poolForRead is not null && poolForRead.Total(true) >= darks.Item1 &&
+                               poolForRead.Total(false) >= darks.Item2
+                    ? poolForRead
+                    : JieqiIdentityPool.TryParse(JieqiGame.InitialFen.Split(' ')[2])!;
+                result = new JieqiSetupResult(
+                    $"{readFen} {(redToMoveNow ? 'w' : 'b')} {readPool.Serialize()} 0 1",
+                    sides, 3, false,
+                    $"红吃 {rc.R}/{rc.N}/{rc.B}/{rc.A}/{rc.C}/{rc.P} 未知{rc.Unknown}；" +
+                    $"黑吃 {bc.R}/{bc.N}/{bc.B}/{bc.A}/{bc.C}/{bc.P} 未知{bc.Unknown}",
+                    rc, bc, detectedOrientation ?? geometry.RedAtTop);
+                JieqiNotice(read.Problem is null
+                    ? $"[揭棋] 使用 {modelName}，已识别当前局面；如不正确请点「暂停并校正」。"
+                    : $"[揭棋] 识别存在规则问题（{read.Problem}），请点「暂停并校正」修正。");
             }
             _jieqiLastSetup = result;
             // The review/calibration window's RedAtTop is the user's final direction

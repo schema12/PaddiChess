@@ -961,7 +961,7 @@ public class JieqiContinuousTakeoverTests
         Assert.Equal("a3a4P a6a5p", session.Game.UciMoveList);
         Assert.Equal(OpeningPool[false, 'P'] - 1, session.Game.Pool[false, 'P']);   // black's pawn is out of the pool
         Assert.Contains(session.Events, e => e.Kind == "reveal-identity" &&
-            e.Detail.Contains("a6a5 翻开 p") && e.Detail.Contains("联合证据偏向黑方"));
+            e.Detail.Contains("a6a5 翻开 p") && e.Detail.Contains("取黑方"));
         cts.Cancel();
         await run;
         await session.DisposeAsync();

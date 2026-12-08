@@ -30,6 +30,10 @@ public partial class JieqiTakeoverView : UserControl
     // live session is driving it: the host stops the loop before handing us the position.
     private PositionEditorState? _calibrationDraft;
     private bool _calibrating;
+    // Candidate confirmation state: the set the host pushed and the player's picks so far.
+    private JieqiCandidateSet _candidates = JieqiCandidateSet.Empty;
+    private readonly Dictionary<string, char> _confirmed = new();
+    private string? _activeCandidateCell;
 
     /// <summary>Raised when the user asks to connect, refresh windows, start, stop,
     /// relocate or change side/turn.</summary>
@@ -122,8 +126,139 @@ public partial class JieqiTakeoverView : UserControl
             Board.JieqiGame = null;
             _board = null;
         }
+        ApplyDisplayOrientation(state.ControllerRed);
         Render();
     }
+
+    // The user's explicit flip wins over the default "controller at the bottom". It is a
+    // display-only state: it never touches BoardCalibration.RedAtTop, the sampling order,
+    // the engine FEN or the move record.
+    private bool _manualFlip;
+    private bool? _lastControllerRed;
+
+    /// <summary>Default: the controller sits at the bottom of the board. A manual flip
+    /// overrides it until the controller side changes.</summary>
+    private void ApplyDisplayOrientation(bool controllerRed)
+    {
+        if (_lastControllerRed != controllerRed)
+        {
+            _manualFlip = false; // a new controller side resets to the default
+            _lastControllerRed = controllerRed;
+        }
+        var flipped = _manualFlip ? controllerRed : !controllerRed;
+        if (Board.Flipped != flipped) { Board.Flipped = flipped; Board.Refresh(); }
+        Editor?.SetFlipped(flipped);
+        if (FlipButton is not null) FlipButton.Content = flipped ? "黑方在下" : "红方在下";
+    }
+
+    /// <summary>Manual flip button: switches the display only, both boards together.</summary>
+    private void FlipDisplay_Click(object? sender, RoutedEventArgs e)
+    {
+        _manualFlip = !_manualFlip;
+        var state = _model.Snapshot;
+        var flipped = _manualFlip ? state.ControllerRed : !state.ControllerRed;
+        Board.Flipped = flipped;
+        Board.Refresh();
+        Editor?.SetFlipped(flipped);
+        if (FlipButton is not null) FlipButton.Content = flipped ? "黑方在下" : "红方在下";
+    }
+
+    /// <summary>Host pushes the unresolved cells for manual confirmation.</summary>
+    public void ShowCandidates(JieqiCandidateSet set)
+    {
+        _candidates = set;
+        _confirmed.Clear();
+        _activeCandidateCell = set.Cells.FirstOrDefault()?.Uci;
+        RenderCandidates();
+    }
+
+    public void HideCandidates()
+    {
+        _candidates = JieqiCandidateSet.Empty;
+        _confirmed.Clear();
+        _activeCandidateCell = null;
+        RenderCandidates();
+    }
+
+    /// <summary>What the player has confirmed so far, keyed by UCI.</summary>
+    public IReadOnlyDictionary<string, char> ConfirmedIdentities => _confirmed;
+
+    private void RenderCandidates()
+    {
+        if (CandidateCard is null) return;
+        var show = _candidates.Cells.Count > 0;
+        CandidateCard.IsVisible = show;
+        if (!show) return;
+        CandidateCountText.Text = $"已确认 {_confirmed.Count}/{_candidates.Cells.Count} 格";
+        CandidateCellChips.Children.Clear();
+        foreach (var cell in _candidates.Cells)
+        {
+            var done = _confirmed.ContainsKey(cell.Uci);
+            var active = cell.Uci == _activeCandidateCell;
+            var button = new Button
+            {
+                Content = (done ? "✓ " : "") + cell.Label + (done ? $" = {_confirmed[cell.Uci]}" : ""),
+                FontSize = 11, Padding = new Avalonia.Thickness(8, 4),
+                Background = active ? Avalonia.Media.Brush.Parse("#FCE9B6") : null
+            };
+            var uci = cell.Uci;
+            button.Click += (_, _) => { _activeCandidateCell = uci; RenderCandidates(); };
+            CandidateCellChips.Children.Add(button);
+        }
+        CandidateOptions.Children.Clear();
+        var current = _candidates.Cells.FirstOrDefault(c => c.Uci == _activeCandidateCell)
+            ?? _candidates.Cells[0];
+        CandidateTitle.Text = $"待确认：{current.Label}";
+        var detail = new TextBlock
+        {
+            Text = (string.IsNullOrEmpty(current.OcrText)
+                ? "OCR：无结果"
+                : $"OCR：{current.OcrText} {current.OcrConfidence:P0}") +
+                (current.Note is null ? "" : $" · {current.Note}"),
+            FontSize = 11, Foreground = Avalonia.Media.Brush.Parse("#7A5C12"), TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        };
+        CandidateOptions.Children.Add(detail);
+        var row = new WrapPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        foreach (var option in current.Options)
+        {
+            var label = option.Identity == '\0' ? option.Label : $"{option.Label} {option.ModelProbability:P0}";
+            var button = new Button
+            {
+                Content = label, FontSize = 12, Padding = new Avalonia.Thickness(10, 5),
+                IsEnabled = option.PoolAvailable
+            };
+            Avalonia.Controls.ToolTip.SetTip(button, option.DisabledReason ?? option.Label);
+            if (!option.PoolAvailable) button.Opacity = 0.55;
+            var uci = current.Uci;
+            var identity = option.Identity;
+            button.Click += (_, _) => ConfirmCell(uci, identity);
+            row.Children.Add(button);
+        }
+        CandidateOptions.Children.Add(row);
+        if (_confirmed.Count > 0)
+        {
+            var apply = new Button
+            {
+                Content = _confirmed.Count == _candidates.Cells.Count ? "应用确认并继续" : "全部确认后可应用",
+                FontSize = 12, Padding = new Avalonia.Thickness(12, 5),
+                IsEnabled = _confirmed.Count == _candidates.Cells.Count
+            };
+            apply.Classes.Add("primary");
+            apply.Click += (_, _) => Raise(JieqiViewCommand.ApplyCandidates);
+            CandidateOptions.Children.Add(apply);
+        }
+    }
+
+    private void ConfirmCell(string uci, char identity)
+    {
+        _confirmed[uci] = identity;
+        // Advance to the next unconfirmed cell for fast multi-cell confirmation.
+        var next = _candidates.Cells.FirstOrDefault(c => !_confirmed.ContainsKey(c.Uci));
+        if (next is not null) _activeCandidateCell = next.Uci;
+        RenderCandidates();
+    }
+
+    private void RetryRecognition_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RetryRecognition);
 
     /// <summary>
     /// Rebuilds the position by replaying the projection's own tokens from its start
@@ -313,5 +448,7 @@ public enum JieqiViewCommand
     TurnBlack,
     PauseAndCalibrate,
     ApplyCalibration,
-    CancelCalibration
+    CancelCalibration,
+    RetryRecognition,
+    ApplyCandidates
 }

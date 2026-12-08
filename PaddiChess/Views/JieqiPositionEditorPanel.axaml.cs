@@ -60,12 +60,24 @@ public partial class JieqiPositionEditorPanel : UserControl
         _flipped = flipped;
         Palette.Attach(editor);
         board.SetupBoard = editor.Board;
+        // The direction must be applied now, not only remembered: otherwise the first time
+        // the panel opens the live board keeps its previous orientation.
+        board.Flipped = _flipped;
+        board.Refresh();
         board.SquareClicked -= OnBoardClick;
         board.DoubleTapped -= OnBoardDoubleTapped;
         board.SquareClicked += OnBoardClick;
         board.DoubleTapped += OnBoardDoubleTapped;
         SyncBoard();
         SyncTool();
+    }
+
+    /// <summary>Keeps the panel's flip state in step with the live board without
+    /// re-attaching it.</summary>
+    public void SetFlipped(bool flipped)
+    {
+        _flipped = flipped;
+        if (_board is not null && _board.Flipped != flipped) { _board.Flipped = flipped; _board.Refresh(); }
     }
 
     public void Detach()

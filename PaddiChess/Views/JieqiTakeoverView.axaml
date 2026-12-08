@@ -37,7 +37,7 @@
           <Button x:Name="RelocateButton" Grid.Column="4" Content="重新定位" Click="Relocate_Click"
                   Padding="8,5" FontSize="11" Height="32"/>
         </Grid>
-        <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
+        <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
           <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
           <local:SafeComboBox x:Name="SideBox" Grid.Column="1" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
                               FontSize="11" SelectionChanged="Side_Changed">
@@ -48,7 +48,13 @@
                               FontSize="11" SelectionChanged="Turn_Changed">
             <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
           </local:SafeComboBox>
-          <TextBlock x:Name="TargetText" Grid.Column="4" Text="未选择目标窗口" FontSize="11"
+          <Button x:Name="FlipButton" Grid.Column="4" Content="红方在下" Click="FlipDisplay_Click"
+                  Padding="8,4" FontSize="11" MinHeight="30" Height="30"
+                  ToolTip.Tip="仅切换显示方向，不改变识别方向、采样坐标或棋谱"/>
+          <Button x:Name="RetryRecognitionButton" Grid.Column="5" Content="重新识别" Click="RetryRecognition_Click"
+                  Padding="8,4" FontSize="11" MinHeight="30" Height="30"
+                  ToolTip.Tip="重新截图并完整识别当前局面（不重新定位）"/>
+          <TextBlock x:Name="TargetText" Grid.Column="6" Text="未选择目标窗口" FontSize="11"
                      Foreground="#718096" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                      HorizontalAlignment="Right"/>
         </Grid>
@@ -63,8 +69,8 @@
         </Viewbox>
       </Border>
 
-      <!-- Normal takeover: summary, move list and status. -->
-      <Grid x:Name="NormalWorkspace" Grid.Column="1" RowDefinitions="Auto,*,Auto" RowSpacing="8" MinHeight="0">
+      <!-- Normal takeover: summary, candidate confirmation, move list and status. -->
+      <Grid x:Name="NormalWorkspace" Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8" MinHeight="0">
         <Border x:Name="SummaryCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="10,8">
           <StackPanel Spacing="4">
             <Grid ColumnDefinitions="*,Auto">
@@ -82,7 +88,23 @@
           </StackPanel>
         </Border>
 
-        <Border Grid.Row="1" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="10,8" MinHeight="0">
+        <!-- Candidate confirmation: only visible when the identity read needs the player.
+             Each unresolved cell lists the model's Top1/Top2 (real probabilities), the OCR
+             result and any pool rejection, and lets the player pick an identity. Nothing is
+             applied until every cell is confirmed and the whole board validates. -->
+        <Border x:Name="CandidateCard" Grid.Row="1" IsVisible="False"
+                Background="#FFFDF5" BorderBrush="#E6C97A" BorderThickness="1" CornerRadius="12" Padding="10,8">
+          <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock x:Name="CandidateTitle" Text="待确认棋子" Classes="sectionTitle" VerticalAlignment="Center"/>
+              <TextBlock x:Name="CandidateCountText" Grid.Column="1" Text="" FontSize="11" Foreground="#8A6A1F"/>
+            </Grid>
+            <WrapPanel x:Name="CandidateCellChips" Grid.Row="1" Orientation="Horizontal" ItemSpacing="6" LineSpacing="6"/>
+            <StackPanel x:Name="CandidateOptions" Grid.Row="2" Spacing="6"/>
+          </Grid>
+        </Border>
+
+        <Border Grid.Row="2" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="10,8" MinHeight="0">
           <Grid RowDefinitions="Auto,*" RowSpacing="6">
             <TextBlock Text="已确认着法" Classes="sectionTitle"/>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
@@ -92,7 +114,7 @@
           </Grid>
         </Border>
 
-        <Border Grid.Row="2" Background="#F0F5FD" BorderBrush="#A9C2EB" BorderThickness="3,0,0,0"
+        <Border Grid.Row="3" Background="#F0F5FD" BorderBrush="#A9C2EB" BorderThickness="3,0,0,0"
                 CornerRadius="6" Padding="10,8">
           <ScrollViewer MaxHeight="80" VerticalScrollBarVisibility="Auto">
             <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"

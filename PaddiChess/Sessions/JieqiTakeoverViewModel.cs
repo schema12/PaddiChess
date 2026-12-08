@@ -173,3 +173,22 @@ public sealed class JieqiTakeoverViewModel
             "观察中：等待对方落子。", controllerRed: false, Replay(Opening), canStop: true);
     }
 }
+
+/// <summary>One identity the player can choose for an unresolved cell. Probabilities are
+/// the model's own numbers; a candidate the pool cannot supply is shown but disabled with
+/// the reason, never silently removed.</summary>
+public sealed record JieqiCandidateOption(
+    char Identity, string Label, double ModelProbability, bool PoolAvailable, string? DisabledReason);
+
+/// <summary>All unresolved cells of one failed read, each with the model Top1/Top2, the
+/// OCR result and the options the player may confirm. Confirming is a manual identity
+/// decision; it never rewrites the model's own confidence.</summary>
+public sealed record JieqiCandidateCell(
+    string Uci, string Label, IReadOnlyList<JieqiCandidateOption> Options,
+    string OcrText, double OcrConfidence, string? Note);
+
+/// <summary>The candidate set shown beside the live board while a read is unresolved.</summary>
+public sealed record JieqiCandidateSet(IReadOnlyList<JieqiCandidateCell> Cells)
+{
+    public static JieqiCandidateSet Empty { get; } = new([]);
+}

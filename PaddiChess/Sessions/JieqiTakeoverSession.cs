@@ -298,7 +298,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Status = status;
         Log(phase.ToString(), status);
         if (phase is JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification)
-            EmitPauseDiagnostic(phase.ToString(), status);
+        {
+            // "已停止观察" is the user pressing Stop, not an interruption: never bundle it.
+            if (!(status == "已停止观察"))
+                EmitPauseDiagnostic(phase.ToString(), status);
+        }
         else if (phase is JieqiPhase.Observing or JieqiPhase.Connected or JieqiPhase.Thinking or
                  JieqiPhase.InputPending or JieqiPhase.Finished)
             _bundleEmittedForCurrentPause = false;
@@ -1483,6 +1487,127 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             JieqiPhase.InputPending or JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification or
             JieqiPhase.Finished,
         CanCorrectTurn: _tracker is not null);
+
+    /// <summary>
+    /// The unresolved cells of the current read, with the model's Top1/Top2 and the OCR
+    /// result, for the player to confirm. Empty when nothing is unresolved. Options the
+    /// identity pool cannot supply are kept and marked unavailable, never hidden.
+    /// </summary>
+    public JieqiCandidateSet ProjectCandidates()
+    {
+        if (_unresolved is not { } open || _readResult is not { } read) return JieqiCandidateSet.Empty;
+        var board = read.ToBoard();
+        var cells = new List<JieqiCandidateCell>();
+        foreach (var cell in open.Cells)
+        {
+            var options = new List<JieqiCandidateOption>();
+            if (read.ClassProbabilities is { } distribution)
+            {
+                var probs = distribution[cell.Rank * 9 + cell.File];
+                foreach (var (cls, p) in probs.Select((p, i) => (JieqiBoardClassifierWeb16.Classes[i], p))
+                             .OrderByDescending(x => x.p).Take(2))
+                {
+                    var identity = cls is '.' or 'x' ? '\0' : cls;
+                    if (identity == '\0') continue;
+                    var red = JieqiGame.IsRed(identity);
+                    var available = _game.Pool[red, char.ToUpperInvariant(identity)] > 0 ||
+                        char.ToUpperInvariant(identity) == 'K';
+                    options.Add(new JieqiCandidateOption(identity,
+                        JieqiGame.IsRed(identity) ? $"红{PieceName(identity)}" : $"黑{PieceName(identity)}",
+                        p, available, available ? null
+                            : $"{(red ? "红" : "黑")}方已无{PieceName(identity)}，身份池不允许"));
+                }
+            }
+            // Always allow "other identity" plus the two structural answers, so a Top2 the
+            // model missed can still be chosen. The full board check still validates it.
+            foreach (var extra in new[] { 'R', 'N', 'C', 'A', 'B', 'P' })
+            foreach (var red in new[] { true, false })
+            {
+                var identity = red ? extra : char.ToLowerInvariant(extra);
+                if (options.Any(o => o.Identity == identity)) continue;
+                var available = _game.Pool[red, extra] > 0;
+                if (!available) continue;
+                options.Add(new JieqiCandidateOption(identity,
+                    $"{(red ? "红" : "黑")}{PieceName(identity)}", 0, true, null));
+            }
+            options.Add(new JieqiCandidateOption('\0', "空格", 0, true, null));
+            cells.Add(new JieqiCandidateCell(cell.Uci, JieqiBoardTracker.Describe([cell]),
+                options, "", 0, null));
+        }
+        return new JieqiCandidateSet(cells);
+    }
+
+    private static string PieceName(char piece) => char.ToUpperInvariant(piece) switch
+    {
+        'K' => "帅/将", 'A' => "仕/士", 'B' => "相/象", 'N' => "马", 'R' => "车", 'C' => "炮", 'P' => "兵/卒", _ => "?"
+    };
+
+    /// <summary>
+    /// Applies the player's confirmed identities to the last read and runs the SAME full
+    /// board check as an automatic read. A manual pick is a source of evidence, never a
+    /// bypass: it must still resolve to one unique legal successor, and the identity pool
+    /// still constrains it. Returns a status message; the caller resumes the loop on success.
+    /// </summary>
+    public string? ApplyManualIdentities(IReadOnlyDictionary<string, char> confirmed)
+    {
+        if (_readResult is not { } read || _unresolved is not { } open || _lastStable is not { } observation)
+            return "没有可应用的识别结果，请先重新识别。";
+        var candidate = read;
+        foreach (var cell in open.Cells)
+        {
+            if (!confirmed.TryGetValue(cell.Uci, out var identity)) continue;
+            // "空格" is expressed as '\0' and simply clears the cell.
+            candidate = candidate.WithPiece(cell, identity);
+        }
+        var resolved = _tracker!.MatchRecognizedPosition(candidate, _game, observation, _pendingBaseMove);
+        if (!resolved.Recognized || resolved.Moves.Count == 0)
+            return $"人工确认后仍无法通过整盘核验：{resolved.Message}";
+        var answer = new BoardMatch(true, resolved.Moves.Select(m => m.Base.Uci).ToArray(),
+            resolved.Error, resolved.Message);
+        _readResult = candidate;
+        _identityAnswer = new IdentityAnswer(observation, answer, resolved.Moves);
+        var change = new BoardChange(BoardChangeState.Confirmed, answer, Settled: true);
+        var step = Commit(change, observation);
+        if (step == StepResult.Paused) return $"人工确认后提交失败：{Status}";
+        _unresolved = null;
+        Log("manual-identity", "人工确认 " + string.Join(" ", confirmed.Select(kv => $"{kv.Key}={kv.Value}")));
+        return null;
+    }
+
+    /// <summary>
+    /// A genuine fresh observation: new capture, new read, new OCR, new match — never the
+    /// previous screenshot, model output, OCR or fusion cache. Used by the page's
+    /// "重新识别" button after an unresolved read. Returns null on success (the loop may
+    /// resume) or a reason on failure.
+    /// </summary>
+    public async Task<string?> RetryRecognitionAsync(CancellationToken ct)
+    {
+        if (_tracker is null || _target is null || _calibration is null) return "尚未连接，无法重新识别。";
+        var frame = await _desktop.CaptureAsync(_target, ct).ConfigureAwait(false);
+        var observation = await _reader!.ReadAsync(frame, ct).ConfigureAwait(false);
+        // Drop every cached read for this frame so nothing is reused.
+        _readFrame = null; _readObservation = null; _readResult = null;
+        _identityAnswer = null; _unresolved = null; _diagnosis = null;
+        var recognition = await RecognizeAsync(frame, observation, _pendingBaseMove, ct).ConfigureAwait(false);
+        var position = recognition.Position;
+        _lastFrame = frame;
+        if (position.Recognized && position.Moves.Count > 0)
+        {
+            var answer = new BoardMatch(true, position.Moves.Select(m => m.Base.Uci).ToArray(),
+                position.Error, position.Message);
+            _identityAnswer = new IdentityAnswer(observation, answer, position.Moves);
+            var change = new BoardChange(BoardChangeState.Confirmed, answer, Settled: true);
+            var step = Commit(change, observation);
+            return step == StepResult.Paused ? Status : null;
+        }
+        if (position.Recognized && position.Moves.Count == 0)
+        {
+            _unresolved = null;
+            return null; // board is the confirmed position; nothing to do
+        }
+        TrackUnresolved(position, _pendingBaseMove, recognition.Evidence);
+        return position.Message;
+    }
 
     public async ValueTask DisposeAsync()
     {
