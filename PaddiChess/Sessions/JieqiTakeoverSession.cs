@@ -890,36 +890,77 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var cells = position.Unresolved;
         if (cells.Count is 0 or > SecondOpinionLimit) return new(read, position, [], null);
 
-        var glyphs = new List<LocalGlyphOcr.Glyph>();
-        var names = new List<List<char>>();
+        // Plan the unresolved cells per candidate legal line, not as one flat cartesian
+        // product. A square a piece left is empty after any legal move and needs no OCR;
+        // an unreadable source must not suppress a confidently read arrival. Only a face-down
+        // mover's arrival truly needs an identity from the screen.
+        var plans = tracker.PlanUnresolved(read, _game, observation, pending);
         var fusionNotes = new List<string>();
-        foreach (var cell in cells)
+        var namedByCell = new Dictionary<Square, List<char>>();
+        var glyphByCell = new Dictionary<Square, LocalGlyphOcr.Glyph>();
+        async Task<List<char>> NamesFor(Square cell)
         {
+            if (namedByCell.TryGetValue(cell, out var cached)) return cached;
             var glyph = await ReadGlyphAsync(frame, cell, ct).ConfigureAwait(false);
-            glyphs.Add(glyph);
-            names.Add(SecondOpinionNames(glyph, read, cell, out var fusion));
+            glyphByCell[cell] = glyph;
+            var names = SecondOpinionNames(glyph, read, cell, out var fusion);
             if (fusion is not null) fusionNotes.Add(fusion);
+            return namedByCell[cell] = names;
         }
-        var evidence = SecondOpinionEvidence(read, cells, glyphs, names, _secondReader) +
-            (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes));
-        // Each cell takes one of its names. A choice counts only when it makes the board
-        // one legal line, and only when no other choice does.
-        Recognition? found = null;
-        foreach (var choice in Choices(names))
+
+        // For each legal line, build the combinations only for the cells that line says
+        // need evidence. Write them back, then run the FULL matcher: a candidate is accepted
+        // only when the completed board is still one unique legal successor.
+        var accepted = new List<(JieqiRead Read, JieqiPositionMatch Match, List<(Square Cell, char Identity)> Named)>();
+        var attempted = 0;
+        foreach (var plan in plans)
         {
-            var candidate = read;
-            var named = new List<(Square Cell, char Identity)>(cells.Count);
-            for (var i = 0; i < cells.Count; i++)
+            if (plan.NeedsEvidence.Count > SecondOpinionLimit) continue;
+            var perCell = new List<List<char>>();
+            var possible = true;
+            foreach (var cell in plan.NeedsEvidence)
             {
-                candidate = candidate.WithPiece(cells[i], choice[i]);
-                named.Add((cells[i], choice[i]));
+                var names = await NamesFor(cell).ConfigureAwait(false);
+                if (names.Count == 0) { possible = false; break; }
+                perCell.Add(names);
             }
-            var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
-            if (!resolved.Recognized) continue;
-            if (found is not null) { found = null; break; } // two lines fit: neither is chosen
-            found = new Recognition(candidate, resolved, named, evidence);
+            if (!possible) continue;
+            foreach (var choice in Choices(perCell))
+            {
+                attempted++;
+                var candidate = read;
+                var named = new List<(Square Cell, char Identity)>(plan.NeedsEvidence.Count);
+                for (var i = 0; i < plan.NeedsEvidence.Count; i++)
+                {
+                    candidate = candidate.WithPiece(plan.NeedsEvidence[i], choice[i]);
+                    named.Add((plan.NeedsEvidence[i], choice[i]));
+                }
+                var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
+                if (!resolved.Recognized) continue;
+                accepted.Add((candidate, resolved, named));
+            }
         }
-        return found ?? new(read, position, [], evidence);
+
+        var evidence = SecondOpinionEvidence(read, cells,
+            cells.Select(c => glyphByCell.TryGetValue(c, out var g) ? g : new LocalGlyphOcr.Glyph("", 0)).ToArray(),
+            cells.Select(c => namedByCell.TryGetValue(c, out var n) ? n : []).ToArray(), _secondReader) +
+            (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes)) +
+            $"；规则可解释格 {(plans.Count == 0 ? 0 : plans[0].RuleExplained.Count)}，" +
+            $"需证据格 {(plans.Count == 0 ? 0 : plans[0].NeedsEvidence.Count)}，" +
+            $"候选线 {plans.Count}，尝试组合 {attempted}，成功 {accepted.Count}";
+
+        // Several plans can write the same identity onto the same arrival (a face-down
+        // mover has one legal (from,to) here), which is agreement, not ambiguity. Only
+        // different resulting moves/identities mean the board is unresolved: choose nothing.
+        if (accepted.Count > 0)
+        {
+            var winner = accepted[0];
+            var key = string.Join(" ", winner.Match.Moves.Select(m => m.Token));
+            if (key.Length > 0 && winner.Match.Moves.Count > 0 &&
+                accepted.All(a => string.Join(" ", a.Match.Moves.Select(m => m.Token)) == key))
+                return new Recognition(winner.Read, winner.Match, winner.Named, evidence);
+        }
+        return new(read, position, [], evidence);
     }
 
     /// <summary>
@@ -934,15 +975,16 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         fusionEvidence = null;
         var shown = read.ToBoard()[cell.Rank, cell.File];
         var distribution = read.ClassProbabilities;
-        IEnumerable<bool> sides = shown != '\0' && !JieqiGame.IsDark(shown) && JieqiIdentityPool.SlotOf(shown) >= 0
-            ? [JieqiGame.IsRed(shown)] : [true, false];
-        // When the board already shows a face-up piece its colour is settled. For a
-        // face-down arrival both colours are candidates, but the whole-board model and
-        // the glyph often disagree strongly between them (black pawn p vs red pawn P).
-        // Fuse each side's evidence and keep the side the two readers jointly prefer:
-        // that is evidence, not a guess, and the unique-legal-line gate still decides.
-        if (distribution is not null && LocalGlyphOcr.IsReliable(glyph) &&
-            sides.Count() > 1)
+        // Only a HIGH-CONFIDENCE, already confirmed face-up piece fixes its side. A Top1
+        // class that is still in Uncertain (the case here: n 39% / p 18%) is not a confirmed
+        // identity, so its side must not be locked in — otherwise the joint board/OCR fusion
+        // is skipped exactly when the board model is least sure. An unreadable dark arrival
+        // likewise leaves both sides open.
+        var uncertainCell = read.Uncertain.Any(s => s.Rank == cell.Rank && s.File == cell.File);
+        var confirmedFaceUp = shown != '\0' && !JieqiGame.IsDark(shown) &&
+            JieqiIdentityPool.SlotOf(shown) >= 0 && !uncertainCell;
+        IEnumerable<bool> sides = confirmedFaceUp ? [JieqiGame.IsRed(shown)] : [true, false];
+        if (distribution is not null && LocalGlyphOcr.IsReliable(glyph) && !confirmedFaceUp)
         {
             var probs = distribution[cell.Rank * 9 + cell.File];
             var redFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: true);

@@ -16,6 +16,16 @@ public sealed record JieqiPositionMatch(
 }
 
 /// <summary>
+/// One candidate legal line's account of the cells the board read could not name. The
+/// rules fix the square a piece left (always empty) and the arrival of a piece that was
+/// already face up. Only a face-down mover's arrival needs an identity from the screen.
+/// </summary>
+public sealed record JieqiUnresolvedPlan(
+    IReadOnlyList<JieqiMove> Line,
+    IReadOnlyList<Square> RuleExplained,
+    IReadOnlyList<Square> NeedsEvidence);
+
+/// <summary>
 /// Jieqi counterpart of <see cref="ExternalBoardTracker"/>: learns the confirmed board's
 /// pixel samples, scores new frames against legal successors of the player-known
 /// <see cref="JieqiGame"/>, and resolves a matched move's revealed identity from a full
@@ -395,6 +405,41 @@ public sealed class JieqiBoardTracker
         for (var i = 0; i < 90; i++)
             if (!changed.Contains(i)) board[i / 9, i % 9] = game.Board[i / 9, i % 9];
         return (board, changed);
+    }
+
+    /// <summary>
+    /// Plans how each candidate legal line accounts for the cells the read could not name.
+    /// The caller asks the second reader only about the cells a line truly needs from the
+    /// screen (a face-down mover's arrival); the square a piece left and the arrival of an
+    /// already-revealed piece are fixed by the rules. This prevents an unreadable source
+    /// square from suppressing every other cell's evidence: it is the source that is empty
+    /// after any legal move, not a piece that needs an identity. Every plan still has to
+    /// pass the full unique-legal-successor check once the evidence cells are written back.
+    /// </summary>
+    public IReadOnlyList<JieqiUnresolvedPlan> PlanUnresolved(JieqiRead observed, JieqiGame game,
+        BoardObservation? frame = null, string? pendingBaseMove = null)
+    {
+        var (_, changed) = Reconcile(observed, game, frame);
+        var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
+        if (unresolved.Length == 0) return [];
+        // Enumerate the game's legal successors directly. Do NOT require the board to
+        // match them: an undecided arrival still holds the model's low-confidence guess,
+        // which is exactly what makes ResolveLines reject every candidate here. Planning
+        // only needs each line's geometry (from/to) to decide which uncertain cells the
+        // rules explain; the full board match happens after the caller writes identities
+        // back, and still demands a unique legal successor.
+        var plans = new List<JieqiUnresolvedPlan>();
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: true))
+        {
+            if (moves.Length != 1) continue;
+            var move = moves[0];
+            var line = new[] { new JieqiMove(move.From, move.To) };
+            var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
+            var needs = unresolved.Where(s => !explained.Contains(s)).ToArray();
+            if (needs.Length == 0) continue; // nothing to ask the reader about
+            plans.Add(new JieqiUnresolvedPlan(line, explained, needs));
+        }
+        return plans;
     }
 
     /// <summary>

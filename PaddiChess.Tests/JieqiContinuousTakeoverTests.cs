@@ -299,7 +299,9 @@ public class JieqiContinuousTakeoverTests
                 board[r, f] = piece; confidence[i] = .99; distribution[i] = Certain(piece);
                 // A face-down arrival is the case the joint board/OCR score exists for:
                 // its side is not yet known, so let a fixture declare one uncertain too.
-                if (piece != '\0' && _undecided.TryGetValue((r, f), out var weak))
+                // An empty source square that the board model reads below 0.80 is also
+                // uncertain, but the rules still know it is empty after a legal move.
+                if (_undecided.TryGetValue((r, f), out var weak))
                 {
                     board[r, f] = weak.RawTop;
                     uncertain.Add(new Square(f, r));
@@ -962,6 +964,83 @@ public class JieqiContinuousTakeoverTests
             e.Detail.Contains("a6a5 翻开 p") && e.Detail.Contains("联合证据偏向黑方"));
         cts.Cancel();
         await run;
+        await session.DisposeAsync();
+    }
+
+    private const string HorseLine = "i3i4N i6i5p a3a4B c6c5b e3e4P i5i4 g3g4P b7b0c a0b0A h7h0n c3c4P a6a5r a4c6 c9e7a i0h0C";
+    private const string HorseFen = "xx1xkxxxx/9/4a4/2B1x1x2/r1b6/2P1P1P1p/9/1X5X1/9/1AXXKXXC1 b R2A1C1P2N1B1r1a1c1p4n1b1 0 8";
+
+    private static (JieqiGame Game, JieqiIdentityPool Pool) HorsePosition()
+    {
+        var game = new JieqiGame();
+        foreach (var t in HorseLine.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            Assert.True(game.TryMoveToken(t, out _), $"bad fixture token {t}");
+        Assert.Equal(HorseFen, game.CurrentFen());
+        return (game, game.Pool);
+    }
+
+    [Fact]
+    public async Task TheBlackHorseFromTheFieldLineIsConfirmedDespiteAnUnreadableSource()
+    {
+        // Game 15: black moves a face-down horse h9->g7. Source reads empty at 78% with an
+        // unusable OCR, arrival reads n 39% / p 18% with OCR 馬 93%. The source needs no OCR
+        // (any legal move empties it), and the low-confidence Top1 n must still be fused with
+        // the glyph. The only legal successor is h9g7n; nothing may be paused or guessed.
+        var (_, pool) = HorsePosition();
+        var target = new TargetWindow { Scene = new Scene(Parse(HorseFen.Split(' ')[0])) };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, pool, Settings,
+            cts.Token, correctedFen: HorseFen, continueFrom: new(JieqiGame.InitialFen, HorseLine));
+        Assert.Equal(15, session.Game.TotalPly);
+        var run = session.RunAsync(cts.Token);
+
+        // The screen now shows h9 vacated and g7 uncovered. The source is read below 0.80
+        // with no usable glyph; the arrival's Top1 n is low-confidence but OCR says 馬 93%.
+        reader.UndecidedAt("h9", '\0', ('.', .78), ('x', .06));
+        reader.UndecidedAt("g7", 'n', ('n', .39), ('p', .18));
+        var horseBefore = session.Game.Pool[false, 'N'];
+        reader.GlyphAt("g7", "馬", .93);
+        await PlayAsync(target, "h9", "g7", 'n', basis: target.Scene);
+
+        await UntilAsync(() => session.Game.TotalPly == 16, "the black horse reveal", session);
+        Assert.Equal("h9g7n", session.Game.LastMove?.Token);
+        Assert.True(horseBefore > 0, "the pool must still hold a black horse before the reveal");
+        Assert.Equal(horseBefore - 1, session.Game.Pool[false, 'N']);
+        Assert.Contains(session.Events, e => e.Kind == "reveal-identity" &&
+            e.Detail.Contains("h9g7 翻开 n"));
+        cts.Cancel();
+        try { await run; } catch (OperationCanceledException) { }
+        await session.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task AnUnreliableArrivalGlyphIsNeverGuessedEvenWithARuleExplainedSource()
+    {
+        // The source can still be fixed by the rules, but with no reliable arrival identity
+        // there is no external evidence for the horse: the loop must pause, not guess.
+        var (_, pool) = HorsePosition();
+        var target = new TargetWindow { Scene = new Scene(Parse(HorseFen.Split(' ')[0])) };
+        var reader = new TargetReader();
+        var engine = new ScriptedEngine("0000");
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, pool, Settings,
+            cts.Token, correctedFen: HorseFen, continueFrom: new(JieqiGame.InitialFen, HorseLine));
+        var run = session.RunAsync(cts.Token);
+
+        reader.UndecidedAt("h9", '\0', ('.', .78), ('x', .06));
+        reader.UndecidedAt("g7", 'n', ('n', .39), ('p', .18));
+        reader.GlyphAt("g7", "馬", .40); // below the 0.80 glyph threshold
+        await PlayAsync(target, "h9", "g7", 'n', basis: target.Scene);
+
+        await UntilAsync(() => session.Phase == JieqiPhase.PausedAmbiguity, "the refused reveal", session);
+        Assert.Equal(15, session.Game.TotalPly);
+        Assert.DoesNotContain(session.Events, e => e.Kind == "reveal-identity" && e.Detail.Contains("h9g7"));
+        cts.Cancel();
+        try { await run; } catch (OperationCanceledException) { }
         await session.DisposeAsync();
     }
 
