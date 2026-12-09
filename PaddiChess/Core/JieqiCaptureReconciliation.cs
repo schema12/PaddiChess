@@ -17,6 +17,22 @@ public static class JieqiCaptureReconciliation
     /// four-character token for them and leaves the pool untouched, so deducting here
     /// would make our FEN disagree with the engine's own replay.
     /// </summary>
+    /// <summary>
+    /// Converts a game's capture history into the counts the calibration editor edits.
+    /// <paramref name="byRed"/> is the CAPTURING side: red's chips are black pieces red has
+    /// taken. Known identities are counted by type; face-down victims whose identity stayed
+    /// hidden are kept separately because the engine leaves their pool untouched.
+    /// </summary>
+    public static JieqiCaptureState CapturesBy(JieqiGame game, bool byRed)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        var (known, unknown) = game.CapturedBy(byRed);
+        int Count(char type) => known.Count(c => char.ToUpperInvariant(c) == type);
+        // JieqiCaptureState's slot order is R N B A C P.
+        return new JieqiCaptureState(Count('R'), Count('N'), Count('B'),
+            Count('A'), Count('C'), Count('P'), unknown);
+    }
+
     public static JieqiIdentityPool ComputePool(char[,] board,
         JieqiCaptureState redCaptures, JieqiCaptureState blackCaptures)
     {

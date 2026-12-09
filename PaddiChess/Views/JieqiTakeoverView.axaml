@@ -25,7 +25,7 @@
                   Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
         </Grid>
         <!-- Target window + connect controls. -->
-        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
           <TextBlock Text="目标" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
           <local:SafeComboBox x:Name="WindowBox" Grid.Column="1" MinHeight="32" Height="32" FontSize="12"
                               PlaceholderText="选择棋盘所在窗口" HorizontalAlignment="Stretch"
@@ -36,6 +36,9 @@
                   Click="Connect_Click" Padding="9,5" FontSize="12" Height="34"/>
           <Button x:Name="RelocateButton" Grid.Column="4" Content="重新定位" Click="Relocate_Click"
                   Padding="8,5" FontSize="11" Height="32"/>
+          <Button x:Name="NewGameButton" Grid.Column="5" Content="新局" Click="NewGame_Click"
+                  Padding="8,5" FontSize="11" Height="32"
+                  ToolTip.Tip="按标准初始局面开始新局：接管方与先手取下方两个选择，不做全盘识别"/>
         </Grid>
         <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
           <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>

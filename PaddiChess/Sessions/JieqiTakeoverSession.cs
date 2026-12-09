@@ -149,16 +149,33 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// a client that accepts a click only after its animation ends needs longer than that.</summary>
     public TimeSpan RestAfterCommit { get; set; } = TimeSpan.FromMilliseconds(700);
 
-    /// <summary>Changed cells no reader could name, with what the readers saw.</summary>
-    private sealed record Unresolved(IReadOnlyList<Square> Cells, TimeSpan Since, string Evidence);
+    /// <summary>Changed cells no reader could name, with what the readers saw.
+    /// <para><see cref="Observation"/> is the frame this read was made of. It is stored HERE,
+    /// not looked up later from the tracker's baseline: the baseline is the last CONFIRMED
+    /// position, while the unresolved cells belong to the frame that has not been confirmed
+    /// yet. Confirming those cells against the baseline made Reconcile() put the old board
+    /// back over exactly the cell the player had just named.</para>
+    /// <para><see cref="Route"/> is the lock this read was made under, if any. A manual
+    /// confirmation must not reopen the route question.</para></summary>
+    private sealed record Unresolved(IReadOnlyList<Square> Cells, TimeSpan Since, string Evidence,
+        BoardObservation Observation, JieqiRead Read, JieqiRouteLock? Route,
+        IReadOnlyList<UnresolvedCellEvidence> CellEvidence);
+
+    /// <summary>What the two readers said about one unresolved cell, kept so the candidate
+    /// panel can show the real OCR text instead of an empty placeholder.</summary>
+    private sealed record UnresolvedCellEvidence(Square Cell, string OcrText, double OcrConfidence,
+        string? Note);
     private sealed record PreparedDecision(string Fen, string History, string Move);
     /// <summary>What the identity read stated about one frame, and the jieqi moves it
-    /// resolved when those were moves.</summary>
-    private sealed record IdentityAnswer(BoardObservation Observation, BoardMatch Match, IReadOnlyList<JieqiMove> Moves);
+    /// resolved when those were moves. <see cref="Route"/> binds the answer to the route it
+    /// was decided under, so a commit can never mix a route with an answer made for another.</summary>
+    private sealed record IdentityAnswer(BoardObservation Observation, BoardMatch Match,
+        IReadOnlyList<JieqiMove> Moves, JieqiRouteLock? Route = null);
     /// <summary>One identity read: the read, what it reconciles to, the cells an independent
     /// second reader named, and what both readers saw on the cells put to it.</summary>
     private sealed record Recognition(JieqiRead Read, JieqiPositionMatch Position,
-        IReadOnlyList<(Square Cell, char Identity)> Named, string? Evidence);
+        IReadOnlyList<(Square Cell, char Identity)> Named, string? Evidence,
+        JieqiRouteLock? Route = null, IReadOnlyDictionary<Square, LocalGlyphOcr.Glyph>? Glyphs = null);
     /// <summary>A second opinion is asked about a small number of cells; a screen that
     /// cannot say more than that is not resolved by guessing at scale.</summary>
     private const int SecondOpinionLimit = 2;
@@ -177,6 +194,60 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// <summary>The line recorded so far. Pass it to <see cref="ConnectAsync"/> when the board
     /// is corrected mid-game so the history is continued rather than restarted.</summary>
     public JieqiMoveLine Line => new(_game.StartFen, _game.UciMoveList);
+
+    /// <summary>
+    /// A snapshot of the LOGICAL position, independent of any screenshot. It is what makes
+    /// recovery possible after the visual baseline is lost: the pixels can be re-captured,
+    /// the confirmed line and pool cannot be re-derived from a board.
+    /// </summary>
+    public JieqiLogicalBaseline LogicalBaseline() => new(
+        _game.StartFen, _game.UciMoveList, _game.RedToMove, _game.Pool.Serialize(),
+        _game.TotalPly, _game.CurrentFen(), _consumedMarker, _marker.CurrentMarker,
+        _lastCommittedOrigin);
+
+    /// <summary>
+    /// Whether the board on screen is a legal successor of this session's confirmed position.
+    /// Used after a re-locate: it answers "did the game move on while we were away" without
+    /// pretending the pixel difference is itself a move.
+    /// </summary>
+    public JieqiContinuityResult CheckContinuity(char[,] observed) =>
+        JieqiContinuity.Check(_game, observed, MarkerHint ?? _marker.CurrentMarker);
+
+    /// <summary>
+    /// Adopts a position proven continuous by <see cref="CheckContinuity"/>. The game, the
+    /// tracker and the pixel baseline are all replaced together, and the marker that was on
+    /// screen becomes a CONSUMED reference rather than a fresh move — it belongs to whatever
+    /// happened while the loop was not watching.
+    /// </summary>
+    public void AdoptContinuity(JieqiContinuityResult result, ExternalFrame frame,
+        BoardObservation observation, Square? consumedMarker = null)
+    {
+        if (result.Reached is not { } reached) throw new InvalidOperationException("连续性结果没有可用局面。");
+        // The marker on screen belongs to whatever happened while the loop was away, so it
+        // is consumed as a reference — not offered as the origin of the next move. The caller
+        // passes the marker saved with the logical baseline; the session's own marker state
+        // was already cleared by ConnectAsync by the time this is called.
+        var markerAtRecovery = consumedMarker ?? _marker.CurrentMarker;
+        _game = reached;
+        _lastStable = observation;
+        _tracker = new JieqiBoardTracker(observation, _game);
+        _lastFrame = frame;
+        ResetObservation();
+        _consumedMarker = markerAtRecovery;
+        Log("continuity", $"已按连续性验证恢复：{result.Reason}（{_game.CurrentFen()}）");
+        SetPhase(JieqiPhase.Connected, $"已恢复接管：{result.Reason}");
+    }
+
+    /// <summary>
+    /// What each side has captured so far, in the form the calibration editor edits and
+    /// <see cref="JieqiCaptureReconciliation"/> consumes. Taken from the game's own capture
+    /// record, so it covers moves this loop committed and moves it only observed.
+    /// <para>The calibration panel used to open with zero counts and red to move, which made
+    /// an untouched mid-game draft produce a different FEN than the live position.</para>
+    /// </summary>
+    public (JieqiCaptureState Red, JieqiCaptureState Black) CurrentCaptures() =>
+        (JieqiCaptureReconciliation.CapturesBy(_game, true),
+         JieqiCaptureReconciliation.CapturesBy(_game, false));
 
     public event Action<JieqiPhase, string>? PhaseChanged;
     public event Action? StateChanged;
@@ -238,6 +309,22 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             : null;
     /// <summary>The origin of the last move this session committed.</summary>
     private Square? _lastCommittedOrigin;
+
+    /// <summary>The route this session has locked for the change it is currently watching.
+    /// Once set, the move is no longer a question: only the identity a face-down mover turned
+    /// up with remains open. It is bound to the game version it was locked against and is
+    /// discarded as soon as that version changes.</summary>
+    private JieqiRouteLock? _route;
+
+    /// <summary>Why the last attempt to lock a route failed, for the log and the status line.
+    /// Kept so a "not locked yet" state can be told apart from "no marker at all".</summary>
+    private string? _routeRejection;
+
+    /// <summary>A counter that changes whenever the confirmed position changes. A route lock
+    /// records the version it was made for, so a stale lock can be detected rather than
+    /// reinterpreted against a board it was never about.</summary>
+    private int _gameVersion;
+    private string GameVersion => $"{_gameVersion}:{_game.TotalPly}:{_game.CurrentFen()}";
     private int _userStopRequested;
     private int _diagnosticCounter;
     private bool _bundleEmittedForCurrentPause;
@@ -399,21 +486,49 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// A read reconciled with the confirmed position, narrowed by the start marker first
-    /// when one is trustworthy. The marker is a display hint: when the narrowed candidates
-    /// yield no legal successor, the same read is matched against the whole board, so an
-    /// incorrect marker can never stop the loop or force a wrong move.
+    /// A read reconciled with the confirmed position. When a route is locked this asks only
+    /// whether that one move explains the board — no candidate is enumerated and no other
+    /// source or destination competes. Without a lock it falls back to the whole-board match,
+    /// which is the pre-existing behaviour for a change the marker could not pin down.
+    /// <para>
+    /// The fallback is deliberate and narrow: it exists for the frames where the marker is
+    /// absent or ambiguous, not as a way to escape a locked route. Once <see cref="_route"/>
+    /// is set, a board that contradicts it is reported as a contradiction — never silently
+    /// re-matched as some other move.
+    /// </para>
     /// </summary>
     private JieqiPositionMatch MatchWithMarker(JieqiRead read, BoardObservation observation, string? pending)
     {
         var tracker = _tracker!;
-        if (MarkerHint is not { } start) return tracker.MatchRecognizedPosition(read, _game, observation, pending);
-        var narrowed = tracker.MatchRecognizedPosition(read, _game, observation, pending, start);
-        if (narrowed.Recognized) return narrowed;
-        var full = tracker.MatchRecognizedPosition(read, _game, observation, pending);
-        if (full.Recognized)
-            Log("start-marker", $"标记 {start.Uci} 无法解释当前画面，已回退全盘匹配");
-        return full;
+        if (_route is { } route)
+            return tracker.MatchLockedRoute(read, _game, route, observation);
+        return tracker.MatchRecognizedPosition(read, _game, observation, pending);
+    }
+
+    /// <summary>
+    /// Tries to lock the route for the change currently on screen. Called once per settled
+    /// frame while no route is locked. A successful lock is logged and kept until the game
+    /// moves on; a failure keeps the reason so the status line can say what is still missing.
+    /// </summary>
+    private void TryLockRoute(BoardObservation observation, bool settled)
+    {
+        if (_route is not null) return;
+        if (_tracker is null) return;
+        var (locked, reason) = JieqiRouteLocker.TryLock(_game, _lastStable ?? _tracker.ConfirmedFrame,
+            observation, MarkerHint, _lastCommittedOrigin, settled, GameVersion);
+        if (locked is { } route)
+        {
+            _route = route;
+            _routeRejection = null;
+            Log("route-locked", route.Describe + $"（{route.Source}）");
+            return;
+        }
+        // Only report a change of reason, not once per frame.
+        if (_routeRejection != reason)
+        {
+            _routeRejection = reason;
+            Log("route-pending", reason);
+        }
     }
 
     /// <summary>Forgets everything that was observed or decided about the previous position.</summary>
@@ -430,6 +545,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _fullMoveResends = 0;
         _silentMoveResends = 0;
         _inputRetry.Invalidate();
+        // A route lock and everything derived from it belongs to the position that is being
+        // replaced. Keeping it would let a new context inherit an old move.
+        _route = null;
+        _routeRejection = null;
+        _gameVersion++;
         // A new observation context (connect, re-locate, correction, turn override) has no
         // history for the marker either. The marker on screen describes a move from before
         // this context, so the next frame only re-establishes a baseline.
@@ -1036,20 +1156,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var game = _game;
         var tracker = _tracker!;
         string? pending = _pendingBaseMove;
-        // The marker narrows what the pixels are compared against. It is a hint from the
-        // display, so a frame it cannot explain is retried against the whole board before
-        // anything is concluded — an incorrect marker must cost time, never correctness.
-        var hint = MarkerHint;
-        var pixel = tracker.Match(observation, game, pending, startFilter: hint);
-        if (hint is not null && !pixel.Recognized)
-        {
-            var withoutHint = tracker.Match(observation, game, pending);
-            if (withoutHint.Recognized)
-            {
-                Log("start-marker", $"标记 {hint.Value.Uci} 与画面不符，已回退全盘匹配");
-                pixel = withoutHint;
-            }
-        }
+        // Pixels still decide "nothing changed", but they no longer decide WHICH move when a
+        // route can be locked. A locked route is matched on its own; only when no route is
+        // locked does the whole-board candidate match run at all.
+        var pixel = _route is { } locked
+            ? tracker.Match(observation, game, pending, startFilter: locked.From)
+            : tracker.Match(observation, game, pending);
         if (_identityAnswer is { } stale && !ReferenceEquals(stale.Observation, observation))
             _identityAnswer = null;
         _diagnosis = null;
@@ -1059,6 +1171,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             if (pixel.Recognized && pixel.Moves.Count == 0) return pixel;
             // Pixels that are still changing have not reached a position yet.
             if (!settled) return pixel;
+            // The route is decided from the marker plus the pixel difference, and only once
+            // the picture is at rest. Doing it earlier would read an animation frame.
+            TryLockRoute(observation, settled);
             if (!pixel.Recognized && _changes.PendingSince is { } since && _clock.Elapsed - since < IdentityRouteDelay)
                 return pixel; // given time to resolve on its own before a read is paid for
             if (_identityAnswer is { } known && ReferenceEquals(known.Observation, observation))
@@ -1080,7 +1195,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _diagnosis = position.Recognized ? null : position.Diagnostics;
             var answer = new BoardMatch(position.Recognized,
                 position.Moves.Select(m => m.Base.Uci).ToArray(), position.Error, position.Message);
-            _identityAnswer = new IdentityAnswer(observation, answer, position.Recognized ? position.Moves : []);
+            _identityAnswer = new IdentityAnswer(observation, answer,
+                position.Recognized ? position.Moves : [], recognition.Route);
             // Carry the matcher's own diagnostics into the pause message. A 98% glyph and
             // "候选相符" alone do not explain why the cell stayed unresolved; the decisive
             // fact is whether the completed board was one unique legal successor. The
@@ -1099,7 +1215,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             }
             var pauseEvidence = recognition.Evidence +
                 (brief is null ? "" : "；整盘核验：" + brief);
-            TrackUnresolved(position, pending, pauseEvidence);
+            TrackUnresolved(position, pending, pauseEvidence, observation, recognition.Read,
+                recognition.Glyphs);
             return answer;
         }).ConfigureAwait(false);
     }
@@ -1118,16 +1235,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
         var position = MatchWithMarker(read, observation, pending);
         var cells = position.Unresolved;
-        if (cells.Count is 0 or > SecondOpinionLimit) return new(read, position, [], null);
+        if (cells.Count is 0 or > SecondOpinionLimit)
+            return new(read, position, [], null, _route, new Dictionary<Square, LocalGlyphOcr.Glyph>());
 
-        // Plan the unresolved cells per candidate legal line, not as one flat cartesian
-        // product. A square a piece left is empty after any legal move and needs no OCR;
-        // an unreadable source must not suppress a confidently read arrival. Only a face-down
-        // mover's arrival truly needs an identity from the screen.
-        var hint = MarkerHint;
-        var plans = tracker.PlanUnresolved(read, _game, observation, pending, hint);
-        if (hint is not null && plans.Count == 0)
-            plans = tracker.PlanUnresolved(read, _game, observation, pending);
+        // The evidence plan follows the same rule as the match: one locked route means one
+        // line, so only a face-down mover's arrival is asked for an identity. Without a lock
+        // the per-line plan from 3c962c9 still applies unchanged.
+        var plans = _route is { } lockedRoute
+            ? tracker.PlanLockedRoute(read, _game, lockedRoute, observation)
+            : tracker.PlanUnresolved(read, _game, observation, pending);
         var fusionNotes = new List<string>();
         var namedByCell = new Dictionary<Square, List<char>>();
         var glyphByCell = new Dictionary<Square, LocalGlyphOcr.Glyph>();
@@ -1136,14 +1252,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             if (namedByCell.TryGetValue(cell, out var cached)) return cached;
             var glyph = await ReadGlyphAsync(frame, cell, ct).ConfigureAwait(false);
             glyphByCell[cell] = glyph;
-            var names = SecondOpinionNames(glyph, read, cell, out var fusion, out _);
+            var names = SecondOpinionNames(glyph, read, cell, out var fusion, out _, _route);
             if (fusion is not null) fusionNotes.Add(fusion);
             return namedByCell[cell] = names;
         }
 
-        // For each legal line, build the combinations only for the cells that line says
-        // need evidence. Write them back, then run the FULL matcher: a candidate is accepted
-        // only when the completed board is still one unique legal successor.
+        // For each planned line, build the combinations only for the cells that line says
+        // need evidence. Write them back, then verify the completed board — against the
+        // locked route when there is one, so no other move can be accepted in its place.
         var accepted = new List<(JieqiRead Read, JieqiPositionMatch Match, List<(Square Cell, char Identity)> Named)>();
         var attempted = 0;
         foreach (var plan in plans)
@@ -1167,17 +1283,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 {
                     // The fused score decided WHICH identity is a candidate; the completed
                     // board is built from the original read with that identity written in.
-                    // MatchRecognizedPosition judges the board, not the probability table.
+                    // The matcher judges the board, not the probability table.
                     candidate = candidate.WithPiece(plan.NeedsEvidence[i], choice[i]);
                     named.Add((plan.NeedsEvidence[i], choice[i]));
                 }
-                // The completed board is judged against the same candidate set the plan came
-                // from: narrowed by the marker when there is one, and the whole board
-                // otherwise. A narrowed check that fails is retried unfiltered, so the
-                // marker can only ever remove work, never a legal line.
-                var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending, hint);
-                if (!resolved.Recognized && hint is not null)
-                    resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
+                var resolved = _route is { } route
+                    ? tracker.MatchLockedRoute(candidate, _game, route, observation)
+                    : tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
                 if (_diagnostics?.IsDetailedOrDeep == true)
                 {
                     _matcherTraces.Add(new MatcherTrace(_matcherTraces.Count,
@@ -1200,9 +1312,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             cells.Select(c => glyphByCell.TryGetValue(c, out var g) ? g : new LocalGlyphOcr.Glyph("", 0)).ToArray(),
             cells.Select(c => namedByCell.TryGetValue(c, out var n) ? n : []).ToArray(), _secondReader) +
             (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes)) +
-            $"；规则可解释格 {(plans.Count == 0 ? 0 : plans[0].RuleExplained.Count)}，" +
-            $"需证据格 {(plans.Count == 0 ? 0 : plans[0].NeedsEvidence.Count)}，" +
-            $"候选线 {plans.Count}，尝试组合 {attempted}，成功 {accepted.Count}" +
+            (_route is { } locked
+                ? $"；锁定路线 {locked.Move}"
+                : $"；规则可解释格 {(plans.Count == 0 ? 0 : plans[0].RuleExplained.Count)}") +
+            (_route is not null ? "" : $"；需证据格 {(plans.Count == 0 ? 0 : plans[0].NeedsEvidence.Count)}") +
+            $"；候选线 {plans.Count}，尝试组合 {attempted}，成功 {accepted.Count}" +
             (attempted == 0
                 ? "；无身份组合被尝试，整盘核验未执行（原因见各格 OCR/融合说明）"
                 : "");
@@ -1216,9 +1330,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var key = string.Join(" ", winner.Match.Moves.Select(m => m.Token));
             if (key.Length > 0 && winner.Match.Moves.Count > 0 &&
                 accepted.All(a => string.Join(" ", a.Match.Moves.Select(m => m.Token)) == key))
-                return new Recognition(winner.Read, winner.Match, winner.Named, evidence);
+                return new Recognition(winner.Read, winner.Match, winner.Named, evidence, _route,
+                    glyphByCell);
         }
-        return new(read, position, [], evidence);
+        return new(read, position, [], evidence, _route, glyphByCell);
     }
 
     /// <summary>
@@ -1227,7 +1342,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// and otherwise from the rules — a name is only ever used on a board that is one legal line.
     /// </summary>
     private List<char> SecondOpinionNames(LocalGlyphOcr.Glyph glyph, JieqiRead read, Square cell,
-        out string? fusionEvidence, out JieqiRead effectiveRead)
+        out string? fusionEvidence, out JieqiRead effectiveRead, JieqiRouteLock? route = null)
     {
         JieqiRead effective = read;
         fusionEvidence = null;
@@ -1237,6 +1352,24 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var confirmedFaceUp = shown != '\0' && !JieqiGame.IsDark(shown) &&
             JieqiIdentityPool.SlotOf(shown) >= 0 && !uncertainCell;
         IEnumerable<bool> sides = confirmedFaceUp ? [JieqiGame.IsRed(shown)] : [true, false];
+
+        // The route decides the side before the glyph is even looked at. A face-down mover
+        // keeps the colour it started with: that is a fact of the position, not something a
+        // model's red/black guess may overturn. This is the rule-first side assignment the
+        // fused score then only has to choose a TYPE for.
+        var revealSide = route is { MoverWasDark: true } locked && locked.To == cell
+            ? locked.MoverRed
+            : (bool?)null;
+        if (revealSide is { } known)
+        {
+            sides = [known];
+            // Merge the model's two same-type classes into one type probability, so a
+            // split vote between C and c cannot make a cannon look unlikely on a red
+            // arrival. P(type) = P(upper) + P(lower); the side is already known.
+            if (distribution is not null)
+                effective = read with
+                { ClassProbabilities = WithMergedSides(read, cell, known) };
+        }
         // A confirmed high-confidence face-up piece is never rewritten. Any OTHER valid
         // glyph — 77% included — is soft evidence that enters the joint fusion.
         if (distribution is not null && LocalGlyphOcr.IsValidGlyphCandidate(glyph) && !confirmedFaceUp)
@@ -1247,9 +1380,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var redProb = redFused.Fused;
             var blackProb = blackFused.Fused;
             // A glyph that states its side (卒=black) decides directly; otherwise the
-            // higher FUSED score picks the side. Both scores already passed fusion.
+            // higher FUSED score picks the side — but only when the route has not already
+            // fixed it. A known face-down mover keeps its own colour whatever the model says.
             var glyphSide = LocalGlyphOcr.GlyphSide(glyph);
-            if (glyphSide is { } stated)
+            if (revealSide is { } fixedSide)
+            {
+                sides = [fixedSide];
+                if (glyphSide is { } statedGlyph && statedGlyph != fixedSide)
+                    fusionEvidence = $"单字「{glyph.Text}」自称{(statedGlyph ? "红" : "黑")}方，" +
+                        $"与起点暗子的{(fixedSide ? "红" : "黑")}方阵营不符，未采用";
+            }
+            else if (glyphSide is { } stated)
                 sides = [stated];
             else if (redProb > blackProb * 1.05)
                 sides = [true];
@@ -1301,6 +1442,35 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         var all = read.ClassProbabilities!.ToArray();
         all[cell.Rank * 9 + cell.File] = cellProbs;
+        return all;
+    }
+
+    /// <summary>
+    /// Merges each piece type's two colour classes into the one the route has already fixed.
+    /// The model sees 16 classes including both colours; on a face-down arrival the side is
+    /// not a visual question at all — it is the colour the piece started with. Adding the two
+    /// same-type probabilities gives the type the evidence it actually has, instead of
+    /// splitting one true cannon across "C 41%" and "c 38%" and calling it uncertain.
+    /// The other colour's classes are zeroed so nothing downstream can prefer them.
+    /// </summary>
+    private static IReadOnlyList<double[]> WithMergedSides(JieqiRead read, Square cell, bool red)
+    {
+        var classes = JieqiBoardClassifierWeb16.Classes;
+        var probs = (double[])read.ClassProbabilities![cell.Rank * 9 + cell.File].Clone();
+        for (var i = 0; i < classes.Length; i++)
+        {
+            var c = classes[i];
+            if (c is '.' or 'x') continue;
+            var type = char.ToUpperInvariant(c);
+            var upper = classes.IndexOf(type);
+            var lower = classes.IndexOf(char.ToLowerInvariant(type));
+            if (upper < 0 || lower < 0) continue;
+            var total = probs[upper] + probs[lower];
+            if (red) { probs[upper] = total; probs[lower] = 0; }
+            else { probs[lower] = total; probs[upper] = 0; }
+        }
+        var all = read.ClassProbabilities!.ToArray();
+        all[cell.Rank * 9 + cell.File] = probs;
         return all;
     }
 
@@ -1360,7 +1530,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// lying over the board and neither adds to nor clears what is already unresolved; and
     /// while our own input is outstanding the only identity being read is the one its
     /// destination may have turned up with.</summary>
-    private void TrackUnresolved(JieqiPositionMatch position, string? pending, string? evidence)
+    private void TrackUnresolved(JieqiPositionMatch position, string? pending, string? evidence,
+        BoardObservation observation, JieqiRead read,
+        IReadOnlyDictionary<Square, LocalGlyphOcr.Glyph>? glyphs = null)
     {
         var cells = position.Unresolved;
         Square.TryParseUci(pending?[2..] ?? "", out var submitted);
@@ -1368,7 +1540,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (cells.Count > SecondOpinionLimit || pending is not null && cells.Any(cell => cell != submitted)) return;
         // A cell that is still unresolved has been so since it first was.
         var since = _unresolved is { } open && open.Cells.Any(cells.Contains) ? open.Since : _clock.Elapsed;
-        _unresolved = new Unresolved(cells, since, evidence ?? position.Message);
+        // The observation is stored WITH the unresolved cells. It is the frame this read was
+        // made of — not the tracker's confirmed baseline, which is the position BEFORE the
+        // move. Confirming against the baseline put the old board back over the very cell
+        // the player had just named, so a correct manual answer was refused as unverifiable.
+        var cellEvidence = cells.Select(cell =>
+        {
+            var glyph = glyphs is not null && glyphs.TryGetValue(cell, out var g)
+                ? g : new LocalGlyphOcr.Glyph("", 0);
+            var note = glyph.Text.Length == 0 ? _secondReader
+                : LocalGlyphOcr.IsValidGlyphCandidate(glyph) ? null
+                : $"「{glyph.Text}」不在支持字表内";
+            return new UnresolvedCellEvidence(cell, glyph.Text, glyph.Confidence, note);
+        }).ToArray();
+        _unresolved = new Unresolved(cells, since, evidence ?? position.Message, observation, read,
+            _route, cellEvidence);
     }
 
     /// <summary>
@@ -1521,6 +1707,16 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             SetPhase(JieqiPhase.PausedVerification, "待确认输入期间出现了其他变化，请人工核对棋盘。");
             return StepResult.Paused;
         }
+        // A locked route is a promise about which move happened. A commit that does not
+        // match it means the lock, the read and the board disagree; that is a contradiction
+        // to report, never a reason to quietly accept the other move.
+        if (_route is { } route && (answer.Route is null || answer.Route.Move != route.Move))
+        {
+            SetPhase(JieqiPhase.PausedVerification,
+                $"锁定的路线是 {route.Move}，但核验得到的是 {string.Join(" ", line)}。\n" +
+                "路线、上一局面或网页画面至少有一项不一致；未提交任何着法。请重新定位后核对。");
+            return StepResult.Paused;
+        }
         var external = _pendingBaseMove is null && game.RedToMove == _controllerRed;
         var shown = new List<string>();
         var tokens = new List<string>();
@@ -1555,6 +1751,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // client draws the marker only after the piece lands.
         _lastCommittedOrigin = answer.Moves.Count > 0 ? answer.Moves[^1].From : null;
         _consumedMarker = _marker.CurrentMarker;
+        // The position has changed, so any route lock described the move that just landed.
+        // Clearing it here is what makes the NEXT move a fresh question; keeping it would
+        // re-apply one move's geometry to the following one.
+        _route = null;
+        _routeRejection = null;
+        _gameVersion++;
         _changes.Accept();
         _identityAnswer = null;
         _unresolved = null;
@@ -1613,22 +1815,37 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         CanCorrectTurn: _tracker is not null);
 
     /// <summary>
-    /// The unresolved cells of the current read, with the model's Top1/Top2 and the OCR
-    /// result, for the player to confirm. Empty when nothing is unresolved. Options the
-    /// identity pool cannot supply are kept and marked unavailable, never hidden.
+    /// The unresolved cells of the current read, with the model's own probabilities, the
+    /// second reader's actual OCR result, and the options the player may confirm.
+    /// <para>
+    /// When the unresolved cell is the arrival of a face-down mover, the route has already
+    /// fixed its colour: only that side's identities are offered, the two same-type model
+    /// classes are merged into one type probability, and "empty" is not offered at all — a
+    /// piece that moved is standing there. For any other unresolved cell both colours remain
+    /// available, because nothing has decided which side it belongs to.
+    /// </para>
     /// </summary>
     public JieqiCandidateSet ProjectCandidates()
     {
-        if (_unresolved is not { } open || _readResult is not { } read) return JieqiCandidateSet.Empty;
-        var board = read.ToBoard();
+        if (_unresolved is not { } open) return JieqiCandidateSet.Empty;
+        var read = open.Read;
+        var route = open.Route;
         var cells = new List<JieqiCandidateCell>();
         foreach (var cell in open.Cells)
         {
+            var evidence = open.CellEvidence.FirstOrDefault(e => e.Cell == cell);
+            // A face-down mover's arrival: the route fixes the side, so the candidate list
+            // is one colour and the type probabilities are the merged ones.
+            var revealSide = route is { MoverWasDark: true } locked && locked.To == cell
+                ? locked.MoverRed
+                : (bool?)null;
             var options = new List<JieqiCandidateOption>();
-            if (read.ClassProbabilities is { } distribution)
+            var probabilities = read.ClassProbabilities is { } distribution
+                ? ProbabilitiesForCell(read, cell, revealSide)
+                : null;
+            if (probabilities is not null)
             {
-                var probs = distribution[cell.Rank * 9 + cell.File];
-                foreach (var (cls, p) in probs.Select((p, i) => (JieqiBoardClassifierWeb16.Classes[i], p))
+                foreach (var (cls, p) in probabilities.Select((p, i) => (JieqiBoardClassifierWeb16.Classes[i], p))
                              .OrderByDescending(x => x.p).Take(2))
                 {
                     var identity = cls is '.' or 'x' ? '\0' : cls;
@@ -1642,10 +1859,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                             : $"{(red ? "红" : "黑")}方已无{PieceName(identity)}，身份池不允许"));
                 }
             }
-            // Always allow "other identity" plus the two structural answers, so a Top2 the
-            // model missed can still be chosen. The full board check still validates it.
+            // Always allow the rest of the pool, so a Top2 the model missed can still be
+            // chosen. The route and the full board check still validate whatever is picked.
+            IEnumerable<bool> sides = revealSide is { } only ? [only] : [true, false];
             foreach (var extra in new[] { 'R', 'N', 'C', 'A', 'B', 'P' })
-            foreach (var red in new[] { true, false })
+            foreach (var red in sides)
             {
                 var identity = red ? extra : char.ToLowerInvariant(extra);
                 if (options.Any(o => o.Identity == identity)) continue;
@@ -1654,11 +1872,45 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 options.Add(new JieqiCandidateOption(identity,
                     $"{(red ? "红" : "黑")}{PieceName(identity)}", 0, true, null));
             }
-            options.Add(new JieqiCandidateOption('\0', "空格", 0, true, null));
-            cells.Add(new JieqiCandidateCell(cell.Uci, JieqiBoardTracker.Describe([cell]),
-                options, "", 0, null));
+            // Empty is a legitimate answer for a cell that is not a moved piece's arrival
+            // (an unreadable source, a square whose reading was ambiguous). It is never one
+            // for a face-down mover's arrival.
+            if (revealSide is null)
+                options.Add(new JieqiCandidateOption('\0', "空格", 0, true, null));
+            var label = JieqiBoardTracker.Describe([cell]);
+            if (revealSide is { } side)
+                label += $"（{(side ? "红" : "黑")}方暗子 {route!.Move} 的翻开身份）";
+            else if (route is { } r && r.From == cell)
+                label += $"（{r.Move} 的起点，走子后为空）";
+            cells.Add(new JieqiCandidateCell(cell.Uci, label, options,
+                evidence?.OcrText ?? "", evidence?.OcrConfidence ?? 0, evidence?.Note));
         }
         return new JieqiCandidateSet(cells);
+    }
+
+    /// <summary>
+    /// The 16-class probabilities for one cell, with the colour already decided by the route
+    /// merged into a single type distribution. Without a decided side the model's own
+    /// distribution is returned unchanged.
+    /// </summary>
+    private static double[] ProbabilitiesForCell(JieqiRead read, Square cell, bool? red)
+    {
+        var probs = (double[])read.ClassProbabilities![cell.Rank * 9 + cell.File].Clone();
+        if (red is not { } side) return probs;
+        var classes = JieqiBoardClassifierWeb16.Classes;
+        for (var i = 0; i < classes.Length; i++)
+        {
+            var c = classes[i];
+            if (c is '.' or 'x') continue;
+            var type = char.ToUpperInvariant(c);
+            var upper = classes.IndexOf(type);
+            var lower = classes.IndexOf(char.ToLowerInvariant(type));
+            if (upper < 0 || lower < 0) continue;
+            var total = probs[upper] + probs[lower];
+            if (side) { probs[upper] = total; probs[lower] = 0; }
+            else { probs[lower] = total; probs[upper] = 0; }
+        }
+        return probs;
     }
 
     private static string PieceName(char piece) => char.ToUpperInvariant(piece) switch
@@ -1667,34 +1919,58 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     };
 
     /// <summary>
-    /// Applies the player's confirmed identities to the last read and runs the SAME full
-    /// board check as an automatic read. A manual pick is a source of evidence, never a
-    /// bypass: it must still resolve to one unique legal successor, and the identity pool
-    /// still constrains it. Returns a status message; the caller resumes the loop on success.
+    /// Applies the player's confirmed identities to the read that produced the unresolved
+    /// cells, and verifies the result exactly as an automatic read is verified: against the
+    /// route that was locked, or against the whole board when none was.
+    /// <para>
+    /// Everything here uses the observation STORED WITH the unresolved cells. That frame is
+    /// the one the read was made of; <c>_lastStable</c> is the last CONFIRMED position, one
+    /// move earlier, and reconciling a new read against it put the old board back over the
+    /// cell the player had just named — a correct answer then failed verification.
+    /// </para>
+    /// <para>A manual pick is evidence, never a bypass: the route still decides the move,
+    /// the identity pool still decides which identities exist, and TryMove still re-checks
+    /// both before anything is recorded.</para>
     /// </summary>
     public string? ApplyManualIdentities(IReadOnlyDictionary<string, char> confirmed)
     {
-        if (_readResult is not { } read || _unresolved is not { } open || _lastStable is not { } observation)
-            return "没有可应用的识别结果，请先重新识别。";
+        if (_unresolved is not { } open) return "没有待确认的棋子，请先重新识别。";
+        // The stored observation must still be the frame this session is working on. If a
+        // new read, a re-locate or a new game happened in between, the stored cells describe
+        // a picture that is no longer current and must not be committed.
+        if (!ReferenceEquals(open.Observation, _readObservation) && !ReferenceEquals(open.Observation, _lastFrame))
+            return "待确认的识别结果已经过期，请重新识别当前局面后再确认。";
+        var read = open.Read;
+        var observation = open.Observation;
+        var route = open.Route;
+
         var candidate = read;
         foreach (var cell in open.Cells)
         {
             if (!confirmed.TryGetValue(cell.Uci, out var identity)) continue;
-            // "空格" is expressed as '\0' and simply clears the cell.
+            // "空格" is expressed as '\0' and simply clears the cell. A face-down mover's
+            // arrival can never be empty: the piece that moved is standing there.
+            if (identity == '\0' && route is { MoverWasDark: true } dark && dark.To == cell)
+                return $"{cell.Uci} 是暗子的落点，翻开后不可能是空格。";
             candidate = candidate.WithPiece(cell, identity);
         }
-        var resolved = _tracker!.MatchRecognizedPosition(candidate, _game, observation, _pendingBaseMove);
+
+        var resolved = route is { } locked
+            ? _tracker!.MatchLockedRoute(candidate, _game, locked, observation)
+            : _tracker!.MatchRecognizedPosition(candidate, _game, observation, _pendingBaseMove);
         if (!resolved.Recognized || resolved.Moves.Count == 0)
-            return $"人工确认后仍无法通过整盘核验：{resolved.Message}";
+            return $"人工确认后仍无法通过{(route is null ? "整盘" : "锁定路线")}核验：{resolved.Message}";
         var answer = new BoardMatch(true, resolved.Moves.Select(m => m.Base.Uci).ToArray(),
             resolved.Error, resolved.Message);
         _readResult = candidate;
-        _identityAnswer = new IdentityAnswer(observation, answer, resolved.Moves);
+        _readObservation = observation;
+        _identityAnswer = new IdentityAnswer(observation, answer, resolved.Moves, route);
         var change = new BoardChange(BoardChangeState.Confirmed, answer, Settled: true);
         var step = Commit(change, observation);
         if (step == StepResult.Paused) return $"人工确认后提交失败：{Status}";
         _unresolved = null;
-        Log("manual-identity", "人工确认 " + string.Join(" ", confirmed.Select(kv => $"{kv.Key}={kv.Value}")));
+        Log("manual-identity", "人工确认 " + string.Join(" ", confirmed.Select(kv => $"{kv.Key}={kv.Value}")) +
+            (route is null ? "" : $"（锁定路线 {route.Move}）"));
         return null;
     }
 
@@ -1719,7 +1995,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             var answer = new BoardMatch(true, position.Moves.Select(m => m.Base.Uci).ToArray(),
                 position.Error, position.Message);
-            _identityAnswer = new IdentityAnswer(observation, answer, position.Moves);
+            _identityAnswer = new IdentityAnswer(observation, answer, position.Moves, recognition.Route);
             var change = new BoardChange(BoardChangeState.Confirmed, answer, Settled: true);
             var step = Commit(change, observation);
             return step == StepResult.Paused ? Status : null;
@@ -1729,7 +2005,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _unresolved = null;
             return null; // board is the confirmed position; nothing to do
         }
-        TrackUnresolved(position, _pendingBaseMove, recognition.Evidence);
+        TrackUnresolved(position, _pendingBaseMove, recognition.Evidence, observation,
+            recognition.Read, recognition.Glyphs);
         return position.Message;
     }
 
@@ -1743,3 +2020,31 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 public sealed record JieqiSessionSnapshot(
     string StartFen, string MoveTokens, bool ControllerRed, BoardCalibration Calibration,
     long WindowId, string WindowTitle, EngineSettings Settings, string? LastCommitted);
+
+/// <summary>
+/// The position as the session knows it, with no pixels in it. Persisted before an
+/// interruption so a later connect can ask the one question that matters — is the board on
+/// screen a legal successor of this? — instead of treating the first new frame as a move.
+/// <para><see cref="ConsumedMarker"/> and <see cref="LastMarker"/> are the web marker's
+/// state at save time. A marker still pointing at the last recorded move must not be read as
+/// a fresh one after recovery.</para>
+/// </summary>
+public sealed record JieqiLogicalBaseline(
+    string StartFen, string MoveTokens, bool RedToMove, string Pool, int TotalPly,
+    string CurrentFen, Square? ConsumedMarker, Square? LastMarker, Square? LastCommittedOrigin)
+{
+    /// <summary>A game object rebuilt from the saved line, or null when the line no longer
+    /// replays (a corrupted or mismatched save must not be trusted).</summary>
+    public JieqiGame? Restore()
+    {
+        try
+        {
+            var game = new JieqiGame();
+            game.LoadFen(StartFen);
+            foreach (var token in MoveTokens.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                if (!game.TryMoveToken(token, out _)) return null;
+            return game.RedToMove == RedToMove && game.Pool.Serialize() == Pool ? game : null;
+        }
+        catch (FormatException) { return null; }
+    }
+}

@@ -260,6 +260,8 @@ public partial class JieqiTakeoverView : UserControl
 
     private void RetryRecognition_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RetryRecognition);
 
+    private void NewGame_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.NewGame);
+
     /// <summary>
     /// Rebuilds the position by replaying the projection's own tokens from its start
     /// FEN. Returns false when the projection is internally inconsistent, so the page
@@ -348,13 +350,21 @@ public partial class JieqiTakeoverView : UserControl
 
     private void CancelCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.CancelCalibration);
 
-    /// <summary>Opens the in-place calibration editor on a copy of the confirmed board.</summary>
-    public void BeginCalibration(JieqiGame game, bool flipped)
+    /// <summary>Opens the in-place calibration editor on a copy of the confirmed board.
+    /// <para>The side to move and both sides' capture records come from the live session.
+    /// The editor defaults to "red to move, nothing captured", so a mid-game draft used to
+    /// produce a different FEN than the position it was opened on — even with no edit.</para></summary>
+    public void BeginCalibration(JieqiGame game, bool flipped,
+        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
     {
         if (game is null) return;
         _calibrationDraft = new((char[,])game.Board.Clone());
         _calibrating = true;
         Editor.Attach(Board, _calibrationDraft, flipped);
+        // Set both BEFORE the first status refresh so the panel never shows a default state
+        // that disagrees with the board beside it.
+        Editor.SetRedToMove(game.RedToMove);
+        Editor.SetCaptures(redCaptures, blackCaptures);
         RefreshCalibrationState();
     }
 
@@ -450,5 +460,6 @@ public enum JieqiViewCommand
     ApplyCalibration,
     CancelCalibration,
     RetryRecognition,
-    ApplyCandidates
+    ApplyCandidates,
+    NewGame
 }

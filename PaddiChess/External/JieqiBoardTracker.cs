@@ -315,6 +315,100 @@ public sealed class JieqiBoardTracker
         ResolveLines(game, EnumerateCandidates(game, null, withPairs: true), board, out _);
 
     /// <summary>
+    /// Matches a read against ONE locked route. This is the whole point of the route-first
+    /// architecture: no candidate is enumerated, no other source or destination competes, and
+    /// a poor identity score cannot reopen the question of which move happened. The route was
+    /// decided from the marker and the pixels; this only asks whether the board the read shows
+    /// is consistent with that one move, and — for a face-down mover — what it turned up with.
+    /// <para>
+    /// The returned match is recognized exactly when the route explains every changed cell.
+    /// An unreadable arrival is reported in <see cref="JieqiPositionMatch.Unresolved"/> so the
+    /// caller can ask the second reader about that one square; it never rejects the route.
+    /// </para>
+    /// </summary>
+    public JieqiPositionMatch MatchLockedRoute(JieqiRead observed, JieqiGame game,
+        JieqiRouteLock route, BoardObservation? frame = null)
+    {
+        var raw = observed.BoardFen;
+        var (board, changed) = Reconcile(observed, game, frame);
+        var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
+
+        string Diag(string outcome) =>
+            $"route={route.Move} | confirmedFen={game.CurrentFen()} | readFen={raw} " +
+            $"| reconcileFen={JieqiBoardClassifier.BoardFen(board)} | changedCells={changed.Count} " +
+            $"| unresolved={string.Join(",", unresolved.Select(s => s.Uci))} | outcome={outcome}";
+
+        var from = route.From;
+        var to = route.To;
+        var mover = game.Board[from.Rank, from.File];
+        if (mover == '\0' || JieqiGame.IsRed(mover) != game.RedToMove)
+            return new(false, [], observed.Error, $"锁定路线的起点 {from.Uci} 上没有行棋方的棋子")
+                { Diagnostics = Diag("route-source-missing") };
+        if (!game.IsMoveReachable(from, to))
+            return new(false, [], observed.Error, $"锁定路线 {route.Move} 不符合该棋子的行棋规则")
+                { Diagnostics = Diag("route-illegal") };
+
+        // Verify the route and the identity as SEPARATE questions. "Did this piece leave
+        // there and arrive here" is decided by the pixels and the known board; "what a dark
+        // piece turned up with" is a second question that may stay open. Conflating them via
+        // ExpectedBoard() made an unreadable reveal look like a broken route.
+        var fromIndex = from.Rank * 9 + from.File;
+        var toIndex = to.Rank * 9 + to.File;
+        // Every cell other than the move's endpoints must still hold what the game says.
+        for (var i = 0; i < 90; i++)
+        {
+            if (i == fromIndex || i == toIndex) continue;
+            if (observed.ToBoard()[i / 9, i % 9] == game.Board[i / 9, i % 9]) continue;
+            if (!changed.Contains(i)) continue;
+            return new(false, [], observed.Error,
+                $"锁定路线 {route.Move} 之外还有格子变化：{Describe([new Square(i % 9, i / 9)])}")
+                { Diagnostics = Diag("route-extra-change") };
+        }
+        // The source must have been vacated.
+        if (board[from.Rank, from.File] != '\0')
+            return new(false, [], observed.Error, $"锁定路线的起点 {from.Uci} 仍然有棋子")
+                { Diagnostics = Diag("route-source-occupied") };
+
+        if (!JieqiGame.IsDark(mover))
+        {
+            // A revealed mover's identity is already known: it is the piece that stood on
+            // `from`. Neither the model nor the digits on the new screenshot may rewrite it.
+            var expected = ExpectedBoard(game, new ChessMove(from, to), board);
+            if (expected is null)
+                return new(false, [], observed.Error, $"锁定路线 {route.Move} 无法由已知棋子走出")
+                    { Diagnostics = Diag("route-arrival-mismatch") };
+            var observedBoard = (char[,])board.Clone();
+            observedBoard[to.Rank, to.File] = expected[to.Rank, to.File];
+            if (!SameBoard(expected, observedBoard))
+                return new(false, [], observed.Error, $"锁定路线 {route.Move} 与画面上的棋子变化不符")
+                    { Diagnostics = Diag("route-board-mismatch") };
+            var known = new JieqiMove(from, to);
+            return new(true, [known], observed.Error, $"已按锁定路线 {route.Move} 核验（明子继承身份）")
+                { Diagnostics = Diag("matched-known") };
+        }
+
+        // A face-down mover: the route is already decided, so only the reveal is open.
+        var arrival = board[to.Rank, to.File];
+        var arrivalUncertain = observed.Uncertain.Any(s => s == to);
+        if (arrivalUncertain)
+        {
+            var pending = unresolved.Contains(to) ? unresolved : [.. unresolved, to];
+            return new(false, [], observed.Error, $"锁定路线 {route.Move} 的翻开身份尚不能确定")
+                { Diagnostics = Diag("reveal-unresolved"), Unresolved = pending };
+        }
+        if (arrival == '\0' || JieqiGame.IsDark(arrival) || JieqiGame.IsRed(arrival) != JieqiGame.IsRed(mover))
+            return new(false, [], observed.Error, $"锁定路线 {route.Move} 的落点不是本方翻开的棋子")
+                { Diagnostics = Diag("reveal-missing"), Unresolved = unresolved.Contains(to) ? unresolved : [.. unresolved, to] };
+        if (char.ToUpperInvariant(arrival) != 'K' && game.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arrival)] <= 0)
+            return new(false, [], observed.Error, $"锁定路线 {route.Move} 翻出的 {arrival} 不在身份池中")
+                { Diagnostics = Diag("reveal-pool-empty") };
+
+        var revealed = new JieqiMove(from, to, arrival, '\0');
+        return new(true, [revealed], observed.Error, $"已按锁定路线 {route.Move} 核验（暗子翻开 {arrival}）")
+            { Diagnostics = Diag("matched-reveal") };
+    }
+
+    /// <summary>
     /// The legal lines of one or two plies from the confirmed position to a board whose
     /// changed cells were all confidently read. A face-down mover takes the identity it
     /// stands with in that board, so the rules supply nothing. A pair is a move and the
@@ -466,6 +560,24 @@ public sealed class JieqiBoardTracker
             plans.Add(new JieqiUnresolvedPlan(line, explained, needs));
         }
         return plans;
+    }
+
+    /// <summary>
+    /// Plans the evidence for ONE locked route. There is exactly one line, so there is no
+    /// cross-line excusing to get wrong: the route's source square is empty after the move,
+    /// and only a face-down mover's arrival needs an identity from the screen. This replaces
+    /// the enumeration-based planning whenever a route is locked.
+    /// </summary>
+    public IReadOnlyList<JieqiUnresolvedPlan> PlanLockedRoute(JieqiRead observed, JieqiGame game,
+        JieqiRouteLock route, BoardObservation? frame = null)
+    {
+        var (_, changed) = Reconcile(observed, game, frame);
+        var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
+        if (unresolved.Length == 0) return [];
+        var line = new[] { new JieqiMove(route.From, route.To) };
+        var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
+        var needs = unresolved.Where(s => !explained.Contains(s)).ToArray();
+        return [new JieqiUnresolvedPlan(line, explained, needs)];
     }
 
     /// <summary>

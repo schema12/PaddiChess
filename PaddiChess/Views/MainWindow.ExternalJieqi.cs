@@ -40,6 +40,46 @@ public partial class MainWindow
     private static string PersistencePath(long windowId) =>
         Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-session-{windowId}.json");
 
+    /// <summary>The logical baseline file is separate from the session persistence: it must
+    /// survive an interruption even when the setup result does not, and it must be readable
+    /// before a new session exists.</summary>
+    private static string BaselinePath(long windowId) =>
+        Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-baseline-{windowId}.json");
+
+    private static void SaveJieqiBaseline(long windowId, JieqiLogicalBaseline baseline)
+    {
+        try
+        {
+            File.WriteAllText(BaselinePath(windowId),
+                System.Text.Json.JsonSerializer.Serialize(baseline));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static JieqiLogicalBaseline? LoadJieqiBaseline(long windowId)
+    {
+        if (windowId == 0) return null;
+        try
+        {
+            var path = BaselinePath(windowId);
+            return File.Exists(path)
+                ? System.Text.Json.JsonSerializer.Deserialize<JieqiLogicalBaseline>(File.ReadAllText(path))
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void ClearJieqiBaseline(long windowId)
+    {
+        try { File.Delete(BaselinePath(windowId)); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private void SaveJieqiPersistence(long windowId, string title, JieqiSetupResult result, JieqiGame game)
     {
         try
@@ -236,7 +276,39 @@ public partial class MainWindow
             case JieqiViewCommand.ApplyCandidates:
                 _ = ApplyJieqiCandidatesAsync();
                 break;
+            case JieqiViewCommand.NewGame:
+                _ = NewJieqiGameAsync();
+                break;
         }
+    }
+
+    /// <summary>
+    /// Starts a genuinely new game from the standard jieqi opening. Everything belonging to
+    /// the previous game is released first — session, history channel, persisted line,
+    /// orientation memory and the last setup — so nothing can leak across the boundary. The
+    /// connect flow is then asked for the standard-opening fast path, which still captures,
+    /// locates and settles the board but skips the 90-cell semantic read.
+    /// <para>The two selectors on the page supply the controller side and who moves first,
+    /// which is why this needs no extra dialog.</para>
+    /// </summary>
+    private async Task NewJieqiGameAsync()
+    {
+        var target = JieqiPage.SelectedWindow ?? _jieqiSession?.Target;
+        if (target is null) { JieqiNotice("先选择要接管的窗口。"); return; }
+        if (_jieqiRunning || _externalCalibrating) { JieqiNotice("接管运行中，请先停止再开新局。"); return; }
+        await EndJieqiGameAsync().ConfigureAwait(true);
+        _jieqiPageSelectionTouched = true;
+        var controllerRed = JieqiPage.SelectedControllerRed;
+        var redFirst = JieqiPage.SelectedTurnRed;
+        JieqiNotice($"[揭棋] 正在按标准初始局面开新局：接管{(controllerRed ? "红" : "黑")}方，" +
+            $"{(redFirst ? "红" : "黑")}方先走。");
+        await ConnectJieqiExternalAsync(target, freshGame: true,
+            controllerRedOverride: controllerRed, firstMoveRed: redFirst).ConfigureAwait(true);
+        // When the controller moves first there is nothing to wait for: go straight to the
+        // engine instead of sitting in observation until an opponent move that will never come.
+        if (_jieqiSession is { Phase: JieqiPhase.Connected } &&
+            _jieqiSession.Game.RedToMove == _jieqiSession.ControllerRed)
+            await StartJieqiAsync().ConfigureAwait(true);
     }
 
     /// <summary>Re-captures and fully re-recognises the current board without relocating,
@@ -288,7 +360,11 @@ public partial class MainWindow
         var session = _jieqiSession;
         if (session is null) return;
         await StopJieqiAsync().ConfigureAwait(true);
-        JieqiPage.BeginCalibration(session.Game, session.Calibration?.RedAtTop ?? false);
+        // The draft starts from the LIVE state: its side to move and both capture records.
+        // Opening it with the editor's defaults (red to move, nothing captured) made an
+        // untouched draft disagree with the position it was opened on.
+        var (red, black) = session.CurrentCaptures();
+        JieqiPage.BeginCalibration(session.Game, session.Calibration?.RedAtTop ?? false, red, black);
         JieqiPage.SetNotice("已暂停接管。当前棋盘进入校准草稿，修改只作用于草稿；确认后从校正局面继续。");
         RefreshJieqiPage();
     }
@@ -316,6 +392,11 @@ public partial class MainWindow
         }
         var (fen, redCaptures, blackCaptures) = draft.Value;
         var line = session.Line;
+        // The live pool must survive the rebuild. The old session is disposed before the
+        // reconnect, so it has to be captured here — reading it inside the connect flow
+        // would find nothing and fall back to the persisted pool or a rebuild, silently
+        // turning revealed pieces back into face-down identities.
+        var livePool = session.Game.Pool.Copy();
         var continued = JieqiTakeoverSession.TryContinueLine(line,
             new JieqiRead(fen, [], 0, null, [], [], false).ToBoard(), out _, out _);
         // Disposing the old session releases its history store and engine gate. A fresh
@@ -329,7 +410,8 @@ public partial class MainWindow
         // cache nor the old move list is silently carried into it when the line cannot replay.
         await ConnectJieqiExternalAsync(target, correctedFen: fen,
             continueFrom: continued ? line : null,
-            redCaptures: redCaptures, blackCaptures: blackCaptures).ConfigureAwait(true);
+            redCaptures: redCaptures, blackCaptures: blackCaptures,
+            carriedPool: livePool).ConfigureAwait(true);
         JieqiPage.SetNotice(continued
             ? "已应用校正并从校正局面继续接管（原棋谱保留）。"
             : "已应用校正；当前局面无法接续原棋谱，新棋谱从校正局面重新开始。");
@@ -388,6 +470,9 @@ public partial class MainWindow
         // otherwise a later connect would reuse a closed channel and silently lose
         // every event of the new game.
         _jieqiHistory = null;
+        // The logical baseline belongs to the game being ended. Leaving it on disk would
+        // let the NEXT connect try to prove continuity against a position from another game.
+        if (session?.Target is { } ended) ClearJieqiBaseline(ended.Id);
         _jieqiLastSetup = null;
         _jieqiOrientation = null;
         _jieqiPageSelectionTouched = false;
@@ -565,7 +650,9 @@ public partial class MainWindow
 
     private async Task ConnectJieqiExternalAsync(ExternalWindow? chosen = null,
         string? correctedFen = null, JieqiMoveLine? continueFrom = null,
-        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
+        JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null,
+        JieqiIdentityPool? carriedPool = null, bool freshGame = false,
+        bool? controllerRedOverride = null, bool? firstMoveRed = null)
     {
         // Re-locate / re-connect is a fresh lifecycle: stop and release the previous
         // session first, otherwise its loop can keep capturing and posting input while
@@ -576,11 +663,16 @@ public partial class MainWindow
         // The live game's identity pool must be read BEFORE the session is released: it is
         // the only record of identities that were captured face-down, and a re-locate that
         // rebuilds the pool from scratch claims those pieces are still face-down.
-        JieqiIdentityPool? livePool = null;
+        // `carriedPool` lets a caller that already disposed the session pass it in instead.
+        JieqiIdentityPool? livePool = carriedPool;
+        // The LOGICAL baseline outlives the visual one. It is what a continuity check needs
+        // after an interruption: the screenshots are gone, the confirmed line is not.
+        JieqiLogicalBaseline? baseline = null;
         if (_jieqiSession is not null)
         {
             previousLine = _jieqiSession.Line;
             livePool = _jieqiSession.Game.Pool.Copy();
+            baseline = _jieqiSession.LogicalBaseline();
             await StopJieqiAsync();
             _jieqiSession = null;
         }
@@ -594,6 +686,9 @@ public partial class MainWindow
         var target = chosen ?? JieqiPage.SelectedWindow ?? ExternalWindowBox.SelectedItem as ExternalWindow;
         if (target is null) { JieqiNotice("先选择要接管的窗口。"); return; }
         if (_externalDesktop is null) return;
+        // A session that was disposed earlier (app restart, crash recovery) left its logical
+        // baseline on disk; a live one was already captured above.
+        baseline ??= LoadJieqiBaseline(target.Id);
         _externalCalibrating = true;
         try
         {
@@ -636,6 +731,42 @@ public partial class MainWindow
                 geometry = geometry with { RedAtTop = redAtTop };
             else
                 JieqiNotice("棋盘朝向无法自动判定；已按默认方向识别，请在校对窗口用「翻转视角」确认。");
+
+            // A new standard game needs no semantic recognition at all: the position is the
+            // fixed jieqi opening. The capture, the grid and the settled frame are still
+            // required — they are what the pixel baseline is built from — but the 90-cell
+            // read is skipped, and with it every chance of a misread opening.
+            if (freshGame)
+            {
+                var (looksLikeOpening, openingWhy) = JieqiOpeningCheck.Check(pixels, geometry);
+                if (!looksLikeOpening)
+                {
+                    JieqiNotice($"[揭棋] 画面不像标准初始局面（{openingWhy}），未使用新局快速初始化。" +
+                        "请确认网页确实是新开的揭棋局，或改用普通连接识别当前局面。");
+                    return;
+                }
+                var openingControllerRed = controllerRedOverride ?? JieqiPage.SelectedControllerRed;
+                var redFirst = firstMoveRed ?? JieqiPage.SelectedTurnRed;
+                var openingPool = JieqiIdentityPool.TryParse(JieqiGame.InitialFen.Split(' ')[2])!;
+                var openingBoard = new JieqiRead(JieqiGame.InitialFen.Split(' ')[0], [], 0, null,
+                    [], [], false).ToBoard();
+                _jieqiLastSetup = new JieqiSetupResult(
+                    $"{JieqiGame.InitialFen.Split(' ')[0]} {(redFirst ? 'w' : 'b')} " +
+                    $"{openingPool.Serialize()} 0 1",
+                    openingControllerRed, 3, false, "新局：标准初始局面", 
+                    new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+                    new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+                    detectedOrientation ?? geometry.RedAtTop);
+                _jieqiOrientation = new JieqiOrientationMemory(target.Id, target.Pid, geometry.RedAtTop);
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "new-game",
+                    $"standard opening controllerRed={openingControllerRed} redFirst={redFirst}", 0,
+                    JieqiBoardClassifier.BoardFen(openingBoard)));
+                await StartJieqiSessionAsync(target, geometry, openingControllerRed, redFirst, openingPool,
+                    _jieqiLastSetup).ConfigureAwait(true);
+                JieqiNotice("[揭棋] 已按标准初始局面开始新局（未做全盘识别）。");
+                return;
+            }
+
             JieqiRead read;
             try
             {
@@ -695,6 +826,40 @@ public partial class MainWindow
             TraceJieqiCapture("web16-input", frame, geometry, read);
             var modelName = JieqiBoardClassifierWeb16.ModelName;
             JieqiNotice($"[揭棋] 使用 {modelName}，校对识别完成，请确认局面与吃子信息。");
+
+            // A re-locate or a reconnect after an interruption asks a different question
+            // than a fresh connect: is this board a legal successor of the position we last
+            // confirmed? That is answered from the LOGICAL baseline, not from the pixel
+            // difference — a difference cannot say how many moves happened or whether the
+            // pool is still consistent. Only a proven-continuous position resumes
+            // automatically; everything else goes to the player.
+            if (correctedFen is null && !freshGame && baseline is not null)
+            {
+                if (baseline.Restore() is not { } saved)
+                {
+                    JieqiNotice("[揭棋] 保存的上一局面无法重放，无法确认连续性。" +
+                        "请在「暂停并校正」中核对当前局面后继续。");
+                    return;
+                }
+                var continuity = JieqiContinuity.Check(saved, read.ToBoard(),
+                    baseline.LastMarker ?? baseline.LastCommittedOrigin);
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "continuity",
+                    $"verdict={continuity.Verdict} reason={continuity.Reason} " +
+                    $"explored={continuity.Explored} saved={baseline.CurrentFen} read={read.BoardFen}",
+                    baseline.TotalPly, read.BoardFen));
+                if (continuity.Verdict == JieqiContinuityVerdict.ContinuousConfirmed)
+                {
+                    await ResumeFromContinuityAsync(target, frame, geometry, saved, continuity,
+                        baseline, read).ConfigureAwait(true);
+                    return;
+                }
+                // Every failure reason — budget, conflict, ambiguity, impossible board —
+                // leads to the SAME single user action. No deeper or wider retry is made.
+                JieqiNotice($"[揭棋] 无法可靠确认当前局面是上一局的合法后续（{continuity.Reason}）。" +
+                    "请点「暂停并校正」以当前局面人工重新同步；确认网页确实是新局时点「新局」。");
+                return;
+            }
+
             // A re-locate is a NEW identification of the CURRENT board: never
             // pre-fill capture counts from the previous session's persistence, which
             // would show stale context and skew the identity pool. Only the very
@@ -709,8 +874,25 @@ public partial class MainWindow
                 // below stay on one path.
                 var rc = redCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
                 var bc = blackCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
-                var sides = JieqiPage.SelectedControllerRed;
-                result = new JieqiSetupResult(correctedFen, sides, 3, false,
+                var sides = controllerRedOverride ?? JieqiPage.SelectedControllerRed;
+                // The corrected FEN carries a pool computed from the corrected board and the
+                // real capture record. That is the authoritative pool for a calibration: the
+                // live pool describes the board BEFORE the correction, so it must not
+                // override a pool the player has just verified.
+                var correctedFields = correctedFen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var correctedPool = JieqiIdentityPool.TryParse(correctedFields.ElementAtOrDefault(2));
+                var correctedBoard = new JieqiRead(correctedFields[0], [], 0, null, [], [], false).ToBoard();
+                var poolSource = correctedPool ?? livePool;
+                var (readPool, poolReason) = poolSource is not null
+                    ? (poolSource, "沿用校正局面自带的身份池")
+                    : JieqiPoolReconciliation.Choose(correctedBoard, null, rc, bc);
+                JieqiNotice($"[揭棋] 身份池：{poolReason}（{readPool.Serialize()}）");
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "pool",
+                    $"calibrated={readPool.Serialize()} live={livePool?.Serialize() ?? "-"} " +
+                    $"reason={poolReason}", 0, correctedFields[0]));
+                var fenFields = correctedFields.ToArray();
+                fenFields[2] = readPool.Serialize();
+                result = new JieqiSetupResult(string.Join(' ', fenFields), sides, 3, false,
                     $"红吃 {rc.R}/{rc.N}/{rc.B}/{rc.A}/{rc.C}/{rc.P} 未知{rc.Unknown}；" +
                     $"黑吃 {bc.R}/{bc.N}/{bc.B}/{bc.A}/{bc.C}/{bc.P} 未知{bc.Unknown}",
                     rc, bc, detectedOrientation ?? geometry.RedAtTop);
@@ -777,18 +959,10 @@ public partial class MainWindow
                 JieqiBoardClassifierWeb16.ModelSha256 ?? "none");
             var diagnostics = new JieqiDiagnosticSink(
                 Path.Combine(AppDataPaths.Current.DataDirectory, "jieqi-history"), run, diagLevel);
-            var session = new JieqiTakeoverSession(_externalDesktop, _jieqiEngine,
-                useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
-                useWeb16Model: true, history: _jieqiHistory,
-                detailedGlyphReader: JieqiRevealIdentity.OcrDetailed,
-                diagnostics: diagnostics);
             var fields = result.Fen.Split(' ');
             var pool = JieqiIdentityPool.TryParse(fields.ElementAtOrDefault(2))
                 ?? throw new InvalidOperationException("身份池字段无效。");
             var redToMove = fields.ElementAtOrDefault(1) == "w";
-            var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
-            { UseDepthLimit = false };
-            var calibration = geometry with { RedAtTop = result.RedAtTop };
             // The review window proposes both values; the two selectors on the takeover page
             // can override them before connecting. They used to be ignored here, so a choice
             // made on the page had no effect on the session at all and the loop sat waiting
@@ -803,25 +977,108 @@ public partial class MainWindow
                 controllerRed = result.ControllerRed;
                 sideToMoveRed = redToMove;
             }
-            await session.ConnectAsync(target, calibration, controllerRed, sideToMoveRed, pool, settings,
-                _externalPermissionLifetime.Token, correctedFen: result.Fen,
-                continueFrom: continueFrom ?? previousLine);
-            _jieqiSession = session;
-            SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
-            session.StateChanged += () => Dispatcher.UIThread.Post(() =>
-            {
-                // Always use the setup result of the CURRENT session, captured in a
-                // field, so a re-locate cannot keep writing the first result's metadata.
-                if (_jieqiSession is { } live && live.Target is { } liveTarget && _jieqiLastSetup is { } setup)
-                    SaveJieqiPersistence(liveTarget.Id, liveTarget.Title, setup, live.Game);
-                RefreshJieqiPage();
-            });
-            JieqiPage.Bind(session);
-            JieqiNotice($"[揭棋] 校对完成，可开始接管。暗子 红{JieqiGame.CountDark(session.Game.Board, true)}/黑{JieqiGame.CountDark(session.Game.Board, false)}。");
+            await StartJieqiSessionAsync(target, geometry, controllerRed, sideToMoveRed, pool, result,
+                diagnostics, continueFrom ?? previousLine).ConfigureAwait(true);
         }
         catch (OperationCanceledException) { JieqiNotice("已取消揭棋同步。"); }
         catch (Exception ex) { JieqiNotice("揭棋同步未完成：" + ex.Message); }
         finally { _externalCalibrating = false; }
+    }
+
+    /// <summary>
+    /// Creates the session, connects it on the given position and binds the page. Shared by
+    /// the recognised-connect path and the standard-opening fast path, so both get the same
+    /// persistence, event wiring and auto-resume behaviour.
+    /// </summary>
+    private async Task StartJieqiSessionAsync(ExternalWindow target, BoardCalibration geometry,
+        bool controllerRed, bool sideToMoveRed, JieqiIdentityPool pool, JieqiSetupResult result,
+        JieqiDiagnosticSink? diagnostics = null, JieqiMoveLine? continueFrom = null)
+    {
+        diagnostics ??= CreateJieqiDiagnostics();
+        var session = new JieqiTakeoverSession(_externalDesktop!, _jieqiEngine!,
+            useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
+            useWeb16Model: true, history: _jieqiHistory,
+            detailedGlyphReader: JieqiRevealIdentity.OcrDetailed,
+            diagnostics: diagnostics);
+        var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
+        { UseDepthLimit = false };
+        var calibration = geometry with { RedAtTop = result.RedAtTop };
+        await session.ConnectAsync(target, calibration, controllerRed, sideToMoveRed, pool, settings,
+            _externalPermissionLifetime.Token, correctedFen: result.Fen,
+            continueFrom: continueFrom).ConfigureAwait(true);
+        _jieqiSession = session;
+        SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
+        session.StateChanged += () => Dispatcher.UIThread.Post(() =>
+        {
+            // Always use the setup result of the CURRENT session, captured in a
+            // field, so a re-locate cannot keep writing the first result's metadata.
+            if (_jieqiSession is { } live && live.Target is { } liveTarget && _jieqiLastSetup is { } setup)
+            {
+                SaveJieqiPersistence(liveTarget.Id, liveTarget.Title, setup, live.Game);
+                // The logical baseline is written on every state change, so an interruption
+                // at any moment leaves a position that can be checked for continuity.
+                SaveJieqiBaseline(liveTarget.Id, live.LogicalBaseline());
+            }
+            RefreshJieqiPage();
+        });
+        JieqiPage.Bind(session);
+        JieqiNotice($"[揭棋] 已连接，可开始接管。暗子 红{JieqiGame.CountDark(session.Game.Board, true)}/黑{JieqiGame.CountDark(session.Game.Board, false)}。");
+    }
+
+    /// <summary>
+    /// Resumes a session on a position already proven to be a legal successor of the saved
+    /// one. Nothing is re-sent: the moves that happened while the loop was away are already
+    /// on the board and in the reconstructed game, so recovery only has to re-establish the
+    /// visual baseline and hand control back.
+    /// </summary>
+    private async Task ResumeFromContinuityAsync(ExternalWindow target, ExternalFrame frame,
+        BoardCalibration geometry, JieqiGame saved, JieqiContinuityResult continuity,
+        JieqiLogicalBaseline baseline, JieqiRead read)
+    {
+        _jieqiEngine ??= new JieqiEngineClient();
+        var session = new JieqiTakeoverSession(_externalDesktop!, _jieqiEngine,
+            useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
+            useWeb16Model: true, history: _jieqiHistory,
+            detailedGlyphReader: JieqiRevealIdentity.OcrDetailed,
+            diagnostics: CreateJieqiDiagnostics());
+        var settings = new EngineSettings(20, 2, 256, 3, 40) { UseDepthLimit = false };
+        var calibration = geometry with { RedAtTop = baseline.LastMarker is null
+            ? geometry.RedAtTop : geometry.RedAtTop };
+        // Connect on the recovered position: the FEN is the reached game's own, and the
+        // pool is the one that game carries — never the initial pool, never a rebuild.
+        var recovered = continuity.Reached ?? saved;
+        var pool = JieqiIdentityPool.TryParse(recovered.Pool.Serialize())!;
+        await session.ConnectAsync(target, calibration, JieqiPage.SelectedControllerRed,
+            recovered.RedToMove, pool, settings, _externalPermissionLifetime.Token,
+            correctedFen: recovered.CurrentFen()).ConfigureAwait(true);
+        _jieqiSession = session;
+        // The observation the pixel baseline is built from must be this frame, and the marker
+        // currently on screen belongs to whatever happened while we were away: it is consumed
+        // as a reference, never treated as a fresh move.
+        var observation = BoardObservation.Read(frame, calibration);
+        session.AdoptContinuity(continuity, frame, observation, baseline.LastMarker);
+        _jieqiLastSetup = new JieqiSetupResult(recovered.CurrentFen(),
+            JieqiPage.SelectedControllerRed, 3, false, "按连续性验证恢复",
+            new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0), new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+            calibration.RedAtTop);
+        SaveJieqiPersistence(target.Id, target.Title, _jieqiLastSetup, session.Game);
+        SaveJieqiBaseline(target.Id, session.LogicalBaseline());
+        session.StateChanged += () => Dispatcher.UIThread.Post(RefreshJieqiPage);
+        JieqiPage.Bind(session);
+        JieqiNotice($"[揭棋] 已恢复接管：{continuity.Reason}。当前轮到" +
+            $"{(session.Game.RedToMove ? "红" : "黑")}方。");
+    }
+
+    private JieqiDiagnosticSink CreateJieqiDiagnostics()    {
+        var level = Enum.TryParse<JieqiDiagnosticLevel>(_preferences.JieqiDiagnosticLevel, true, out var parsed)
+            ? parsed : JieqiDiagnosticLevel.Deep;
+        var run = new JieqiDiagnosticRun(
+            $"{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}",
+            DateTimeOffset.Now.ToString("O"),
+            typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "unknown",
+            JieqiBoardClassifierWeb16.ModelSha256 ?? "none");
+        return new JieqiDiagnosticSink(
+            Path.Combine(AppDataPaths.Current.DataDirectory, "jieqi-history"), run, level);
     }
 
     private async Task StartJieqiAsync()
