@@ -400,8 +400,11 @@ public partial class JieqiTakeoverView : UserControl
         CalibrationTurnText.Text = $"{(CurrentState.ControllerRed ? "接管红方" : "接管黑方")} · " +
             $"{(CurrentState.RedToMove ? "红方走棋" : "黑方走棋")}";
         StartButton.IsEnabled = !busy && _model.CanStart;
-        PauseButton.IsEnabled = !busy && _model.CanEnterCalibration;
+        PauseButton.IsEnabled = !busy && IsBound && _model.CanEnterCalibration;
         StopButton.IsEnabled = !busy && _model.CanStop;
+        // "重新识别" only makes sense against a live, bound session. An unbound page must
+        // not offer a button that then reports "尚未连接" when clicked.
+        RetryRecognitionButton.IsEnabled = !busy && IsBound && _model.IsConnected && !_model.IsRunning;
         ConnectButton.IsEnabled = !busy && !_model.IsConnected && !_model.IsRunning;
         RelocateButton.IsEnabled = !busy && _model.IsConnected && !_model.IsRunning;
         SideBox.IsEnabled = !busy && (_model.CanCorrectTurn || !_model.IsConnected);
