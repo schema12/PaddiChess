@@ -208,6 +208,36 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
     private readonly TracedGlyphReader? _glyphTraced;
     private readonly JieqiDiagnosticSink? _diagnostics;
+    /// <summary>The single "last move origin" marker the web client draws. It belongs to
+    /// whichever side moved last and carries no side information; only its position matters.</summary>
+    private readonly StartMarkerState _marker = new();
+    private bool _markerBaselineSet;
+    /// <summary>The marker square that has already been accounted for: the one present when
+    /// the baseline was taken, or when the last move was committed. A marker still sitting
+    /// there describes a move that is already recorded, so it is not a hint for the next one.
+    /// </summary>
+    private Square? _consumedMarker;
+
+    /// <summary>
+    /// The start square the marker supports for the move being matched, or null when it
+    /// supports none. Three conditions must hold, and each exists because of a way the
+    /// marker alone can mislead:
+    /// <list type="bullet">
+    /// <item>it is detected and stable — a marker caught mid-animation is not evidence;</item>
+    /// <item>it is not the marker already accounted for — on connect that marker belongs to
+    /// a move from before the takeover, and after a commit it belongs to the move just
+    /// recorded;</item>
+    /// <item>it is not the origin of the last committed move — the client may draw that
+    /// marker a frame after the board changed, past the point where it was consumed.</item>
+    /// </list>
+    /// </summary>
+    private Square? MarkerHint =>
+        _marker.Status == StartMarkerStatus.Stable && _marker.CurrentMarker is { } marker &&
+        marker != _consumedMarker && marker != _lastCommittedOrigin
+            ? marker
+            : null;
+    /// <summary>The origin of the last move this session committed.</summary>
+    private Square? _lastCommittedOrigin;
     private int _userStopRequested;
     private int _diagnosticCounter;
     private bool _bundleEmittedForCurrentPause;
@@ -321,6 +351,43 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
+    /// <summary>
+    /// Reads the single "last move origin" marker on the frame and advances its state.
+    /// On the first frame it only establishes a baseline: an existing marker belongs to a
+    /// move from before takeover and is never treated as a fresh move. After that, only a
+    /// marker that moves to a new square and holds for a few frames becomes a start hint.
+    /// </summary>
+    private void UpdateStartMarker(ExternalFrame frame)
+    {
+        if (_calibration is not { } calibration) return;
+        try
+        {
+            var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
+            var detection = StartMarkerDetector.Detect(pixels, calibration);
+            if (!_markerBaselineSet)
+            {
+                _marker.Baseline(detection);
+                _markerBaselineSet = true;
+                // A baseline never narrows candidates: whatever marker is on screen belongs
+                // to a move from before this connection. Consume it explicitly so it is
+                // not later mistaken for a fresh one.
+                _consumedMarker = _marker.CurrentMarker;
+                Log("start-marker", _marker.Reason + "（首次基准，不作为新走棋）");
+                return;
+            }
+            var changed = _marker.Observe(detection);
+            if (changed is { } start)
+                Log("start-marker", $"起点标记移动到 {start.Uci}（{detection.Confidence:P0}）");        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A detection failure is not a takeover failure: fall back to full matching.
+            // Rebasing the state means a marker we could not track is never trusted.
+            _marker.Baseline(StartMarkerDetection.None("检测失败"));
+            _markerBaselineSet = false;
+            Log("start-marker", "检测失败，回退全盘匹配：" + ex.Message);
+        }
+    }
+
     private void Log(string kind, string detail, string? timing = null)
     {
         lock (_gate) _events.Add(new JieqiSessionEvent(DateTime.Now, kind, detail));
@@ -329,6 +396,24 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // cannot express an identity pool.
         _history?.AppendAsync(new JieqiHistoryEvent(
             DateTimeOffset.Now, kind, detail, _game.Ply, _game.CurrentFen(), _game.LastMove?.Token, timing));
+    }
+
+    /// <summary>
+    /// A read reconciled with the confirmed position, narrowed by the start marker first
+    /// when one is trustworthy. The marker is a display hint: when the narrowed candidates
+    /// yield no legal successor, the same read is matched against the whole board, so an
+    /// incorrect marker can never stop the loop or force a wrong move.
+    /// </summary>
+    private JieqiPositionMatch MatchWithMarker(JieqiRead read, BoardObservation observation, string? pending)
+    {
+        var tracker = _tracker!;
+        if (MarkerHint is not { } start) return tracker.MatchRecognizedPosition(read, _game, observation, pending);
+        var narrowed = tracker.MatchRecognizedPosition(read, _game, observation, pending, start);
+        if (narrowed.Recognized) return narrowed;
+        var full = tracker.MatchRecognizedPosition(read, _game, observation, pending);
+        if (full.Recognized)
+            Log("start-marker", $"标记 {start.Uci} 无法解释当前画面，已回退全盘匹配");
+        return full;
     }
 
     /// <summary>Forgets everything that was observed or decided about the previous position.</summary>
@@ -345,6 +430,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _fullMoveResends = 0;
         _silentMoveResends = 0;
         _inputRetry.Invalidate();
+        // A new observation context (connect, re-locate, correction, turn override) has no
+        // history for the marker either. The marker on screen describes a move from before
+        // this context, so the next frame only re-establishes a baseline.
+        _markerBaselineSet = false;
+        _marker.Baseline(StartMarkerDetection.None("重新建立基准"));
+        _consumedMarker = null;
+        _lastCommittedOrigin = null;
     }
 
     /// <summary>
@@ -581,6 +673,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         _lastFrame = frame;
         var observation = await _reader!.ReadAsync(frame, ct).ConfigureAwait(false);
+
+        // The start marker is a display hint, not game state: a detection failure must never
+        // stop the loop. It only ever narrows candidates; the full match still decides.
+        UpdateStartMarker(frame);
 
         // 1. What does this frame mean? Nothing changed / not understood yet / a confirmed move.
         var change = await ObserveAsync(frame, observation, ct).ConfigureAwait(false);
@@ -940,7 +1036,20 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var game = _game;
         var tracker = _tracker!;
         string? pending = _pendingBaseMove;
-        var pixel = tracker.Match(observation, game, pending);
+        // The marker narrows what the pixels are compared against. It is a hint from the
+        // display, so a frame it cannot explain is retried against the whole board before
+        // anything is concluded — an incorrect marker must cost time, never correctness.
+        var hint = MarkerHint;
+        var pixel = tracker.Match(observation, game, pending, startFilter: hint);
+        if (hint is not null && !pixel.Recognized)
+        {
+            var withoutHint = tracker.Match(observation, game, pending);
+            if (withoutHint.Recognized)
+            {
+                Log("start-marker", $"标记 {hint.Value.Uci} 与画面不符，已回退全盘匹配");
+                pixel = withoutHint;
+            }
+        }
         if (_identityAnswer is { } stale && !ReferenceEquals(stale.Observation, observation))
             _identityAnswer = null;
         _diagnosis = null;
@@ -1007,7 +1116,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         var tracker = _tracker!;
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
-        var position = tracker.MatchRecognizedPosition(read, _game, observation, pending);
+        var position = MatchWithMarker(read, observation, pending);
         var cells = position.Unresolved;
         if (cells.Count is 0 or > SecondOpinionLimit) return new(read, position, [], null);
 
@@ -1015,7 +1124,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // product. A square a piece left is empty after any legal move and needs no OCR;
         // an unreadable source must not suppress a confidently read arrival. Only a face-down
         // mover's arrival truly needs an identity from the screen.
-        var plans = tracker.PlanUnresolved(read, _game, observation, pending);
+        var hint = MarkerHint;
+        var plans = tracker.PlanUnresolved(read, _game, observation, pending, hint);
+        if (hint is not null && plans.Count == 0)
+            plans = tracker.PlanUnresolved(read, _game, observation, pending);
         var fusionNotes = new List<string>();
         var namedByCell = new Dictionary<Square, List<char>>();
         var glyphByCell = new Dictionary<Square, LocalGlyphOcr.Glyph>();
@@ -1059,7 +1171,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                     candidate = candidate.WithPiece(plan.NeedsEvidence[i], choice[i]);
                     named.Add((plan.NeedsEvidence[i], choice[i]));
                 }
-                var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
+                // The completed board is judged against the same candidate set the plan came
+                // from: narrowed by the marker when there is one, and the whole board
+                // otherwise. A narrowed check that fails is retried unfiltered, so the
+                // marker can only ever remove work, never a legal line.
+                var resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending, hint);
+                if (!resolved.Recognized && hint is not null)
+                    resolved = tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
                 if (_diagnostics?.IsDetailedOrDeep == true)
                 {
                     _matcherTraces.Add(new MatcherTrace(_matcherTraces.Count,
@@ -1431,6 +1549,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         _tracker!.Accept(observation, game);
         _lastStable = observation;
+        // The marker now on screen belongs to the move just committed, so it must not be
+        // offered as the origin of the NEXT move. `_lastCommittedOrigin` covers the frames
+        // until the marker settles; `_consumedMarker` covers it from then on, because the
+        // client draws the marker only after the piece lands.
+        _lastCommittedOrigin = answer.Moves.Count > 0 ? answer.Moves[^1].From : null;
+        _consumedMarker = _marker.CurrentMarker;
         _changes.Accept();
         _identityAnswer = null;
         _unresolved = null;

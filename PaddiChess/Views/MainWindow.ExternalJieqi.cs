@@ -573,9 +573,14 @@ public partial class MainWindow
         // Its recorded line survives: a board corrected mid-game continues that history
         // instead of restarting from the corrected position.
         JieqiMoveLine? previousLine = null;
+        // The live game's identity pool must be read BEFORE the session is released: it is
+        // the only record of identities that were captured face-down, and a re-locate that
+        // rebuilds the pool from scratch claims those pieces are still face-down.
+        JieqiIdentityPool? livePool = null;
         if (_jieqiSession is not null)
         {
             previousLine = _jieqiSession.Line;
+            livePool = _jieqiSession.Game.Pool.Copy();
             await StopJieqiAsync();
             _jieqiSession = null;
         }
@@ -720,18 +725,20 @@ public partial class MainWindow
                 var bc = restored?.BlackCaptures ?? new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0);
                 var sides = JieqiPage.SelectedControllerRed;
                 var redToMoveNow = JieqiPage.SelectedTurnRed;
-                var poolText = _jieqiLastSetup?.Fen.Split(' ').ElementAtOrDefault(2);
                 var readFen = JieqiBoardClassifier.BoardFen(read.ToBoard());
-                var poolForRead = JieqiIdentityPool.TryParse(
-                    (restored is not null && poolText is not null) ? poolText : JieqiGame.InitialFen.Split(' ')[2]);
-                // The pool must cover the face-down pieces actually on the board; if a
-                // restored pool is short, fall back to the full initial pool rather than
-                // silently dropping darks.
-                var darks = (JieqiGame.CountDark(read.ToBoard(), true), JieqiGame.CountDark(read.ToBoard(), false));
-                var readPool = poolForRead is not null && poolForRead.Total(true) >= darks.Item1 &&
-                               poolForRead.Total(false) >= darks.Item2
-                    ? poolForRead
-                    : JieqiIdentityPool.TryParse(JieqiGame.InitialFen.Split(' ')[2])!;
+                // The pool is CARRIED from the live game, not re-derived from scratch. A
+                // re-locate used to fall back to the full initial pool whenever the
+                // persisted one looked short, which claimed identities were still face-down
+                // after they had been revealed and made every later commit fail the
+                // bookkeeping check ("已揭示数量超过初始数减去身份池").
+                var restoredPool = JieqiIdentityPool.TryParse(restored?.Pool);
+                var (readPool, poolReason) = JieqiPoolReconciliation.Choose(
+                    read.ToBoard(), livePool ?? restoredPool, rc, bc);
+                JieqiNotice($"[揭棋] 身份池：{poolReason}（{readPool.Serialize()}）");
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "pool",
+                    $"connect={readPool.Serialize()} live={livePool?.Serialize() ?? "-"} " +
+                    $"restored={restoredPool?.Serialize() ?? "-"} reason={poolReason}",
+                    0, readFen));
                 result = new JieqiSetupResult(
                     $"{readFen} {(redToMoveNow ? 'w' : 'b')} {readPool.Serialize()} 0 1",
                     sides, 3, false,

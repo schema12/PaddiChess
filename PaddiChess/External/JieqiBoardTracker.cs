@@ -42,7 +42,7 @@ public sealed class JieqiBoardTracker
     private bool[] _baselineEmpty;
     private readonly List<float[]> _empty;
     private string? _candidateKey;
-    private readonly Dictionary<(string? PendingMove, bool RecoverPair), IReadOnlyList<ChessMove[]>> _candidates = new();
+    private readonly Dictionary<(string? PendingMove, bool RecoverPair, Square? Start), IReadOnlyList<ChessMove[]>> _candidates = new();
 
     /// <summary>A cell whose pixels differ from the confirmed frame by at least this much
     /// has changed on screen; below it the confirmed identity still describes it.</summary>
@@ -77,7 +77,8 @@ public sealed class JieqiBoardTracker
     /// recovery enumerates every pool identity for face-down movers because the opponent's
     /// legal replies depend on the reveal.
     /// </summary>
-    private IReadOnlyList<ChessMove[]> Candidates(JieqiGame game, string? pendingBaseMove, bool recoverMissedPair)
+    private IReadOnlyList<ChessMove[]> Candidates(JieqiGame game, string? pendingBaseMove, bool recoverMissedPair,
+        Square? startFilter = null)
     {
         var key = game.StartFen + "|" + game.UciMoveList;
         if (_candidateKey != key)
@@ -87,26 +88,44 @@ public sealed class JieqiBoardTracker
         }
         // A live submission is only ever matched with that move, alone or followed by
         // the reply it provoked.
-        var request = (pendingBaseMove, recoverMissedPair || pendingBaseMove != null);
+        var request = (pendingBaseMove, recoverMissedPair || pendingBaseMove != null, startFilter);
         if (_candidates.TryGetValue(request, out var cached)) return cached;
-        return _candidates[request] = EnumerateCandidates(game, pendingBaseMove, request.Item2);
+        return _candidates[request] = EnumerateCandidates(game, pendingBaseMove, request.Item2, startFilter);
     }
 
-    private static List<ChessMove[]> EnumerateCandidates(JieqiGame game, string? pendingBaseMove, bool withPairs)
+    private static List<ChessMove[]> EnumerateCandidates(JieqiGame game, string? pendingBaseMove, bool withPairs,
+        Square? startFilter = null)
     {
         var candidates = new List<ChessMove[]>();
         if (game.Result != GameResult.Ongoing) return candidates;
 
         void AddOnePly(JieqiGame source, bool withReplies)
         {
+            // The marker is the origin of the MOST RECENT move by either side. When our own
+            // submission is being matched its origin is already known, and the marker could
+            // be describing either that move or a reply to it — so it is not used at all.
+            // A missed pair is described only by its SECOND move (the reply); filtering the
+            // pair's first move by it dropped every "our sent move + their reply" pair.
+            var filter = pendingBaseMove is null ? startFilter : null;
             foreach (var move in source.AllLegalMoves().Select(m => m.Base)
                          .GroupBy(m => m.Uci).Select(g => g.First()))
             {
                 if (pendingBaseMove != null && move.Uci != pendingBaseMove) continue;
-                candidates.Add([move]);
-                if (!withReplies) continue;
-                var replies = ReplyUnion(source, move);
-                foreach (var reply in replies) candidates.Add([move, reply]);
+                if (!withReplies)
+                {
+                    // A trustworthy start marker narrows one-ply candidates to moves that
+                    // begin there. It never decides the destination: the piece change and
+                    // the full match still do.
+                    if (filter is { } only && move.From != only) continue;
+                    candidates.Add([move]);
+                    continue;
+                }
+                if (filter is null || move.From == filter) candidates.Add([move]);
+                foreach (var reply in ReplyUnion(source, move))
+                {
+                    if (filter is { } replyStart && reply.From != replyStart) continue;
+                    candidates.Add([move, reply]);
+                }
             }
         }
 
@@ -150,8 +169,13 @@ public sealed class JieqiBoardTracker
     }
 
     /// <summary>Pixel matching of a new frame. Returns base (four character) moves; the
-    /// caller resolves identities with a full read before committing.</summary>
-    public BoardMatch Match(BoardObservation frame, JieqiGame game, string? pendingBaseMove = null, bool recoverMissedPair = false)
+    /// caller resolves identities with a full read before committing.
+    /// <para><paramref name="startFilter"/> is the origin the web client's last-move marker
+    /// points at. It only removes candidates that cannot be the move; the piece change and
+    /// the uniqueness margin still decide. A caller that gets no match under the filter must
+    /// retry without it — the marker is a hint, never a requirement.</para></summary>
+    public BoardMatch Match(BoardObservation frame, JieqiGame game, string? pendingBaseMove = null,
+        bool recoverMissedPair = false, Square? startFilter = null)
     {
         if (frame.Width != _baseline.Width || frame.Height != _baseline.Height)
             return new(false, [], 1, "截图尺寸改变，请重新标定");
@@ -168,7 +192,7 @@ public sealed class JieqiBoardTracker
         double[]? distances = null;
         ChessMove? darkBest = null;
         double darkBestError = double.PositiveInfinity, darkRunnerUp = double.PositiveInfinity;
-        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: false))
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: false, startFilter))
         {
             if (moves.Length != 1) continue;
             var move = moves[0];
@@ -193,7 +217,7 @@ public sealed class JieqiBoardTracker
 
         (ChessMove[] Moves, double Error) best = ([], unchanged);
         double runnerUp = double.PositiveInfinity;
-        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair))
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair, startFilter))
         {
             var error = scorer.Error(moves);
             if (error < best.Error) { runnerUp = best.Error; best = (moves, error); }
@@ -232,7 +256,7 @@ public sealed class JieqiBoardTracker
     /// whether a move happened.
     /// </summary>
     public JieqiPositionMatch MatchRecognizedPosition(JieqiRead observed, JieqiGame game,
-        BoardObservation? frame = null, string? pendingBaseMove = null)
+        BoardObservation? frame = null, string? pendingBaseMove = null, Square? startFilter = null)
     {
         var raw = observed.BoardFen;
         var (board, changed) = Reconcile(observed, game, frame);
@@ -252,7 +276,7 @@ public sealed class JieqiBoardTracker
         // stops the frame — while a revealed piece's own move no longer waits for a read of
         // a square the rules already answer.
         var undecided = unresolved.Select(s => s.Rank * 9 + s.File).ToHashSet();
-        var lines = ResolveLines(game, Candidates(game, pendingBaseMove, recoverMissedPair: true), board,
+        var lines = ResolveLines(game, Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter), board,
             out var singlePly, undecided);
         if (lines.Count == 1 && undecided.All(cell => ExplainedByRules(game, lines[0], cell)))
             return new(true, lines[0], observed.Error, "已按棋子身份核验合法揭棋变化")
@@ -417,51 +441,30 @@ public sealed class JieqiBoardTracker
     /// pass the full unique-legal-successor check once the evidence cells are written back.
     /// </summary>
     public IReadOnlyList<JieqiUnresolvedPlan> PlanUnresolved(JieqiRead observed, JieqiGame game,
-        BoardObservation? frame = null, string? pendingBaseMove = null)
+        BoardObservation? frame = null, string? pendingBaseMove = null, Square? startFilter = null)
     {
         var (_, changed) = Reconcile(observed, game, frame);
         var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
         if (unresolved.Length == 0) return [];
 
-        var lines = Candidates(game, pendingBaseMove, recoverMissedPair: true)
+        var lines = Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter)
             .Where(m => m.Length == 1)
             .Select(m => new[] { new JieqiMove(m[0].From, m[0].To) })
             .ToArray();
         if (lines.Length == 0) return [];
 
-        // A cell is "explainable" when AT LEAST ONE candidate legal line fixes it by the
-        // rules: the square a piece left, or the arrival of a piece that was already face
-        // up. A known face-up mover's arrival is therefore never asked of OCR, no matter
-        // what the model guessed there. Only a cell no legal line can explain (a face-down
-        // mover's arrival) needs external evidence.
-        var explainedByAny = new HashSet<int>();
-        foreach (var line in lines)
-            foreach (var cell in unresolved)
-                if (ExplainedByRules(game, line, cell.Rank * 9 + cell.File))
-                    explainedByAny.Add(cell.Rank * 9 + cell.File);
-
-        var unresolvedNeeding = unresolved.Where(s => !explainedByAny.Contains(s.Rank * 9 + s.File)).ToArray();
-        if (unresolvedNeeding.Length == 0)
-        {
-            // Everything is rule-explainable; no OCR is needed. Return one plan per line so
-            // the caller still runs the full unique-legal-successor check.
-            return lines.Select(line => new JieqiUnresolvedPlan(line,
-                unresolved.ToArray(), [])).ToArray();
-        }
-
-        var plans = new List<JieqiUnresolvedPlan>();
+        // Every line is planned INDEPENDENTLY. A revealed mover's arrival is fixed by the
+        // rules for that line only; it must never excuse another line from supplying the
+        // evidence its own (face-down) arrival needs. This is the 015136 failure: f7e8
+        // (face-up) explained e8, so f9e8 (face-down) was never asked for an identity and
+        // the whole read paused with candidates=0.
+        var plans = new List<JieqiUnresolvedPlan>(lines.Length);
         foreach (var line in lines)
         {
             var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
-            var needs = unresolvedNeeding.Where(s => !explained.Contains(s)).ToArray();
-            if (needs.Length == 0) continue;
+            var needs = unresolved.Where(s => !explained.Contains(s)).ToArray();
             plans.Add(new JieqiUnresolvedPlan(line, explained, needs));
         }
-        // If no single line explains the needed cells, still hand the caller the global
-        // evidence cells so it can attempt identities and let the full match decide.
-        if (plans.Count == 0)
-            plans.Add(new JieqiUnresolvedPlan(lines[0], unresolved.Where(s => !unresolvedNeeding.Contains(s)).ToArray(),
-                unresolvedNeeding));
         return plans;
     }
 
