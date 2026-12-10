@@ -31,7 +31,7 @@ public class JieqiContinuityTests
     {
         var game = GameOf(JieqiGame.InitialFen);
         var result = JieqiContinuity.Check(game, game.Board);
-        Assert.Equal(JieqiContinuityVerdict.ContinuousConfirmed, result.Verdict);
+        Assert.True(result.CanResume, result.Reason);
         Assert.Empty(result.Path!);
         Assert.Equal(0, result.Explored);   // no search at all
     }
@@ -42,7 +42,7 @@ public class JieqiContinuityTests
         var game = GameOf(JieqiGame.InitialFen);
         var board = After(JieqiGame.InitialFen, "a3a4P");
         var result = JieqiContinuity.Check(game, board);
-        Assert.Equal(JieqiContinuityVerdict.ContinuousConfirmed, result.Verdict);
+        Assert.True(result.CanResume, result.Reason);
         Assert.Equal("a3a4P", Assert.Single(result.Path!));
     }
 
@@ -53,7 +53,7 @@ public class JieqiContinuityTests
         var game = GameOf(fen);
         var board = After(fen, "a9b9");
         var result = JieqiContinuity.Check(game, board);
-        Assert.Equal(JieqiContinuityVerdict.ContinuousConfirmed, result.Verdict);
+        Assert.True(result.CanResume, result.Reason);
     }
 
     [Fact]
@@ -64,19 +64,19 @@ public class JieqiContinuityTests
         board[5, 4] = 'R';
         var result = JieqiContinuity.Check(game, board);
         Assert.Equal(JieqiContinuityVerdict.ManualResyncRequired, result.Verdict);
-        Assert.Contains("一步合法揭棋着法", result.Reason);
+        Assert.Contains("合法揭棋着法", result.Reason);
     }
 
     [Fact]
-    public void AMultiMoveGapRequiresManualResync_NotADeeperSearch()
+    public void AUniqueMultiMoveGapIsRecovered()
     {
         var game = GameOf(JieqiGame.InitialFen);
-        // Two plies from the saved position: exactly what the old search tried to
-        // reconstruct. The new policy refuses it instead of searching deeper.
+        // The recovery mode is allowed to prove a unique, complete multi-move path.
         var board = After(JieqiGame.InitialFen, "a3a4P", "i6i5p");
         var result = JieqiContinuity.Check(game, board);
-        Assert.Equal(JieqiContinuityVerdict.ManualResyncRequired, result.Verdict);
-        Assert.Contains("一步合法揭棋着法", result.Reason);
+        Assert.Equal(JieqiContinuityVerdict.MultiPlyUnique, result.Verdict);
+        Assert.Equal(2, result.Path!.Count);
+        Assert.NotNull(result.Reached);
     }
 
     [Fact]
@@ -95,7 +95,7 @@ public class JieqiContinuityTests
         var game = GameOf(JieqiGame.InitialFen);
         var board = After(JieqiGame.InitialFen, "a3a4P");
         var result = JieqiContinuity.Check(game, board, new Square(0, 6));
-        Assert.Equal(JieqiContinuityVerdict.ContinuousConfirmed, result.Verdict);
+        Assert.True(result.CanResume, result.Reason);
     }
 
     [Fact]

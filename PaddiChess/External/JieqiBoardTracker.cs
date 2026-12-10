@@ -2,11 +2,30 @@ using PaddiXiangqi.Core;
 
 namespace PaddiXiangqi.External;
 
+/// <summary>Classification of a rejected match. These are diagnostics, not separate user
+/// paths: every rejection leaves the recorded position untouched.</summary>
+public enum JieqiMatchFailure
+{
+    None,
+    StaleAnchor,
+    SinglePlyMismatch,
+    MultiPlyCandidate,
+    MultiPlyAmbiguous,
+    UnresolvedPieceIdentity,
+    PiecePoolMismatch,
+    UnexpectedCellChange,
+    IllegalMove,
+    BoardReadInvalid
+}
+
 public sealed record JieqiPositionMatch(
     bool Recognized, IReadOnlyList<JieqiMove> Moves, double Error, string Message)
 {
     /// <summary>Diagnostic snapshot: why the matcher accepted or rejected a frame.</summary>
     public string Diagnostics { get; init; } = "";
+    /// <summary>The precise class of failure, so "changed-uncertain" is never used to hide
+    /// a stale anchor or a pool conflict behind one unresolved cell.</summary>
+    public JieqiMatchFailure Failure { get; init; } = JieqiMatchFailure.None;
     /// <summary>
     /// Changed cells whose identity the read could not establish. Non-empty only when they
     /// are what prevented the match; the caller may resolve them from further evidence or
@@ -282,25 +301,44 @@ public sealed class JieqiBoardTracker
             return new(true, lines[0], observed.Error, "已按棋子身份核验合法揭棋变化")
             { Diagnostics = Diag("matched", singlePly) };
 
-        if (unresolved.Length > 0)
-            return new(false, [], observed.Error, $"发生变化的格子尚不能确定：{Describe(unresolved)}")
-                // Report how many legal successors were actually found. A bare 0 here
-                // made every refusal look like "no candidate was ever considered", hiding
-                // the real reason (often several lines fitting, or a rule rejecting them).
-                { Diagnostics = Diag("changed-uncertain", lines.Count), Unresolved = unresolved };
-
+        // CLASSIFY BEFORE BLAMING AN UNRESOLVED CELL. With zero legal successors the real
+        // cause is usually that the saved position is no longer the current one's ancestor
+        // (a stale anchor — two moves happened while we were away), not that this one cell
+        // needs OCR. The 1210 "black cannon"/"e2" runs both stalled on changed-uncertain
+        // while the board had actually moved on.
         var problem = JieqiBoardClassifier.ValidateBoard(board);
         if (problem is not null)
-            return new(false, [], observed.Error, $"识别局面不符合揭棋摆放：{problem}") { Diagnostics = Diag("invalid-board") };
+            return new(false, [], observed.Error, $"识别局面不符合揭棋摆放：{problem}")
+                { Diagnostics = Diag("board-read-invalid"), Failure = JieqiMatchFailure.BoardReadInvalid };
 
         if (SameBoard(board, game.Board))
             return new(true, [], observed.Error, "整盘棋子一致") { Diagnostics = Diag("unchanged") };
 
-        if (lines.Count > 1) return new(false, [], observed.Error, "多个合法着法序列对应同一局面，请人工核对")
-        { Diagnostics = Diag("ambiguous", singlePly) };
+        if (lines.Count > 1)
+            return new(false, [], observed.Error, "多个合法着法序列对应同一局面，请人工核对")
+                { Diagnostics = Diag("multi-ply-ambiguous", singlePly),
+                  Failure = JieqiMatchFailure.MultiPlyAmbiguous };
+
         if (lines.Count == 0)
-            return new(false, [], observed.Error, "当前棋子不能对应已记录局面的合法后继")
-            { Diagnostics = Diag("no-legal-successor", singlePly) };
+        {
+            // No legal successor explains this board. If the read also changed cells that
+            // cannot belong to any single move, the anchor is stale: report it plainly so
+            // the caller can rebuild from the current frame instead of asking for more OCR.
+            var stale = changed.Count > 4;
+            return new(false, [], observed.Error, stale
+                    ? "当前局面无法由已确认局面的一步合法着法解释，旧局面可能已过期"
+                    : "当前棋子不能对应已记录局面的合法后继")
+                { Diagnostics = Diag(stale ? "stale-anchor" : "single-ply-mismatch", singlePly),
+                  Failure = stale ? JieqiMatchFailure.StaleAnchor : JieqiMatchFailure.SinglePlyMismatch,
+                  Unresolved = unresolved };
+        }
+
+        // One legal line exists, but a changed cell's identity is still unknown: now the
+        // honest failure IS the unresolved piece identity.
+        if (unresolved.Length > 0)
+            return new(false, [], observed.Error, $"发生变化的格子尚不能确定：{Describe(unresolved)}")
+                { Diagnostics = Diag("unresolved-piece-identity", singlePly),
+                  Failure = JieqiMatchFailure.UnresolvedPieceIdentity, Unresolved = unresolved };
         return new(true, lines[0], observed.Error, "已按棋子身份核验合法揭棋变化")
         { Diagnostics = Diag("matched", singlePly) };
     }

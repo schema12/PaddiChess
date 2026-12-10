@@ -339,7 +339,7 @@ public class JieqiBoardTrackerTests
         Assert.Contains("confirmedFen=", position.Diagnostics);
         Assert.Contains("changedCells=", position.Diagnostics);
         Assert.Contains("candidates=", position.Diagnostics);
-        Assert.Contains("changed-uncertain", position.Diagnostics);
+        Assert.Contains("unresolved-piece-identity", position.Diagnostics);
     }
 
     [Fact]
@@ -358,7 +358,7 @@ public class JieqiBoardTrackerTests
         var position = tracker.MatchRecognizedPosition(read, game, frame, pendingBaseMove: "a6a5");
         Assert.False(position.Recognized);
         Assert.Equal(new[] { new Square(0, 4) }, position.Unresolved);
-        Assert.Contains("changed-uncertain", position.Diagnostics);
+        Assert.Contains("unresolved-piece-identity", position.Diagnostics);
         Assert.Contains("unresolved=a5", position.Diagnostics);
 
         // The same frame once that cell is read with confidence carries the whole move.
@@ -388,7 +388,7 @@ public class JieqiBoardTrackerTests
         var position = tracker.MatchRecognizedPosition(read, game, frame);
         Assert.False(position.Recognized);
         Assert.Empty(position.Moves);
-        Assert.Contains("no-legal-successor", position.Diagnostics);
+        Assert.Contains("single-ply-mismatch", position.Diagnostics);
     }
 
 

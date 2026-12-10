@@ -330,10 +330,11 @@ public partial class MainWindow
             $"{(redFirst ? "红" : "黑")}方先走。");
         await ConnectJieqiExternalAsync(target, freshGame: true,
             controllerRedOverride: controllerRed, firstMoveRed: redFirst).ConfigureAwait(true);
-        // When the controller moves first there is nothing to wait for: go straight to the
-        // engine instead of sitting in observation until an opponent move that will never come.
-        if (_jieqiSession is { Phase: JieqiPhase.Connected } &&
-            _jieqiSession.Game.RedToMove == _jieqiSession.ControllerRed)
+        // ALWAYS enter observation, whichever side we took. Red moves first in jieqi:
+        //  - taking red -> the loop sees red to move and asks the engine immediately;
+        //  - taking black -> the loop watches red's first move, commits it, then searches
+        //    black. Requiring a manual "Start" here was the stale behaviour.
+        if (_jieqiSession is { Phase: JieqiPhase.Connected or JieqiPhase.Observing })
             await StartJieqiAsync().ConfigureAwait(true);
     }
 
@@ -762,6 +763,15 @@ public partial class MainWindow
         // baseline on disk; a live one was already captured above.
         baseline ??= LoadJieqiBaseline(target.Id);
         _externalCalibrating = true;
+        // Per-stage timing so a slow first move can be attributed to capture, location,
+        // settling, model, or session setup instead of one opaque "24 seconds".
+        var stage = System.Diagnostics.Stopwatch.StartNew();
+        var elapsed = new List<string>();
+        void Mark(string name)
+        {
+            elapsed.Add($"{name}={stage.Elapsed.TotalMilliseconds:F0}ms");
+            stage.Restart();
+        }
         try
         {
             // Create the trace store BEFORE any recognition: rejected reads are
@@ -769,13 +779,35 @@ public partial class MainWindow
             _jieqiHistory ??= new JieqiHistoryStore();
             JieqiNotice("正在读取揭棋棋盘…");
             var frame = await _externalDesktop.CaptureAsync(target, _externalPermissionLifetime.Token);
-            var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token)
-                ?? throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
+            Mark("capture");
+            var geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token);
+            Mark("locate");
+            if (geometry is null)
+            {
+                if (!freshGame)
+                    throw new InvalidOperationException("没有找到可靠棋盘，请检查目标窗口或使用普通模式的定位流程。");
+                // A new game may be opened BEFORE the web client shows the board. That is
+                // normal: poll quietly at the existing cadence until it appears, rather than
+                // failing the new-game initialization.
+                for (var attempt = 0; attempt < 75 && geometry is null && !_closing; attempt++)
+                {
+                    await Task.Delay(200, _externalPermissionLifetime.Token).ConfigureAwait(true);
+                    frame = await _externalDesktop.CaptureAsync(target, _externalPermissionLifetime.Token);
+                    geometry = await Task.Run(() => BoardLocator.Locate(frame), _externalPermissionLifetime.Token);
+                }
+                if (geometry is null)
+                {
+                    JieqiNotice("[揭棋] 尚未看到网页棋盘，已保持新局等待状态；棋盘出现后请再点「新局」。");
+                    return;
+                }
+                JieqiNotice("[揭棋] 网页棋盘已出现，正在建立新局。");
+            }
             // A single CaptureAsync can return a recycled frame from the platform's
             // capture stream. Wait for two settled observations so the review window
             // is built from the CURRENT board, not a cached one. This mirrors the
             // ordinary path's stable-frame wait without touching its state.
             var settled = await ReadSettledJieqiFrameAsync(frame, geometry, _externalPermissionLifetime.Token);
+            Mark("settle");
             frame = settled.Frame;
             geometry = settled.Geometry;
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
@@ -803,6 +835,7 @@ public partial class MainWindow
                 geometry = geometry with { RedAtTop = redAtTop };
             else
                 JieqiNotice("棋盘朝向无法自动判定；已按默认方向识别，请在校对窗口用「翻转视角」确认。");
+            Mark("orientation");
 
             // A new standard game needs no semantic recognition at all: the position is the
             // fixed jieqi opening. The capture, the grid and the settled frame are still
@@ -810,15 +843,82 @@ public partial class MainWindow
             // read is skipped, and with it every chance of a misread opening.
             if (freshGame)
             {
+                // Jieqi starts with RED. The side at the BOTTOM of the board is the one we
+                // control: redAtTop=false means red is at the bottom (take red), true means
+                // black is at the bottom (take black). This is decided from the VERIFIED
+                // orientation, never from a stale user selector.
+                var openingControllerRed = !geometry.RedAtTop;
+                var redFirst = true;   // jieqi opening always starts with red
+                JieqiPage.ShowSelection(openingControllerRed, redFirst);
                 var (looksLikeOpening, openingWhy) = JieqiOpeningCheck.Check(pixels, geometry);
                 if (!looksLikeOpening)
                 {
-                    JieqiNotice($"[揭棋] 画面不像标准初始局面（{openingWhy}），未使用新局快速初始化。" +
-                        "请确认网页确实是新开的揭棋局，或改用普通连接识别当前局面。");
+                    // The web client may have already played red's first move before the first
+                    // usable capture. Try to recover exactly that one move from the standard
+                    // opening; if it cannot be proven, fall back to the ordinary mid-game
+                    // recognition below instead of forcing the initial FEN.
+                    var openingGame = new JieqiGame();
+                    openingGame.LoadFen(JieqiGame.InitialFen);
+                    var openingBoard0 = new JieqiRead(JieqiGame.InitialFen.Split(' ')[0], [], 0, null,
+                        [], [], false).ToBoard();
+                    // A full read is needed only when the board is no longer the clean opening.
+                    var midRead = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, false,
+                        _externalPermissionLifetime.Token).ConfigureAwait(true);
+                    var midBoard = midRead.ToBoard();
+                    if (JieqiBoardTracker.LinesTo(openingGame, midBoard) is { Count: 1 } redFirstLines &&
+                        redFirstLines[0].Length == 1)
+                    {
+                        var firstMove = redFirstLines[0][0];
+                        if (openingGame.TryMove(firstMove.From, firstMove.To,
+                                firstMove.RevealedIdentity == ' ' ? null : firstMove.RevealedIdentity,
+                                null, out _))
+                        {
+                            var firstPool = openingGame.Pool.Copy();
+                            var firstFen = $"{JieqiBoardClassifier.BoardFen(openingGame.Board)} w {firstPool.Serialize()} 0 2";
+                            _jieqiLastSetup = new JieqiSetupResult(firstFen, openingControllerRed, 3, false,
+                                "新局：已恢复红方首手 " + firstMove.Token,
+                                new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+                                new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0), geometry.RedAtTop);
+                            _jieqiOrientation = new JieqiOrientationMemory(target.Id, target.Pid, geometry.RedAtTop);
+                            await StartJieqiSessionAsync(target, geometry, openingControllerRed,
+                                openingGame.RedToMove, firstPool, _jieqiLastSetup, knownRead: midRead,
+                                adoptGame: openingGame).ConfigureAwait(true);
+                            JieqiNotice($"[揭棋] 新局：网页已走红方首手 {firstMove.Token}，已自动恢复。");
+                            return;
+                        }
+                    }
+                    // Cannot prove the first move: fall through to the ordinary mid-game
+                    // connect with this frame's full read (do NOT keep the initial FEN).
+                    JieqiNotice($"[揭棋] 当前画面不是标准初始局面（{openingWhy}），且红方首手无法唯一恢复，" +
+                        "已按当前棋盘转入中局识别。");
+                    JieqiRead midReadFallback;
+                    try
+                    {
+                        midReadFallback = await JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, false,
+                            _externalPermissionLifetime.Token).ConfigureAwait(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        JieqiNotice($"[揭棋] 当前局面识别失败：{ex.Message}"); return;
+                    }
+                    if (midReadFallback.Uncertain.Count > 60 || midReadFallback.Problem is not null)
+                    {
+                        JieqiNotice("[揭棋] 当前局面识别质量不足，请在校正界面确认后再继续。"); return;
+                    }
+                    // Reuse the ordinary result-building path by treating it as a fresh mid-game.
+                    var fallbackPool = JieqiPoolReconciliation.Choose(midReadFallback.ToBoard(), null,
+                        new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+                        new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0)).Pool;
+                    var fallbackFen = $"{JieqiBoardClassifier.BoardFen(midReadFallback.ToBoard())} " +
+                        $"{(midReadFallback.RedAtTop ? 'b' : 'w')} {fallbackPool.Serialize()} 0 1";
+                    var fallbackSetup = new JieqiSetupResult(fallbackFen, openingControllerRed, 3, false,
+                        "新局首手无法恢复，按当前画面重建", new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+                        new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0), geometry.RedAtTop);
+                    await StartJieqiSessionAsync(target, geometry, openingControllerRed,
+                        !geometry.RedAtTop, fallbackPool, fallbackSetup, knownRead: midReadFallback).ConfigureAwait(true);
+                    JieqiNotice("[揭棋] 已按当前真实棋盘建立新局状态。");
                     return;
                 }
-                var openingControllerRed = controllerRedOverride ?? JieqiPage.SelectedControllerRed;
-                var redFirst = firstMoveRed ?? JieqiPage.SelectedTurnRed;
                 var openingPool = JieqiIdentityPool.TryParse(JieqiGame.InitialFen.Split(' ')[2])!;
                 var openingBoard = new JieqiRead(JieqiGame.InitialFen.Split(' ')[0], [], 0, null,
                     [], [], false).ToBoard();
@@ -833,8 +933,14 @@ public partial class MainWindow
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "new-game",
                     $"standard opening controllerRed={openingControllerRed} redFirst={redFirst}", 0,
                     JieqiBoardClassifier.BoardFen(openingBoard)));
+                var openingRead = new JieqiRead(JieqiGame.InitialFen.Split(' ')[0], [], 0, null,
+                    [], Enumerable.Repeat(1d, 90).ToArray(), geometry.RedAtTop);
                 await StartJieqiSessionAsync(target, geometry, openingControllerRed, redFirst, openingPool,
-                    _jieqiLastSetup).ConfigureAwait(true);
+                    _jieqiLastSetup, knownRead: openingRead).ConfigureAwait(true);
+                Mark("session-build");
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "stage-timing",
+                    "new-game " + string.Join(" ", elapsed) + $" total={stage.Elapsed.TotalMilliseconds:F0}ms",
+                    0, JieqiGame.InitialFen));
                 JieqiNotice("[揭棋] 已按标准初始局面开始新局（未做全盘识别）。");
                 return;
             }
@@ -920,7 +1026,7 @@ public partial class MainWindow
                     $"verdict={continuity.Verdict} reason={continuity.Reason} " +
                     $"explored={continuity.Explored} saved={baseline.CurrentFen} read={read.BoardFen}",
                     baseline.TotalPly, read.BoardFen));
-                if (continuity.Verdict == JieqiContinuityVerdict.ContinuousConfirmed && saved is not null)
+                if (continuity.CanResume && continuity.Reached is not null && saved is not null)
                 {
                     await ResumeFromContinuityAsync(target, frame, geometry, saved, continuity,
                         baseline, read).ConfigureAwait(true);
@@ -1070,7 +1176,7 @@ public partial class MainWindow
                 sideToMoveRed = redToMove;
             }
             await StartJieqiSessionAsync(target, geometry, controllerRed, sideToMoveRed, pool, result,
-                diagnostics, continueFrom ?? previousLine).ConfigureAwait(true);
+                diagnostics, continueFrom ?? previousLine, read).ConfigureAwait(true);
         }
         catch (OperationCanceledException) { JieqiNotice("已取消揭棋同步。"); }
         catch (Exception ex) { JieqiNotice("揭棋同步未完成：" + ex.Message); }
@@ -1084,7 +1190,8 @@ public partial class MainWindow
     /// </summary>
     private async Task StartJieqiSessionAsync(ExternalWindow target, BoardCalibration geometry,
         bool controllerRed, bool sideToMoveRed, JieqiIdentityPool pool, JieqiSetupResult result,
-        JieqiDiagnosticSink? diagnostics = null, JieqiMoveLine? continueFrom = null)
+        JieqiDiagnosticSink? diagnostics = null, JieqiMoveLine? continueFrom = null,
+        JieqiRead? knownRead = null, JieqiGame? adoptGame = null)
     {
         // Every session comes through here. The engine is created ONCE and shared by the
         // session, Prepare, Search and disposal — a fresh process that starts directly with
@@ -1102,7 +1209,7 @@ public partial class MainWindow
         var calibration = geometry with { RedAtTop = result.RedAtTop };
         await session.ConnectAsync(target, calibration, controllerRed, sideToMoveRed, pool, settings,
             _externalPermissionLifetime.Token, correctedFen: result.Fen,
-            continueFrom: continueFrom).ConfigureAwait(true);
+            continueFrom: continueFrom, knownRead: knownRead, adoptGame: adoptGame).ConfigureAwait(true);
         _jieqiSession = session;
         SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
         session.StateChanged += () => Dispatcher.UIThread.Post(() =>
@@ -1142,13 +1249,16 @@ public partial class MainWindow
         var settings = new EngineSettings(20, 2, 256, 3, 40) { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = baseline.LastMarker is null
             ? geometry.RedAtTop : geometry.RedAtTop };
-        // Connect on the recovered position: the FEN is the reached game's own, and the
-        // pool is the one that game carries — never the initial pool, never a rebuild.
+        // Connect on the recovered position and KEEP the confirmed history. The old code
+        // used recovered.CurrentFen() as a brand-new StartFen with empty move tokens, which
+        // silently dropped every move recovered from the gap. The engine must receive the
+        // ORIGINAL start plus the full token sequence (confirmed moves + recovered path).
         var recovered = continuity.Reached ?? saved;
         var pool = JieqiIdentityPool.TryParse(recovered.Pool.Serialize())!;
         await session.ConnectAsync(target, calibration, JieqiPage.SelectedControllerRed,
             recovered.RedToMove, pool, settings, _externalPermissionLifetime.Token,
-            correctedFen: recovered.CurrentFen()).ConfigureAwait(true);
+            correctedFen: recovered.CurrentFen(), knownRead: read,
+            adoptGame: continuity.Reached).ConfigureAwait(true);
         _jieqiSession = session;
         // The observation the pixel baseline is built from must be this frame, and the marker
         // currently on screen belongs to whatever happened while we were away: it is consumed

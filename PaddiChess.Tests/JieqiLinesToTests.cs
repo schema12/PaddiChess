@@ -118,7 +118,7 @@ public class JieqiLinesToTests
         Assert.False(position.Recognized);
         Assert.Empty(position.Moves);
         Assert.Empty(position.Unresolved);        // every cell was read with confidence
-        Assert.Contains("no-legal-successor", position.Diagnostics);
+        Assert.Contains("single-ply-mismatch", position.Diagnostics);
     }
 
     [Fact]

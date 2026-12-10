@@ -361,6 +361,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 d.Run.RunId, DiagnosticId = id, Time = DateTimeOffset.Now.ToString("O"),
                 InterruptionType = phase, Phase = Phase.ToString(), Reason = reason,
                 d.Run.AppVersion, d.Run.ModelSha256,
+                GameEpoch = _gameEpoch, RecoveryEpoch = _recoveryEpoch,
+                FrameId = _frameId, ReadId = _readId,
+                EvidenceChain = $"session={d.Run.RunId} gameEpoch={_gameEpoch} recoveryEpoch={_recoveryEpoch} " +
+                    $"frame={_frameId} read={_readId} -> OCR -> Fusion -> Matcher -> position",
                 Ply = _game.TotalPly, CurrentFen = _game.CurrentFen(), StartFen = _game.StartFen,
                 MoveTokens = _game.UciMoveList, RedToMove = _game.RedToMove, ControllerRed = _controllerRed,
                 Calibration = _calibration, Window = frame?.Window,
@@ -402,6 +406,35 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public OcrTraceContext? LastOcrTrace { get; private set; }
     private readonly List<CellFusionTrace> _fusionTraces = [];
     private readonly List<MatcherTrace> _matcherTraces = [];
+
+    /// <summary>
+    /// Identity of the evidence currently being collected. Every read is tagged with the
+    /// frame it came from; when a new read begins the previous frame's traces are discarded.
+    /// This is what keeps a diagnostic bundle from mixing one frame's OCR/fusion with
+    /// another frame's model output — the exact defect seen in both 1210 field runs.
+    /// </summary>
+    private int _gameEpoch = 1;
+    private int _recoveryEpoch;
+    private int _frameId;
+    private int _readId;
+    private readonly List<string> _frameEvidenceFields = [];
+    public int GameEpoch => _gameEpoch;
+    public int RecoveryEpoch => _recoveryEpoch;
+    public int FrameId => _frameId;
+    public int ReadId => _readId;
+
+    /// <summary>Begins a new evidence batch for one frame. Any OCR/fusion/matcher evidence
+    /// from an earlier frame is dropped so it cannot be written into this frame's bundle.
+    /// </summary>
+    private void BeginFrameEvidence(bool nextFrame)
+    {
+        if (nextFrame) _frameId++;
+        _readId++;
+        _fusionTraces.Clear();
+        _matcherTraces.Clear();
+        LastOcrTrace = null;
+        _frameEvidenceFields.Clear();
+    }
 
     private void SetPhase(JieqiPhase phase, string status)
     {
@@ -557,8 +590,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = null; _secondReader = null; _prepared = null;
         _pendingBaseMove = null; _pendingFrame = null;
         _verifyPrevious = null; _verifyReported = null;
+        _unreadSince = null;
         _commitJustConfirmed = false;
         _stability.Reset();
+        // No stale OCR/fusion/matcher evidence may survive a state reset: it belongs to a
+        // previous frame or a previous game and must never be bundled with the new one.
+        BeginFrameEvidence(nextFrame: true);
         _fullMoveResends = 0;
         _silentMoveResends = 0;
         _inputRetry.Invalidate();
@@ -590,15 +627,20 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// </summary>
     public async Task<JieqiRead> ConnectAsync(ExternalWindow target, BoardCalibration calibration,
         bool controllerRed, bool redToMove, JieqiIdentityPool pool, EngineSettings settings, CancellationToken ct,
-        string? correctedFen = null, JieqiMoveLine? continueFrom = null)
+        string? correctedFen = null, JieqiMoveLine? continueFrom = null, JieqiRead? knownRead = null,
+        JieqiGame? adoptGame = null)
     {
         _target = target;
         _calibration = calibration;
         _controllerRed = controllerRed;
         _settings = settings;
         var frame = await _desktop.CaptureAsync(target, ct).ConfigureAwait(false);
-        var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
-        var read = await _read(pixels, ct).ConfigureAwait(false);
+        // The caller has ALREADY captured, located and (for a mid-game connect) read this
+        // board. Reading it again here was the 24-second first-move delay: a redundant full
+        // Web16 pass on a frame whose identity was already known. Reuse the supplied read;
+        // the standard-opening path supplies a confidence-free read built from InitialFen.
+        var read = knownRead ?? await _read(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), ct)
+            .ConfigureAwait(false);
 
         // The review window already produced a user-confirmed board. Adopt it instead of
         // re-using the raw recognition, which may still be missing the revealed K/k.
@@ -612,7 +654,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var continued = false;
         var sideNote = "";
         IReadOnlyList<JieqiMove> completed = [];
-        if (correctedFen is not null && continueFrom is { } line &&
+        if (adoptGame is { } adopted && SameBoard(adopted.Board, board))
+        {
+            // Recovery already replayed the full confirmed + recovered path into this game.
+            // Adopt it wholesale instead of re-deriving it from a line that only supports a
+            // couple of plies — otherwise the recovered moves would be lost again.
+            game = adopted; continued = true;
+            _recoveryEpoch++;
+            BeginFrameEvidence(nextFrame: true);
+            Log("continue", $"已按连续性验证恢复棋谱（{game.TotalPly} 手，recoveryEpoch={_recoveryEpoch}）");
+        }
+        else if (correctedFen is not null && continueFrom is { } line &&
             TryContinueLine(line, board, out var resumed, out completed))
         {
             game = resumed; continued = true;
@@ -1085,7 +1137,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // The input call has returned. Whether the game took it is a separate question,
         // answered only by the screen: "input-sent" here, "input-selected" when the source
         // square shows the selection, and the confirmed move when it lands.
-        Log("input-sent", $"{prepared.Move} 输入事件已发送，等待目标窗口响应");
+        // Stage 3 of input confirmation: the events were SENT. This is NOT evidence the page
+        // accepted anything; "page-accepted" is logged only when a fresh frame shows the
+        // source selected, and "move-committed" only after the board match verifies the move.
+        Log("input-sent", $"{prepared.Move} 输入事件已发送，等待目标窗口响应 " +
+            $"[stage=input-sent read={_readId} frame={_frameId} gameEpoch={_gameEpoch}]");
         _pendingBaseMove = prepared.Move;
         _pendingFrom = from;
         _pendingFrame = verifyObservation;
@@ -1166,7 +1222,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                         $" ocrInferenceCells={ocr.InferenceCells} ocrCacheHits={ocr.ReusedCells} ocrMs={ocr.ElapsedMs:F1}");
                 Log("reveal-identity", DescribeNamed(recognition) + "：" + recognition.Evidence, timing);
             }
-            _diagnosis = position.Recognized ? null : position.Diagnostics;
+            _diagnosis = position.Recognized ? null :
+                $"failure={position.Failure} | {position.Diagnostics}";
             var answer = new BoardMatch(position.Recognized,
                 position.Moves.Select(m => m.Base.Uci).ToArray(), position.Error, position.Message);
             _identityAnswer = new IdentityAnswer(observation, answer,
@@ -1205,6 +1262,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private async Task<Recognition> RecognizeAsync(ExternalFrame frame, BoardObservation observation,
         string? pending, CancellationToken ct)
     {
+        // One immutable evidence batch per read. OCR/fusion/matcher traces from the previous
+        // frame are dropped here, so a bundle can never mix frame A's glyph with frame B's
+        // model output. This is the root cause of both 1210 diagnostic packages.
+        BeginFrameEvidence(nextFrame: !ReferenceEquals(frame, _readFrame));
         var tracker = _tracker!;
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
         var position = MatchWithMarker(read, observation, pending);
@@ -1607,7 +1668,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (selected && _verifyReported != "selected")
         {
             _verifyReported = "selected";
-            Log("input-selected", $"{_pendingBaseMove} 起点已显示选中，等待终点落子");
+            // The page actually reacted: the source is selected in a fresh capture.
+            Log("page-accepted", $"{_pendingBaseMove} 网页已显示起点选中，等待落子 " +
+                $"[stage=page-accepted read={_readId} frame={_frameId}]");
         }
         if (!change.Settled || !selected)
         {
@@ -1742,7 +1805,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _inputRetry.Invalidate();
         _commitJustConfirmed = true;
         LastCommitted = tokens[^1];
-        Log("confirmed", string.Join(" ", tokens) + $" | fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
+        Log("move-committed", string.Join(" ", tokens) + $" [stage=move-committed read={_readId} frame={_frameId} gameEpoch={_gameEpoch}] " +
+            $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
             $"startFen={game.StartFen} | history={game.UciMoveList}" + (external ? " | external=true" : ""));
         SetPhase(JieqiPhase.Observing, $"已确认 {string.Join("，", shown)}" +
             (external ? "（接管方轮次的外部落子，已按画面记录）" : ""));
@@ -1925,11 +1989,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             candidate = candidate.WithPiece(cell, identity);
         }
 
+        // The manual picks are written into THIS frame's read and the board is matched from
+        // scratch — no cached plan, no previous identity candidate, no old route.
+        BeginFrameEvidence(nextFrame: false);
         var resolved = route is { } locked
             ? _tracker!.MatchLockedRoute(candidate, _game, locked, observation)
             : _tracker!.MatchRecognizedPosition(candidate, _game, observation, _pendingBaseMove);
         if (!resolved.Recognized || resolved.Moves.Count == 0)
-            return $"人工确认后仍无法通过{(route is null ? "整盘" : "锁定路线")}核验：{resolved.Message}";
+        {
+            // Name the exact constraint that rejected the pick instead of a generic message.
+            var conflict = confirmed.FirstOrDefault(kv =>
+                kv.Value != ' ' && char.ToUpperInvariant(kv.Value) != 'K' &&
+                _game.Pool[JieqiGame.IsRed(kv.Value), char.ToUpperInvariant(kv.Value)] <= 0);
+            var detail = conflict.Key is not null
+                ? $"；{conflict.Key} 的 {conflict.Value} 在{(JieqiGame.IsRed(conflict.Value) ? "红" : "黑")}方身份池中已无剩余"
+                : resolved.Failure != JieqiMatchFailure.None ? $"；失败类型 {resolved.Failure}" : "";
+            return $"人工确认后仍无法通过{(route is null ? "整盘" : "锁定路线")}核验：{resolved.Message}{detail}";
+        }
         var answer = new BoardMatch(true, resolved.Moves.Select(m => m.Base.Uci).ToArray(),
             resolved.Error, resolved.Message);
         _readResult = candidate;

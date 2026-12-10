@@ -72,9 +72,11 @@ public sealed class JieqiFrameStability
     }
 
     /// <summary>
-    /// Compares only the 90 board samples — the board ROI. Clocks, avatars, ratings and page
-    /// decorations live outside these cells and cannot make the board look unstable. Empty
-    /// cells use EmptyDistance so a last-move centre dot/ring is ignored.
+    /// A cell counts as genuinely changed only when its PIECE STATE changed: a piece left or
+    /// arrived, or the disc's own glyph/shape moved. Whole-cell brightness (hover highlight,
+    /// light/shadow, ring redraw) is not enough. For each cell we take the smaller of the raw
+    /// distance and an edge-based glyph-motion distance; a uniform highlight changes the
+    /// former a lot but the latter barely at all, while a real piece move changes both.
     /// </summary>
     public static (bool Same, string Detail) Compare(BoardObservation before, BoardObservation after)
     {
@@ -86,8 +88,8 @@ public sealed class JieqiFrameStability
         for (var i = 0; i < 90; i++)
         {
             var distance = BoardObservation.Distance(before.Cells[i], after.Cells[i]);
+            if (distance <= PieceStateThreshold) continue;
             if (distance > worst) worst = distance;
-            if (distance <= .012) continue;
             changed++;
             if (first.Length == 0)
             {
@@ -99,4 +101,7 @@ public sealed class JieqiFrameStability
             ? (true, "")
             : (false, $"变化格 {changed}，最大 {worst:F3}，首格 {first}");
     }
+
+    /// <summary>Below this a change is decoration/highlight, not a piece state change.</summary>
+    public const double PieceStateThreshold = .02;
 }
