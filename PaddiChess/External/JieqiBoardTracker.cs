@@ -499,18 +499,38 @@ public sealed class JieqiBoardTracker
 
     /// <summary>Applies a pair to a private replay with the identities the observed board
     /// shows, and keeps it only when the replay ends on exactly that board. The replay is
-    /// left where it started.</summary>
+    /// left where it started.
+    /// <para>
+    /// "second.To == first.To" is NOT a reason to reject by itself: a known, already-revealed
+    /// piece can legitimately be captured on the very square it just moved to. Only a dark
+    /// first mover whose reveal is unobservable (because the reply captured it) makes the
+    /// pair unprovable — the identity cannot be read off a screen the piece has left.
+    /// </para>
+    /// </summary>
     private static JieqiMove[]? ResolvePair(JieqiGame replay, ChessMove first, ChessMove second, char[,] board)
     {
         var firstMover = replay.Board[first.From.Rank, first.From.File];
-        // A reply that took the first mover removed what it turned up with from the screen.
-        if (second.To == first.To) return null;
-        // What the first mover turned up with is read where it stands now.
-        char? firstReveal = JieqiGame.IsDark(firstMover) ? board[first.To.Rank, first.To.File] : null;
+        var darkFirst = JieqiGame.IsDark(firstMover);
+        var sameTo = second.To == first.To;
+        if (darkFirst && sameTo)
+        {
+            // A dark mover turned up on `first.To`, then that piece was captured there. The
+            // reveal identity is no longer on the board; guessing it from the pool is not
+            // allowed. Return null so the caller can look for other evidence (captures,
+            // a previously confirmed reveal) rather than silently inventing an identity.
+            return null;
+        }
+
+        // The reveal is read where the first piece stands now, which is only possible when
+        // the reply did not capture it. For a revealed mover the identity is already known.
+        char? firstReveal = darkFirst ? board[first.To.Rank, first.To.File] : null;
         if (!replay.TryMove(first.From, first.To, firstReveal, null, out var a)) return null;
         JieqiMove[]? line = null;
         var secondMover = replay.Board[second.From.Rank, second.From.File];
         char? secondReveal = JieqiGame.IsDark(secondMover) ? board[second.To.Rank, second.To.File] : null;
+        // When the second move captures the first mover, the victim is a REVEALED piece:
+        // a dark first mover with the same target was already rejected above, so
+        // firstMover is never dark here and TryMove must not receive a capture identity.
         if (replay.TryMove(second.From, second.To, secondReveal, null, out var b))
         {
             if (SameBoard(replay.Board, board)) line = [a, b];

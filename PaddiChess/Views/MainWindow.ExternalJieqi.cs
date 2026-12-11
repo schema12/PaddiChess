@@ -750,8 +750,10 @@ public partial class MainWindow
             previousLine = _jieqiSession.Line;
             livePool = _jieqiSession.Game.Pool.Copy();
             baseline = _jieqiSession.LogicalBaseline();
-            await StopJieqiAsync();
-            UnbindJieqiSession();
+            // Two-phase replacement: DO NOT stop/unbind here. A failed capture, orientation
+            // check, recognition or continuity proof must leave the previous session bound
+            // with its pause / correction / retry entries intact. Detach only at the moment
+            // a verified replacement is about to be installed (DetachJieqiForReplacement).
         }
         if (_externalCalibrating || _closing) return;
         JieqiNotice($"正在重新捕获当前画面并识别最新局面…");
@@ -867,9 +869,21 @@ public partial class MainWindow
             // boundaries was the cross-game state pollution seen in the field logs.
             var sameGame = previousLine is not null || continueFrom is not null;
             var reuseOrientation = JieqiOrientationPolicy.Reuse(_jieqiOrientation, target.Id, target.Pid, sameGame);
-            var detectedOrientation = reuseOrientation
-                ? _jieqiOrientation!.RedAtTop
-                : BoardLocator.DetectOrientation(frame, geometry);
+            var remembered = reuseOrientation ? _jieqiOrientation!.RedAtTop : (bool?)null;
+            bool? detectedOrientation;
+            if (!freshGame && baseline is not null)
+            {
+                // A re-locate must decide direction from THIS frame, not from the remembered
+                // flag. Read both orientations, then score kings/uncertainty and continuity
+                // with the saved logical position. Blindly reusing an old direction made a
+                // shifted board come back with a confident but wrong king placement.
+                detectedOrientation = await ChooseRelocationOrientationAsync(pixels, geometry,
+                    remembered, baseline, target).ConfigureAwait(true);
+            }
+            else
+            {
+                detectedOrientation = remembered ?? BoardLocator.DetectOrientation(frame, geometry);
+            }
             if (detectedOrientation is { } redAtTop)
                 geometry = geometry with { RedAtTop = redAtTop };
             else
@@ -909,7 +923,7 @@ public partial class MainWindow
                     {
                         var firstMove = redFirstLines[0][0];
                         if (openingGame.TryMove(firstMove.From, firstMove.To,
-                                firstMove.RevealedIdentity == ' ' ? null : firstMove.RevealedIdentity,
+                                firstMove.RevealedIdentity == '\0' ? null : firstMove.RevealedIdentity,
                                 null, out _))
                         {
                             var firstPool = openingGame.Pool.Copy();
@@ -1081,8 +1095,6 @@ public partial class MainWindow
                 //  - no old LastCommitted / route / pending input (session is recreated)
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "continuity-rebuild",
                     $"reason={continuity.Reason}：以当前识别局面重建中局", baseline.TotalPly, read.BoardFen));
-                ClearJieqiBaseline(target.Id);
-                ClearJieqiPersistence(target.Id);
                 rebuildFromCurrentBoard = true;
                 previousLine = null;
                 livePool = null;
@@ -1091,9 +1103,9 @@ public partial class MainWindow
                 redCaptures = null;
                 blackCaptures = null;
                 _jieqiLastSetup = null;
-                // The UI may still show the old session projection; unbind it now so the
-                // failure cannot be mistaken for a still-connected game.
-                UnbindJieqiSession();
+                // Old baseline/persistence are cleared only after the replacement session
+                // has been built successfully (see StartJieqiSessionAsync). A failure here
+                // must leave the old session and its recovery entries usable.
                 JieqiNotice("[揭棋] 当前局面无法与上一局自动接续，已按当前识别局面重新接入中局。");
                 // Fall through to the ordinary mid-game connect path with a null line/pool.
             }
@@ -1215,7 +1227,7 @@ public partial class MainWindow
                 sideToMoveRed = redToMove;
             }
             await StartJieqiSessionAsync(target, geometry, controllerRed, sideToMoveRed, pool, result,
-                diagnostics, continueFrom ?? previousLine, read).ConfigureAwait(true);
+                diagnostics, continueFrom ?? previousLine, read, clearSupersededState: rebuildFromCurrentBoard).ConfigureAwait(true);
         }
         catch (OperationCanceledException) { JieqiNotice("已取消揭棋同步。"); }
         catch (Exception ex) { JieqiNotice("揭棋同步未完成：" + ex.Message); }
@@ -1227,11 +1239,21 @@ public partial class MainWindow
     /// the recognised-connect path and the standard-opening fast path, so both get the same
     /// persistence, event wiring and auto-resume behaviour.
     /// </summary>
+    /// <summary>Two-phase re-locate: verification builds the replacement off-screen; only
+    /// when it is ready does the old loop stop and the page unbind. A failed re-locate
+    /// therefore leaves the previous session's pause/correction/retry entries usable.</summary>
+    private async Task DetachJieqiForReplacementAsync()
+    {
+        await StopJieqiAsync().ConfigureAwait(true);
+        UnbindJieqiSession();
+    }
+
     private async Task StartJieqiSessionAsync(ExternalWindow target, BoardCalibration geometry,
         bool controllerRed, bool sideToMoveRed, JieqiIdentityPool pool, JieqiSetupResult result,
         JieqiDiagnosticSink? diagnostics = null, JieqiMoveLine? continueFrom = null,
-        JieqiRead? knownRead = null, JieqiGame? adoptGame = null)
+        JieqiRead? knownRead = null, JieqiGame? adoptGame = null, bool clearSupersededState = false)
     {
+        await DetachJieqiForReplacementAsync().ConfigureAwait(true);
         // Every session comes through here. The engine is created ONCE and shared by the
         // session, Prepare, Search and disposal — a fresh process that starts directly with
         // New Game used to reach here with _jieqiEngine still null.
@@ -1250,6 +1272,11 @@ public partial class MainWindow
             _externalPermissionLifetime.Token, correctedFen: result.Fen,
             continueFrom: continueFrom, knownRead: knownRead, adoptGame: adoptGame).ConfigureAwait(true);
         _jieqiSession = session;
+        if (clearSupersededState)
+        {
+            ClearJieqiBaseline(target.Id);
+            ClearJieqiPersistence(target.Id);
+        }
         SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
         session.StateChanged += () => Dispatcher.UIThread.Post(() =>
         {
@@ -1279,6 +1306,7 @@ public partial class MainWindow
         JieqiLogicalBaseline baseline, JieqiRead read)
     {
         var desktop = _externalDesktop ?? throw new InvalidOperationException("截图设备尚未初始化，无法恢复接管。");
+        await DetachJieqiForReplacementAsync().ConfigureAwait(true);
         var engine = _jieqiEngine ??= new JieqiEngineClient();
         var session = new JieqiTakeoverSession(desktop, engine,
             useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
@@ -1380,6 +1408,60 @@ public partial class MainWindow
     {
         await StopJieqiAsync();
         if (_jieqiHistory is not null) await _jieqiHistory.DisposeAsync();
+    }
+
+    /// <summary>
+    /// Scores both board orientations on a re-locate. The remembered direction is only a
+    /// tie-breaker: a direction whose read has no canonical kings, many uncertain cells, or
+    /// cannot continue the saved logical position loses even when it was confirmed before.
+    /// </summary>
+    private async Task<bool?> ChooseRelocationOrientationAsync(CapturedPixels pixels,
+        BoardCalibration geometry, bool? remembered, JieqiLogicalBaseline baseline, ExternalWindow target)
+    {
+        var saved = baseline.Restore();
+        var candidates = new List<(bool RedAtTop, JieqiRead Read, long Score)>();
+        foreach (var direction in new[] { false, true })
+        {
+            JieqiRead read;
+            try
+            {
+                read = await JieqiBoardClassifier.ReadWeb16Async(pixels,
+                    geometry with { RedAtTop = direction }, false,
+                    _externalPermissionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now,
+                    "orientation-read-failed", $"redAtTop={direction} {ex.Message}", 0, "", null,
+                    "orientation-read-failed"));
+                continue;
+            }
+            var board = read.ToBoard();
+            var kings = JieqiOrientationPolicy.HasCanonicalKings(board);
+            JieqiContinuityResult? continuity = null;
+            if (saved is not null && kings)
+                continuity = await Task.Run(() => JieqiContinuity.Check(saved, board,
+                    baseline.LastMarker ?? baseline.LastCommittedOrigin),
+                    _externalPermissionLifetime.Token).ConfigureAwait(true);
+            var score = (kings ? 0L : 1_000_000L)
+                + read.Uncertain.Count * 10L
+                + (long)(read.Error * 1000)
+                + (continuity?.CanResume == true ? -100_000L : 0L)
+                + (remembered == direction ? -1L : 0L);
+            candidates.Add((direction, read, score));
+            _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "orientation-candidate",
+                $"redAtTop={direction} kings={kings} uncertain={read.Uncertain.Count} " +
+                $"error={read.Error:F3} continuity={continuity?.Verdict.ToString() ?? "none"} score={score}",
+                baseline.TotalPly, read.BoardFen, null, "orientation-candidate"));
+        }
+        if (candidates.Count == 0) return remembered; // both reads failed; keep the old direction
+        var best = candidates.OrderBy(c => c.Score).First();
+        if (!JieqiOrientationPolicy.HasCanonicalKings(best.Read.ToBoard()))
+        {
+            JieqiNotice("[揭棋] 重新定位：两个方向都没有读到完整的明帅/将，已保留旧会话并暂停，请用「暂停并校正」确认方向。");
+            return null;
+        }
+        return best.RedAtTop;
     }
 
     private static int CountBoardDiffs(char[,] recognized, char[,] corrected)
