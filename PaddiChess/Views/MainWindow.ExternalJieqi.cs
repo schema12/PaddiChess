@@ -948,7 +948,7 @@ public partial class MainWindow
                             _jieqiOrientation = new JieqiOrientationMemory(target.Id, target.Pid, geometry.RedAtTop);
                             await StartJieqiSessionAsync(target, geometry, openingControllerRed,
                                 openingGame.RedToMove, firstPool, _jieqiLastSetup, knownRead: midRead,
-                                adoptGame: openingGame).ConfigureAwait(true);
+                                adoptGame: openingGame, newGame: true).ConfigureAwait(true);
                             JieqiNotice($"[揭棋] 新局：网页已走红方首手 {firstMove.Token}，已自动恢复。");
                             return;
                         }
@@ -1002,7 +1002,7 @@ public partial class MainWindow
                 var openingRead = new JieqiRead(JieqiGame.InitialFen.Split(' ')[0], [], 0, null,
                     [], Enumerable.Repeat(1d, 90).ToArray(), geometry.RedAtTop);
                 await StartJieqiSessionAsync(target, geometry, openingControllerRed, redFirst, openingPool,
-                    _jieqiLastSetup, knownRead: openingRead).ConfigureAwait(true);
+                    _jieqiLastSetup, knownRead: openingRead, newGame: true).ConfigureAwait(true);
                 Mark("session-build");
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "stage-timing",
                     "new-game " + string.Join(" ", elapsed) + $" total={stage.Elapsed.TotalMilliseconds:F0}ms",
@@ -1241,7 +1241,7 @@ public partial class MainWindow
             }
             await StartJieqiSessionAsync(target, geometry, controllerRed, sideToMoveRed, pool, result,
                 diagnostics, continueFrom ?? previousLine, read,
-                clearSupersededState: rebuildFromCurrentBoard).ConfigureAwait(true);
+                clearSupersededState: rebuildFromCurrentBoard, newGame: freshGame).ConfigureAwait(true);
         }
         catch (OperationCanceledException) { JieqiNotice("已取消揭棋同步。"); }
         catch (Exception ex) { JieqiNotice("揭棋同步未完成：" + ex.Message); }
@@ -1267,7 +1267,8 @@ public partial class MainWindow
     private async Task StartJieqiSessionAsync(ExternalWindow target, BoardCalibration geometry,
         bool controllerRed, bool sideToMoveRed, JieqiIdentityPool pool, JieqiSetupResult result,
         JieqiDiagnosticSink? diagnostics = null, JieqiMoveLine? continueFrom = null,
-        JieqiRead? knownRead = null, JieqiGame? adoptGame = null, bool clearSupersededState = false)
+        JieqiRead? knownRead = null, JieqiGame? adoptGame = null, bool clearSupersededState = false,
+        bool newGame = false)
     {
         // Two-phase replacement: detach the previous session only now that its replacement
         // is about to be created. All verification happened before this call.
@@ -1282,13 +1283,17 @@ public partial class MainWindow
             useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
             useWeb16Model: true, history: _jieqiHistory,
             detailedGlyphReader: JieqiRevealIdentity.OcrDetailed,
-            diagnostics: diagnostics);
+            tracedGlyphReader: JieqiRevealIdentity.OcrTraced,
+            diagnostics: diagnostics,
+            ticketStore: new JieqiInputTicketFileStore(
+                Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")));
         var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
         { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = result.RedAtTop };
         await session.ConnectAsync(target, calibration, controllerRed, sideToMoveRed, pool, settings,
             _externalPermissionLifetime.Token, correctedFen: result.Fen,
-            continueFrom: continueFrom, knownRead: knownRead, adoptGame: adoptGame).ConfigureAwait(true);
+            continueFrom: continueFrom, knownRead: knownRead, adoptGame: adoptGame,
+            newGame: newGame).ConfigureAwait(true);
         _jieqiSession = session;
         if (clearSupersededState)
         {
@@ -1332,7 +1337,10 @@ public partial class MainWindow
             useV2Model: false, rescueDarks: _preferences.JieqiRescueDarks,
             useWeb16Model: true, history: _jieqiHistory,
             detailedGlyphReader: JieqiRevealIdentity.OcrDetailed,
-            diagnostics: CreateJieqiDiagnostics());
+            tracedGlyphReader: JieqiRevealIdentity.OcrTraced,
+            diagnostics: CreateJieqiDiagnostics(),
+            ticketStore: new JieqiInputTicketFileStore(
+                Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")));
         var settings = new EngineSettings(20, 2, 256, 3, 40) { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = baseline.LastMarker is null
             ? geometry.RedAtTop : geometry.RedAtTop };

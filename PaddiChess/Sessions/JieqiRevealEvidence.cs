@@ -26,6 +26,7 @@ public sealed record JieqiRevealEvidence(
     string? PendingMove,
     IReadOnlyList<JieqiRevealCellEvidence> Cells,
     object? OcrRawTrace,
+    string? OcrTraceStatus,
     IReadOnlyList<CellFusionTrace> FusionTraces,
     IReadOnlyList<MatcherTrace> MatcherTraces)
 {

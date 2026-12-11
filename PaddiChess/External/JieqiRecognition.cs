@@ -263,6 +263,20 @@ public static class JieqiBoardClassifier
     {
         if (JieqiGame.FindKing(board, true) is null || JieqiGame.FindKing(board, false) is null)
             return "识别结果缺少明置的帅/将。";
+        // Exactly one king per side. The per-piece cap below grandfathers 'K', so a read
+        // with TWO red kings — the real 20261211 settlement frame — used to pass this gate
+        // and then fail in JieqiGame.LoadFen, turning a recognisable read defect into an
+        // opaque rebuild. Reject it here, where the cause is still visible.
+        var redKings = 0;
+        var blackKings = 0;
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+        {
+            if (board[rank, file] == 'K') redKings++;
+            else if (board[rank, file] == 'k') blackKings++;
+        }
+        if (redKings != 1) return $"识别结果中有 {redKings} 枚红帅。";
+        if (blackKings != 1) return $"识别结果中有 {blackKings} 枚黑将。";
         var counts = new Dictionary<char, int>();
         var redTotal = 0;
         var blackTotal = 0;
