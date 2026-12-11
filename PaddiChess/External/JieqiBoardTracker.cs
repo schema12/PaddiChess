@@ -499,19 +499,36 @@ public sealed class JieqiBoardTracker
 
     /// <summary>Applies a pair to a private replay with the identities the observed board
     /// shows, and keeps it only when the replay ends on exactly that board. The replay is
-    /// left where it started.</summary>
+    /// left where it started. A reply may land on the square the first move just reached:
+    /// that is an ordinary recapture, and for a face-up first mover its identity is on the
+    /// board before the reply (the second move's victim). Only a FACE-DOWN first mover
+    /// captured on arrival is unprovable, because its reveal left the board with it.
+    /// </summary>
     private static JieqiMove[]? ResolvePair(JieqiGame replay, ChessMove first, ChessMove second, char[,] board)
     {
         var firstMover = replay.Board[first.From.Rank, first.From.File];
-        // A reply that took the first mover removed what it turned up with from the screen.
-        if (second.To == first.To) return null;
-        // What the first mover turned up with is read where it stands now.
-        char? firstReveal = JieqiGame.IsDark(firstMover) ? board[first.To.Rank, first.To.File] : null;
+        var darkFirst = JieqiGame.IsDark(firstMover);
+        var sameTo = second.To == first.To;
+        if (darkFirst && sameTo)
+        {
+            // The first mover turned up on `first.To` and was taken there in the same
+            // settled frame. Neither its reveal nor the capture event is observable, and
+            // the pool cannot name it. Do not invent an identity for this line.
+            return null;
+        }
+        // What the first mover turned up with is read where it stands now. A face-up
+        // mover keeps its identity, which the replay already knows.
+        char? firstReveal = darkFirst ? board[first.To.Rank, first.To.File] : null;
         if (!replay.TryMove(first.From, first.To, firstReveal, null, out var a)) return null;
         JieqiMove[]? line = null;
         var secondMover = replay.Board[second.From.Rank, second.From.File];
         char? secondReveal = JieqiGame.IsDark(secondMover) ? board[second.To.Rank, second.To.File] : null;
-        if (replay.TryMove(second.From, second.To, secondReveal, null, out var b))
+        // The victim of the reply is whatever stands on `second.To` after the first move.
+        // A face-down victim needs the identity the board shows; a face-up one (including
+        // the first mover just recaptured on its arrival square) needs no identity.
+        var victimAtTarget = replay.Board[second.To.Rank, second.To.File];
+        char? captured = sameTo && JieqiGame.IsDark(victimAtTarget) ? board[second.To.Rank, second.To.File] : null;
+        if (replay.TryMove(second.From, second.To, secondReveal, captured, out var b))
         {
             if (SameBoard(replay.Board, board)) line = [a, b];
             replay.Undo();

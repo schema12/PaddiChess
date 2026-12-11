@@ -163,16 +163,20 @@ public static class JieqiContinuity
             ? arriving : null;
     }
 
-    /// <summary>Cheap admissible bound: a square occupied now but empty in the target needs a
-    /// later move to vacate it. More such squares than remaining plies means the branch is
-    /// dead. This is pruning only — it never produces a continuity decision.</summary>
+    /// <summary>Cheap admissible bound: one move changes at most two squares (the source
+    /// empties and the destination receives a piece), so a branch that still differs from
+    /// the target in more than 2×remaining squares cannot reach it. This is pure pruning
+    /// and never produces a continuity decision. It replaces the older "extra pieces only"
+    /// count, which was too weak: every branch of a 4-ply search survived and the real
+    /// 20261211-124804 run exhausted the 4096-node budget instead of proving the two-ply
+    /// recapture.</summary>
     private static bool CanStillReach(char[,] board, char[,] observed, int remaining)
     {
-        var extra = 0;
+        var differences = 0;
         for (var r = 0; r < 10; r++)
         for (var f = 0; f < 9; f++)
-            if (board[r, f] != '\0' && observed[r, f] == '\0') extra++;
-        return extra <= remaining;
+            if (board[r, f] != observed[r, f] && ++differences > remaining * 2) return false;
+        return true;
     }
 
     private static JieqiGame Clone(JieqiGame source)
