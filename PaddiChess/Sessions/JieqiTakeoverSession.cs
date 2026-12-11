@@ -63,6 +63,18 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private ExternalFrame? _lastFrame;
     private string? _pendingBaseMove;
     private Square _pendingFrom;
+    /// <summary>The durable identity of the move currently submitted. Unlike the legacy
+    /// string fields it survives a rebuild and records which click stages were attempted,
+    /// so recovery can refuse to re-click a move that may already be on the page.</summary>
+    private JieqiInputTicket? _inputTicket;
+    /// <summary>True when a ticket was restored from disk and may already have been clicked.
+    /// Such a ticket is verified from the board only — it is never completed, resent, or
+    /// replaced by a fresh decision for the same move.</summary>
+    private bool _ticketVerifyOnly;
+    private readonly IJieqiInputTicketStore? _ticketStore;
+    private int _ticketSequence;
+    private long _gameGeneration = 1;
+    private long _sessionGeneration;
     /// <summary>The frame the input was verified against, before it was sent. Selection
     /// evidence is measured against this one frame for every retry, as in the ordinary loop.</summary>
     private BoardObservation? _pendingFrame;
@@ -108,8 +120,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private const int MaximumFullMoveResends = 1;
     /// <summary>Per-move resends after the input was sent but the web board never
     /// reacted. Independent of the blocked-before-start count and destination completion.</summary>
-    private int _silentMoveResends;
-    private const int MaximumSilentMoveResends = 1;
 
     // Test seams retained for the existing suite. Production no longer waits a fixed time:
     // stability is decided by adjacent board samples in JieqiFrameStability. These properties
@@ -260,7 +270,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         bool useV2Model = false, bool rescueDarks = false, bool useWeb16Model = false,
         JieqiHistoryStore? history = null, GlyphReader? glyphReader = null,
         DetailedGlyphReader? detailedGlyphReader = null, TracedGlyphReader? tracedGlyphReader = null,
-        JieqiDiagnosticSink? diagnostics = null)
+        JieqiDiagnosticSink? diagnostics = null, IJieqiInputTicketStore? ticketStore = null)
     {
         // A session that cannot reach an engine is not a connected session. Failing here is
         // better than a "connected" page that dies in PrepareEngineAsync on the first run.
@@ -269,6 +279,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _desktop = desktop;
         _engine = engine;
         _history = history;
+        _ticketStore = ticketStore;
         // Model precedence is explicit: Web16 > V2 > ordinary. Enabling one mode
         // never silently changes the behaviour of the other two.
         _read = fullReader ?? ((pixels, ct) => useWeb16Model
@@ -398,6 +409,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 Calibration = _calibration, Window = frame?.Window,
                 Screenshot = capture, ScreenshotError = captureError,
                 LastOcrCell = LastOcrTrace?.Cell,
+                OcrTraceStatus = LastOcrTraceStatus ?? "none",
+                InputTicket = _inputTicket,
                 Files = files.ToArray()
             };
             await d.WriteJsonAsync($"diagnostics/{id}/manifest.json", manifest).ConfigureAwait(false);
@@ -434,6 +447,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public LocalGlyphOcr.ReadResult? LastGlyphStats { get; private set; }
     /// <summary>The raw per-variant trace of the most recent OCR, when Deep diagnostics are on.</summary>
     public OcrTraceContext? LastOcrTrace { get; private set; }
+    /// <summary>Why the OCR trace is absent, when it is. A missing trace is NOT the same as
+    /// "OCR ran and read nothing": the bundle must be able to tell "not executed" (level or
+    /// reader unavailable) from "executed and failed" and from "executed with no result".</summary>
+    public string? LastOcrTraceStatus { get; private set; }
     private readonly List<CellFusionTrace> _fusionTraces = [];
     private readonly List<MatcherTrace> _matcherTraces = [];
 
@@ -465,6 +482,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _fusionTraces.Clear();
         _matcherTraces.Clear();
         LastOcrTrace = null;
+        LastOcrTraceStatus = null;
         _frameEvidenceFields.Clear();
     }
 
@@ -626,6 +644,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _readFrame = null; _readObservation = null; _readResult = null; _identityAnswer = null; _diagnosis = null;
         _unresolved = null; _secondReader = null; _prepared = null;
         _pendingBaseMove = null; _pendingFrame = null;
+        // The ticket itself is durable and intentionally NOT cleared here; only the
+        // verify-only guard is re-established by the caller after a fresh read.
+        _ticketVerifyOnly = false;
         _verifyPrevious = null; _verifyReported = null;
         _unreadSince = null;
         _stability.Reset();
@@ -633,7 +654,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // previous frame or a previous game and must never be bundled with the new one.
         BeginFrameEvidence(nextFrame: true);
         _fullMoveResends = 0;
-        _silentMoveResends = 0;
         _inputRetry.Invalidate();
         // A route lock and everything derived from it belongs to the position that is being
         // replaced. Keeping it would let a new context inherit an old move.
@@ -664,12 +684,32 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public async Task<JieqiRead> ConnectAsync(ExternalWindow target, BoardCalibration calibration,
         bool controllerRed, bool redToMove, JieqiIdentityPool pool, EngineSettings settings, CancellationToken ct,
         string? correctedFen = null, JieqiMoveLine? continueFrom = null, JieqiRead? knownRead = null,
-        JieqiGame? adoptGame = null)
+        JieqiGame? adoptGame = null, bool newGame = false)
     {
         _target = target;
         _calibration = calibration;
         _controllerRed = controllerRed;
         _settings = settings;
+        // A new SESSION object is not a new game: its generation advances, but the game
+        // generation is carried from the persisted ticket (or stays at 1) so an unconfirmed
+        // move can still be verified after a re-locate / restart.
+        _sessionGeneration++;
+        if (newGame)
+        {
+            // Only a reliably established new game advances the game generation and
+            // discards the previous game's ticket.
+            _gameGeneration++;
+            _inputTicket = null;
+            _ticketVerifyOnly = false;
+            _ticketStore?.Clear();
+            Log("ticket-generation", $"新局确认，游戏代际推进到 {_gameGeneration}");
+        }
+        else if (_ticketStore?.Load() is { } persisted)
+        {
+            _gameGeneration = Math.Max(_gameGeneration, persisted.GameGeneration);
+            // A ticket that may have reached the page must not be reissued by a new session.
+            if (persisted.MayHaveReachedPage) _inputTicket = persisted;
+        }
         var frame = await _desktop.CaptureAsync(target, ct).ConfigureAwait(false);
         // The caller has ALREADY captured, located and (for a mid-game connect) read this
         // board. Reading it again here was the 24-second first-move delay: a redundant full
@@ -731,6 +771,78 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _reader = new ExternalObservationReader(calibration);
         _lastFrame = frame;
         ResetObservation();
+        // A restored ticket describes a move that may already be on the page. The fresh
+        // board decides: BeforeFen means it has not happened, ExpectedFen means it did.
+        // Anything else is uncertain — the session is not allowed to simply re-decide the
+        // same move, because that is how a duplicate click happens after a restart.
+        if (_inputTicket is { } restored && restored.MayHaveReachedPage)
+        {
+            // Only the board field and side identify a position; halfmove/fullmove counters
+            // are re-derived by LoadFen and must not make an identical board look different.
+            static string PositionKey(string fen)
+            {
+                var fields = fen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                return fields.Length >= 2 ? fields[0] + " " + fields[1] : fen;
+            }
+            var currentKey = PositionKey(_game.CurrentFen());
+            // ExpectedFen may be unknown at dispatch time (a face-down mover's reveal is
+            // only on the screen). In that case the board supplies it: a unique legal line
+            // from BeforeFen whose last move is this ticket's move proves it landed.
+            var landedByLine = false;
+            if (string.IsNullOrEmpty(restored.ExpectedFen))
+            {
+                try
+                {
+                    var before = new JieqiGame();
+                    before.LoadFen(restored.BeforeFen);
+                    landedByLine = JieqiBoardTracker.LinesTo(before, _game.Board) is { Count: 1 } lines &&
+                        lines[0].Length > 0 &&
+                        lines[0][^1].From.Uci + lines[0][^1].To.Uci == restored.Move;
+                }
+                catch (FormatException) { landedByLine = false; }
+            }
+            if (string.Equals(currentKey, PositionKey(restored.BeforeFen), StringComparison.Ordinal))
+            {
+                _ticketVerifyOnly = true;
+                // Rebuild the legacy wait fields so the normal confirmation path runs —
+                // but WITHOUT sending: TryCompleteSubmissionAsync is skipped below while
+                // verify-only is set.
+                _pendingBaseMove = restored.Move;
+                Square.TryParseUci(restored.Move.Length >= 4 ? restored.Move[..2] : "", out _pendingFrom);
+                _pendingFrame = _lastStable;
+                _pendingSentAt = _clock.Elapsed;
+                Log("ticket-recovered", $"{restored.Id} {restored.Move} 恢复到发送前局面，" +
+                    "只等待棋盘确认，不重新点击");
+            }
+            else if (landedByLine || (!string.IsNullOrEmpty(restored.ExpectedFen) &&
+                string.Equals(currentKey, PositionKey(restored.ExpectedFen), StringComparison.Ordinal)))
+            {
+                _inputTicket = restored with
+                {
+                    Status = JieqiInputTicketStatus.Confirmed,
+                    ExpectedFen = restored.ExpectedFen ?? currentKey,
+                    ConfirmationEvidence = $"recovered board={currentKey}" +
+                        (landedByLine ? " unique legal line" : ""),
+                    LastObservationFrameId = _frameId
+                };
+                _ticketStore?.Save(_inputTicket);
+                Log("ticket-confirmed", $"{restored.Id} {restored.Move} 重启后由棋盘确认");
+            }
+            else
+            {
+                _inputTicket = restored with
+                {
+                    Status = JieqiInputTicketStatus.Uncertain,
+                    UncertaintyReason = "重启后的局面既不是发送前也不是期望局面",
+                    LastObservationFrameId = _frameId
+                };
+                _ticketStore?.Save(_inputTicket);
+                SetPhase(JieqiPhase.PausedVerification,
+                    $"上次发送的着法 {restored.Move} 无法由当前局面确认。\n" +
+                    "为防重复落子，已暂停；请核对网页局面后校准或继续。");
+                return read;
+            }
+        }
         var dark = (JieqiGame.CountDark(board, true), JieqiGame.CountDark(board, false));
         SetPhase(JieqiPhase.Connected, $"已连接：暗子 红{dark.Item1}/黑{dark.Item2}，待确认格 {read.Uncertain.Count}" +
             (continued ? $"；已接续 {game.TotalPly} 手棋谱" : "") + sideNote);
@@ -777,12 +889,24 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// <summary>Replaces the confirmed position with a user-edited one. The line restarts
     /// from the edited board; use <see cref="ConnectAsync"/> with <see cref="Line"/> to
     /// correct a board while keeping the recorded moves.</summary>
-    public void AdoptCorrectedState(string jieqiFen, bool redToMove, BoardObservation frame)
+    public void AdoptCorrectedState(string jieqiFen, bool redToMove, BoardObservation frame,
+        bool newGame = false)
     {
         _game.LoadFen(jieqiFen);
         _lastStable = frame;
         _tracker = new JieqiBoardTracker(frame, _game);
         ResetObservation();
+        if (newGame)
+        {
+            // Generation advances only for a reliably established NEW GAME. A manual
+            // correction of the current game keeps it, so an unconfirmed ticket still
+            // belongs to the same game and cannot be "forgotten" into a duplicate click.
+            _gameGeneration++;
+            _inputTicket = null;
+            _ticketVerifyOnly = false;
+            _ticketStore?.Clear();
+            Log("ticket-generation", $"新局确认，游戏代际推进到 {_gameGeneration}");
+        }
         Log("correct", $"采用人工局面 {jieqiFen}");
         StateChanged?.Invoke();
     }
@@ -994,10 +1118,27 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         //    its destination is safe once an independent read shows nothing else happened.
         if (_pendingBaseMove is not null)
         {
-            if (await TryCompleteSubmissionAsync(frame, change, observation, ct).ConfigureAwait(false))
+            // A ticket recovered from disk may already have been clicked. Its state is
+            // verified from the board only; no completion click is ever issued for it.
+            if (!_ticketVerifyOnly &&
+                await TryCompleteSubmissionAsync(frame, change, observation, ct).ConfigureAwait(false))
                 return StepResult.Progressed;
             if (_clock.Elapsed - _pendingSentAt > PendingInputLimit)
             {
+                // The move may or may not have reached the page. The ticket records that
+                // ambiguity, and the loop stops instead of clicking again on a timeout.
+                if (_inputTicket is { } timedOut)
+                {
+                    _inputTicket = timedOut with
+                    {
+                        Status = JieqiInputTicketStatus.Uncertain,
+                        UncertaintyReason = "输入已发送，页面在限定时间内没有给出棋盘确认",
+                        LastObservationFrameId = _frameId
+                    };
+                    _ticketStore?.Save(_inputTicket);
+                    Log("ticket-uncertain", $"{_inputTicket.Id} {timedOut.Move} 超时未确认，" +
+                        "状态保留为不确定，禁止自动重发");
+                }
                 SetPhase(JieqiPhase.PausedVerification,
                     $"已发送的着法 {_pendingBaseMove} 在 {PendingInputLimit.TotalSeconds:F0} 秒内未得到棋盘确认，" +
                     "已暂停以避免重复点击。\n棋谱已保留。若目标窗口未响应，请点击「重新定位」后继续。");
@@ -1151,6 +1292,30 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var (bX, bY) = ExternalCaptureGeometry.ToWindowPoint(bPixel.X, bPixel.Y,
             verifyObservation.Width, verifyObservation.Height, _target);
         SetPhase(JieqiPhase.InputPending, $"发送着法 {prepared.Move}");
+        // Durability before dispatch: the intent is written BEFORE any mouse event, so a
+        // crash between the write and the click is recovered as "may have reached the page",
+        // never as "nothing was sent". The ticket carries the game generation, so a rebuilt
+        // session can still decide whether this move already happened.
+        var ticket = JieqiInputTicket.NewId(_gameGeneration, _sessionGeneration, ++_ticketSequence);
+        var beforeFen = game.CurrentFen();
+        _inputTicket = new JieqiInputTicket(ticket, _gameGeneration, _sessionGeneration,
+            prepared.Move, beforeFen, null, DateTimeOffset.Now, null, null,
+            JieqiInputTicketStatus.Prepared, SourceAttempted: false, DestinationAttempted: false,
+            _frameId, null, null);
+        _ticketStore?.Save(_inputTicket);
+        Log("ticket-prepared", $"{ticket} {prepared.Move} 事务已建立 " +
+            $"[gameGeneration={_gameGeneration} sessionGeneration={_sessionGeneration}]");
+        // The intent to click the source is durable before the mouse event. After this
+        // write a crash is treated as "may have reached the page".
+        _inputTicket = _inputTicket with
+        {
+            Status = JieqiInputTicketStatus.DispatchStarted,
+            DispatchStartedAt = DateTimeOffset.Now,
+            SourceAttempted = true
+        };
+        _ticketStore?.Save(_inputTicket);
+        Log("ticket-dispatch", $"{ticket} {prepared.Move} 发送意图已持久化 " +
+            $"[gameGeneration={_gameGeneration} sessionGeneration={_sessionGeneration}]");
         // Record the complete coordinate chain: board pixel -> window point -> target
         // rectangle. When a move is silently ignored, the log must show whether the
         // window moved under us between calibration and input, or whether the click
@@ -1169,9 +1334,20 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         catch (ExternalInputBlockedException blocked) when (!blocked.InputStarted &&
             _fullMoveResends < MaximumFullMoveResends)
         {
-            // The platform refused the click before any input began. A whole-move resend
-            // cannot duplicate a partial submission, but only after a fresh frame proves
-            // the board is still exactly the one this decision was made for.
+            // The platform refused the click before any input began. That is reliable
+            // evidence nothing was sent, so the ticket is Rejected — the only state in
+            // which a whole-move resend is safe.
+            if (_inputTicket is { } blockedTicket)
+            {
+                _inputTicket = blockedTicket with
+                {
+                    Status = JieqiInputTicketStatus.Rejected,
+                    UncertaintyReason = $"输入未开始即被拒绝：{blocked.Message}",
+                    LastObservationFrameId = _frameId
+                };
+                _ticketStore?.Save(_inputTicket);
+                Log("ticket-rejected", $"{_inputTicket.Id} {blockedTicket.Move} 输入未开始，允许安全重发");
+            }
             Log("input-blocked", $"{prepared.Move} 输入未开始即被拒绝：{blocked.Message}");
             await Task.Delay(500, ct).ConfigureAwait(false);
             var retryFrame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
@@ -1211,6 +1387,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _pendingFrame = verifyObservation;
         _pendingSentAt = _clock.Elapsed;
         _inputRetry.Submitted(_clock.Elapsed);
+        // The events were accepted by the transport. That is still NOT proof the page took
+        // the move: the ticket stays AwaitingConfirmation until the board proves it. A drag
+        // covers both stages, so both are recorded as attempted.
+        if (_inputTicket is { } sentTicket)
+        {
+            _inputTicket = sentTicket with
+            {
+                Status = JieqiInputTicketStatus.AwaitingConfirmation,
+                SentAt = DateTimeOffset.Now,
+                SourceAttempted = true,
+                DestinationAttempted = true,
+                LastObservationFrameId = _frameId
+            };
+            _ticketStore?.Save(_inputTicket);
+        }
         _changes.Accept();
         // This decision is delivered. The stability tracker is reset so the NEXT move starts
         // a fresh sample pair — no inherited timer from this submission.
@@ -1696,6 +1887,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _gameEpoch, _recoveryEpoch, sha,
             _game.StartFen, _game.Pool.Serialize(), _game.RedToMove, _route, pending, cells,
             LastOcrTrace is not null && _diagnostics?.IsDeep == true ? LastOcrTrace.ToJson() : null,
+            LastOcrTraceStatus ?? "none",
             [.. _fusionTraces], [.. _matcherTraces]);
     }
 
@@ -1717,9 +1909,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 var read = await _glyphTraced(pixels, geometry, displayIndex, trace, ct).ConfigureAwait(false);
                 LastGlyphStats = read.Stats;
                 LastOcrTrace = read.Trace ?? trace;
+                LastOcrTraceStatus = read.Glyph.Text.Length == 0
+                    ? "executed-no-result" : "executed";
                 ct.ThrowIfCancellationRequested();
                 return read.Glyph;
             }
+            LastOcrTraceStatus = _diagnostics?.IsDeep != true ? "not-executed-not-deep"
+                : _glyphTraced is null ? "not-executed-no-traced-reader"
+                : "not-executed";
             if (_glyphDetailed is not null)
             {
                 var read = await _glyphDetailed(pixels, geometry, displayIndex, ct).ConfigureAwait(false);
@@ -1734,6 +1931,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _secondReader = $"单字识别不可用（{ex.Message}）";
+            LastOcrTraceStatus = "executed-failed";
             return new LocalGlyphOcr.Glyph("", 0);
         }
     }
@@ -1782,34 +1980,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (!change.Settled || !selected)
         {
             _inputRetry.Invalidate();
-            // Case C: the whole input was sent but the target shows nothing. Only after
-            // the picture is settled AND an independent read confirms the exact pre-move
-            // board may the whole move be sent once more. With no selection evidence we
-            // must not send just the destination. An unclear picture never resends.
-            if (change.Settled && !selected && _silentMoveResends < MaximumSilentMoveResends &&
-                _clock.Elapsed - _pendingSentAt >= TimeSpan.FromMilliseconds(2500))
-            {
-                var silentRead = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
-                var stillBefore = _tracker!.MatchRecognizedPosition(silentRead, _game, observation,
-                    _pendingBaseMove) is { Recognized: true, Moves.Count: 0 };
-                if (stillBefore)
-                {
-                    _silentMoveResends++;
-                    Log("input-retry-silent", $"{_pendingBaseMove} 网页无响应，原局面已独立确认，整步重发 " +
-                        $"{_silentMoveResends}/{MaximumSilentMoveResends}");
-                    SetPhase(JieqiPhase.InputPending, $"网页未响应，重发着法 {_pendingBaseMove}");
-                    Square.TryParseUci(_pendingBaseMove![2..], out var silentEnd);
-                    var silentFrom = _calibration!.Point(_pendingFrom);
-                    var silentTo = _calibration.Point(silentEnd);
-                    var (fsx, fsy) = ExternalCaptureGeometry.ToWindowPoint(silentFrom.X, silentFrom.Y,
-                        observation.Width, observation.Height, _target!);
-                    var (tsx, tsy) = ExternalCaptureGeometry.ToWindowPoint(silentTo.X, silentTo.Y,
-                        observation.Width, observation.Height, _target!);
-                    await _desktop.MoveAsync(_target!, fsx, fsy, tsx, tsy, ct).ConfigureAwait(false);
-                    _pendingSentAt = _clock.Elapsed;
-                    return true;
-                }
-            }
+            // No automatic resend. Once the input events were sent, the move may already be
+            // on the page; a timeout is not evidence that it was not. The ticket stays
+            // AwaitingConfirmation and the loop waits, then pauses for a human — sending
+            // the whole move again after 2.5 s was a duplicate-click window, and the field
+            // rule is that an unconfirmed input is never re-clicked on a guess.
             return false;
         }
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
@@ -1825,6 +2000,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var (x, y) = ExternalCaptureGeometry.ToWindowPoint(toPixel.X, toPixel.Y,
             observation.Width, observation.Height, _target!);
         _inputRetry.Submitted(_clock.Elapsed, retry: true);
+        // The destination is a SEPARATE click. Record that attempt durably before sending
+        // it, so a restart after this call cannot repeat it as "never sent".
+        if (_inputTicket is { } completionTicket)
+        {
+            _inputTicket = completionTicket with
+            {
+                Status = JieqiInputTicketStatus.DispatchStarted,
+                DestinationAttempted = true,
+                DispatchStartedAt = DateTimeOffset.Now,
+                LastObservationFrameId = _frameId
+            };
+            _ticketStore?.Save(_inputTicket);
+            Log("ticket-destination", $"{_inputTicket.Id} 终点补发意图已持久化 " +
+                $"[retry={_inputRetry.Retries}]");
+        }
         await _desktop.CompleteSelectedMoveAsync(_target!, x, y, x, y, ct).ConfigureAwait(false);
         Log("input-retry", $"{_pendingBaseMove} 终点补发 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
         SetPhase(JieqiPhase.InputPending, $"目标未响应，补发终点 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
@@ -1848,6 +2038,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         if (_pendingBaseMove is not null && line[0] != _pendingBaseMove)
         {
+            _inputTicket = _inputTicket is { } mismatch
+                ? mismatch with
+                {
+                    Status = JieqiInputTicketStatus.Uncertain,
+                    UncertaintyReason = $"待确认着法 {mismatch.Move}，画面先出现了 {line[0]}",
+                    LastObservationFrameId = _frameId
+                }
+                : null;
+            if (_inputTicket is not null) _ticketStore?.Save(_inputTicket);
             SetPhase(JieqiPhase.PausedVerification, "待确认输入期间出现了其他变化，请人工核对棋盘。");
             return StepResult.Paused;
         }
@@ -1906,8 +2105,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = null;
         _prepared = null;
         _pendingBaseMove = null;
+        // The board proved the submitted move (the matched line starts with it). Confirm
+        // the ticket; a later rebuild reads this state instead of re-clicking.
+        if (_inputTicket is { } confirmedTicket)
+        {
+            _inputTicket = confirmedTicket with
+            {
+                Status = JieqiInputTicketStatus.Confirmed,
+                ExpectedFen = game.CurrentFen(),
+                ConfirmationEvidence = $"board={game.CurrentFen()} line={string.Join(" ", tokens)} " +
+                    $"frame={_frameId} read={_readId}",
+                LastObservationFrameId = _frameId
+            };
+            _ticketStore?.Save(_inputTicket);
+            Log("ticket-confirmed", $"{_inputTicket.Id} {confirmedTicket.Move} 已由棋盘确认 " +
+                $"[gameGeneration={_gameGeneration}]");
+        }
         _fullMoveResends = 0;   // each move starts with its own retry budget
-        _silentMoveResends = 0;  // a silent-input resend budget is per move, not per session
         _terminalConfirmed = false;
         _inputRetry.Invalidate();
         LastCommitted = tokens[^1];
