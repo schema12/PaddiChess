@@ -15,6 +15,14 @@ public sealed record ExternalWindow(long Id, int Pid, string Title, double X, do
     public bool SameBounds(ExternalWindow other) => Id == other.Id && Pid == other.Pid &&
         Math.Abs(X - other.X) < 1 && Math.Abs(Y - other.Y) < 1 &&
         Math.Abs(Width - other.Width) < 1 && Math.Abs(Height - other.Height) < 1;
+
+    /// <summary>
+    /// Identity is independent of geometry. A window keeps the same target even when Windows
+    /// reports a slightly different rectangle (DWM invisible borders / DPI rounding), so this
+    /// is the check that decides "still the same window" before re-projecting input
+    /// coordinates. Never use SameBounds for that decision.
+    /// </summary>
+    public bool SameIdentity(ExternalWindow other) => Id == other.Id && Pid == other.Pid;
 }
 public sealed record CapturedPixels(int Width, int Height, int RowBytes, byte[] Bgra)
 {

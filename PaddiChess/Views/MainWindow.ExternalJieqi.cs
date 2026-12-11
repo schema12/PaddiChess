@@ -369,12 +369,16 @@ public partial class MainWindow
         if (session is null) return;
         var confirmed = JieqiPage.ConfirmedIdentities;
         if (confirmed.Count == 0) { JieqiNotice("还没有确认任何棋子。"); return; }
-        var reason = session.ApplyManualIdentities(confirmed);
+        // The identity is bound to the historical move; the current web board is then
+        // re-captured and synchronized. The loop must NOT be restarted until that is done.
+        JieqiPage.SetNotice("历史暗子身份已确认，正在同步网页当前局面…");
+        var reason = await session.ApplyManualIdentitiesAsync(confirmed,
+            _externalPermissionLifetime.Token).ConfigureAwait(true);
         RefreshJieqiPage();
         if (reason is null)
         {
             JieqiPage.HideCandidates();
-            JieqiNotice("已应用人工确认，正在恢复接管…");
+            JieqiNotice("网页当前局面已同步，正在恢复接管…");
             await StartJieqiAsync().ConfigureAwait(true);
         }
         else JieqiNotice(reason);
@@ -759,6 +763,41 @@ public partial class MainWindow
         var target = chosen ?? JieqiPage.SelectedWindow ?? ExternalWindowBox.SelectedItem as ExternalWindow;
         if (target is null) { JieqiNotice("先选择要接管的窗口。"); return; }
         if (_externalDesktop is null) return;
+        // A re-locate must never reuse a stale ExternalWindow snapshot. Re-enumerate and
+        // resolve by STABLE IDENTITY (HWND+PID); the rectangle is refreshed from the live
+        // window. If the window is gone or replaced, keep the identity for a retry and
+        // surface a precise error instead of clicking the wrong target.
+        if (chosen is not null || !string.IsNullOrEmpty(continueFrom?.MoveTokens))
+        {
+            try
+            {
+                var live = await _externalDesktop.ListAsync(_externalPermissionLifetime.Token).ConfigureAwait(true);
+                var refreshed = live.FirstOrDefault(w => w.SameIdentity(target));
+                if (refreshed is not null)
+                {
+                    _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "relocate-window",
+                        $"chosen={target.Id}/{target.Pid} @{target.X:F0},{target.Y:F0} {target.Width:F0}x{target.Height:F0} " +
+                        $"refreshed={refreshed.Id}/{refreshed.Pid} @{refreshed.X:F0},{refreshed.Y:F0} " +
+                        $"{refreshed.Width:F0}x{refreshed.Height:F0} " +
+                        $"geometryDrift={Math.Abs(target.X - refreshed.X):F0},{Math.Abs(target.Y - refreshed.Y):F0}," +
+                        $"{Math.Abs(target.Width - refreshed.Width):F0},{Math.Abs(target.Height - refreshed.Height):F0}",
+                        0, "", null, "relocate-window"));
+                    JieqiPage.SetWindowChoices(live, refreshed.Id);
+                    target = refreshed;
+                }
+                else
+                {
+                    JieqiNotice($"[揭棋] 目标窗口已关闭或被替换（原 {target.Id}/{target.Pid}）。" +
+                        "请刷新窗口列表后重新选择。");
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                JieqiNotice($"[揭棋] 无法刷新目标窗口描述：{ex.Message}");
+                return;
+            }
+        }
         // A session that was disposed earlier (app restart, crash recovery) left its logical
         // baseline on disk; a live one was already captured above.
         baseline ??= LoadJieqiBaseline(target.Id);
