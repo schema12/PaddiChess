@@ -19,4 +19,24 @@ public static class JieqiOrientationPolicy
     public static bool Reuse(JieqiOrientationMemory? memory, long windowId, int pid,
         bool sameGame) =>
         memory is not null && memory.WindowId == windowId && memory.Pid == pid && sameGame;
+
+    /// <summary>Structural orientation check: black general in the top three ranks, red
+    /// king in the bottom three, exactly one of each. A single direction that satisfies
+    /// this is not yet proof (a mirrored board can still read plausibly), so re-location
+    /// scores it together with read quality and continuity.</summary>
+    public static bool HasCanonicalKings(char[,] board)
+    {
+        var blackKingRow = -1;
+        var redKingRow = -1;
+        var blackKings = 0;
+        var redKings = 0;
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+        {
+            if (board[r, f] == 'k') { blackKingRow = r; blackKings++; }
+            if (board[r, f] == 'K') { redKingRow = r; redKings++; }
+        }
+        return blackKings == 1 && redKings == 1 &&
+            blackKingRow is >= 0 and <= 2 && redKingRow is >= 7 and <= 9;
+    }
 }

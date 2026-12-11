@@ -79,6 +79,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private IdentityAnswer? _identityAnswer;
     private string? _diagnosis;
     private Unresolved? _unresolved;
+    /// <summary>Evidence frozen at the frame where the unresolved cells were first seen.
+    /// BeginFrameEvidence clears the live traces each frame; this snapshot is what lets a
+    /// confirmation seconds later still point at the screenshot and model output that
+    /// raised the question.</summary>
+    private JieqiRevealEvidence? _revealEvidence;
     /// <summary>Why the second reader could not run, when it could not: it is an optional
     /// opinion whose model may be missing from the installation.</summary>
     private string? _secondReader;
@@ -364,35 +369,52 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             }
             else captureError = "无可用截图帧（异常发生在截图之前）";
 
+            // Files in this list are EXACTLY the files this call writes. The old manifest
+            // promised trace files that the diagnostic level gated off, so a 124804 bundle
+            // listed 6 files and contained 3 — impossible to tell a missing trace from a
+            // missing capture.
+            var files = new List<string> { "manifest.json", "model-output.json" };
+            if (capture is not null) files.Add(capture);
+            if (exception is not null) files.Add("exception.txt");
+            var ocrWritten = LastOcrTrace is not null && d.IsDeep;
+            if (ocrWritten) files.Add("ocr-raw-trace.json");
+            var fusionWritten = d.IsDetailedOrDeep && _fusionTraces.Count > 0;
+            if (fusionWritten) files.Add("fusion-trace.json");
+            var matcherWritten = d.IsDetailedOrDeep && _matcherTraces.Count > 0;
+            if (matcherWritten) files.Add("matcher-trace.json");
+            if (_revealEvidence is not null) files.Add("reveal-evidence.json");
+
             var manifest = new
             {
                 d.Run.RunId, DiagnosticId = id, Time = DateTimeOffset.Now.ToString("O"),
                 InterruptionType = phase, Phase = Phase.ToString(), Reason = reason,
                 d.Run.AppVersion, d.Run.ModelSha256,
                 GameEpoch = _gameEpoch, RecoveryEpoch = _recoveryEpoch,
-                FrameId = _frameId, ReadId = _readId,
+                FrameId = _frameId, ReadId = _readId, MoveStepId = _moveStepId,
                 EvidenceChain = $"session={d.Run.RunId} gameEpoch={_gameEpoch} recoveryEpoch={_recoveryEpoch} " +
-                    $"frame={_frameId} read={_readId} -> OCR -> Fusion -> Matcher -> position",
+                    $"frame={_frameId} read={_readId} moveStep={_moveStepId} -> OCR -> Fusion -> Matcher -> position",
                 Ply = _game.TotalPly, CurrentFen = _game.CurrentFen(), StartFen = _game.StartFen,
                 MoveTokens = _game.UciMoveList, RedToMove = _game.RedToMove, ControllerRed = _controllerRed,
                 Calibration = _calibration, Window = frame?.Window,
                 Screenshot = capture, ScreenshotError = captureError,
                 LastOcrCell = LastOcrTrace?.Cell,
-                Files = new[] { "manifest.json", "model-output.json", "ocr-raw-trace.json", "fusion-trace.json", "matcher-trace.json", "exception.txt" }
+                Files = files.ToArray()
             };
             await d.WriteJsonAsync($"diagnostics/{id}/manifest.json", manifest).ConfigureAwait(false);
             if (exception is not null)
                 await d.WriteTextAsync($"diagnostics/{id}/exception.txt",
                     $"{exception.GetType().FullName}\nHResult={exception.HResult}\nMessage={exception.Message}\n" +
                     $"Inner={exception.InnerException}\nStackTrace={exception.StackTrace}\n\n{exception}").ConfigureAwait(false);
-            if (LastOcrTrace is not null && d.IsDeep)
-                await d.WriteJsonAsync($"diagnostics/{id}/ocr-raw-trace.json", LastOcrTrace.ToJson()).ConfigureAwait(false);
-            if (d.IsDetailedOrDeep && _fusionTraces.Count > 0)
+            if (ocrWritten)
+                await d.WriteJsonAsync($"diagnostics/{id}/ocr-raw-trace.json", LastOcrTrace!.ToJson()).ConfigureAwait(false);
+            if (fusionWritten)
                 await d.WriteJsonAsync($"diagnostics/{id}/fusion-trace.json",
                     new { Cells = _fusionTraces.ToArray() }).ConfigureAwait(false);
-            if (d.IsDetailedOrDeep && _matcherTraces.Count > 0)
+            if (matcherWritten)
                 await d.WriteJsonAsync($"diagnostics/{id}/matcher-trace.json",
                     new { Plans = _matcherTraces.ToArray() }).ConfigureAwait(false);
+            if (_revealEvidence is { } reveal)
+                await d.WriteJsonAsync($"diagnostics/{id}/reveal-evidence.json", reveal).ConfigureAwait(false);
             await d.WriteJsonAsync($"diagnostics/{id}/model-output.json", new
             {
                 _game.StartFen, CurrentFen = _game.CurrentFen(),
@@ -445,6 +467,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         LastOcrTrace = null;
         _frameEvidenceFields.Clear();
     }
+
+    /// <summary>Pauses the takeover on an external verification failure without touching
+    /// the confirmed line. Used by re-location when neither board direction can be proven:
+    /// the old session must stay bound with its correction/retry entries usable.</summary>
+    public void PauseForVerification(string status) => SetPhase(JieqiPhase.PausedVerification, status);
 
     private void SetPhase(JieqiPhase phase, string status)
     {
@@ -1633,6 +1660,43 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _route, cellEvidence, pending,
             _game.StartFen, _game.Pool.Serialize(), _game.RedToMove,
             _frameId, _readId, _moveStepId);
+        _revealEvidence = BuildRevealEvidence(read, cellEvidence, pending);
+    }
+
+    /// <summary>Freezes the identity chain for one frame. Model Top-5, OCR and the live
+    /// fusion/matcher traces are copied now because the next BeginFrameEvidence clears them.
+    /// </summary>
+    private JieqiRevealEvidence BuildRevealEvidence(JieqiRead read,
+        IReadOnlyList<UnresolvedCellEvidence> cellEvidence, string? pending)
+    {
+        var distribution = read.ClassProbabilities;
+        var board = read.ToBoard();
+        var cells = cellEvidence.Select(item =>
+        {
+            var index = item.Cell.Rank * 9 + item.Cell.File;
+            var top = new List<KeyValuePair<char, double>>();
+            if (distribution is not null && index >= 0 && index < distribution.Count &&
+                distribution[index] is { } probabilities)
+            {
+                for (var i = 0; i < probabilities.Length && i < JieqiBoardClassifierWeb16.Classes.Length; i++)
+                    top.Add(new KeyValuePair<char, double>(JieqiBoardClassifierWeb16.Classes[i], probabilities[i]));
+                top = top.OrderByDescending(p => p.Value).Take(5).ToList();
+            }
+            var fusion = _fusionTraces.FirstOrDefault(t => t.Cell == item.Cell.Uci);
+            var piece = board[item.Cell.Rank, item.Cell.File];
+            return new JieqiRevealCellEvidence(item.Cell,
+                piece == '\0' ? "." : piece.ToString(),
+                item.OcrText, item.OcrConfidence, item.Note, top,
+                fusion?.FinalDecision, fusion?.FusedScore ?? 0, fusion?.PoolReason);
+        }).ToArray();
+        var sha = _lastFrame is { Png.Length: > 0 } frame
+            ? JieqiRevealEvidence.Sha256Of(frame.Png) : "";
+        return new JieqiRevealEvidence(
+            _diagnostics?.Run.RunId ?? "", _frameId, _readId, _moveStepId,
+            _gameEpoch, _recoveryEpoch, sha,
+            _game.StartFen, _game.Pool.Serialize(), _game.RedToMove, _route, pending, cells,
+            LastOcrTrace is not null && _diagnostics?.IsDeep == true ? LastOcrTrace.ToJson() : null,
+            [.. _fusionTraces], [.. _matcherTraces]);
     }
 
     /// <summary>
