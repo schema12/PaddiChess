@@ -32,7 +32,7 @@ public class JieqiReliabilityResearchTests
             [new JieqiRevealCellEvidence(square, "x", "车", .93, null,
                 [new KeyValuePair<char, double>('r', .95), new KeyValuePair<char, double>('x', .03)],
                 "r", .91, "pool-accepted")],
-            null, [], []);
+            null, "executed", [], []);
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(evidence));
         Assert.Equal(7, doc.RootElement.GetProperty("FrameId").GetInt32());
         Assert.Equal(12, doc.RootElement.GetProperty("ReadId").GetInt32());

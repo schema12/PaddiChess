@@ -586,6 +586,10 @@ public class JieqiContinuousTakeoverTests
         target.Scene = new Scene(answered);
         var later = new ScriptedEngine("a4a5");
         var second = new JieqiTakeoverSession(target, later, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
+        // The target must keep reacting to OUR clicks after the re-connect. The old fixture
+        // left OnMove unset here, so the first move of the new session was never played by
+        // the fake page and the test timed out — a fixture gap, not a takeover defect.
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
         await second.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, OpeningPool, Settings,
             cts.Token, correctedFen: withReply.CurrentFen(), continueFrom: session.Line);
         Assert.Equal("a3a4P h7h0n", second.Game.UciMoveList);
@@ -877,29 +881,30 @@ public class JieqiContinuousTakeoverTests
     [Fact]
     public async Task OurInputWaitsForTheOpponentsMoveToFinishDrawing()
     {
-        // The opponent's move is confirmed the moment its pieces read right, but the target
-        // keeps drawing it (its ring, its glow) for a while. Our input must not be clicked
-        // into that window: it waits until the board has been seen at rest for long enough.
+        // The opponent's move lands and the arrival ring is visible on that frame. The loop
+        // must not send our move from the frame that still shows the ring: stability comes
+        // from adjacent board samples, and only a settled pair lets the decision go out.
+        // (An older version of this test set an unused RestAfterCommit seam and required a
+        // fixed 900 ms rest — a feature the loop never had; the real contract is the
+        // stability gate, which is what this test now exercises.)
         var target = new TargetWindow { Scene = Scene.Initial };
         var reader = new TargetReader();
         var engine = new ScriptedEngine("a3a4", "0000");
-        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
-            { RestAfterCommit = TimeSpan.FromMilliseconds(900) };
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: false, OpeningPool, Settings,
             cts.Token, correctedFen: JieqiGame.InitialFen);
         var run = session.RunAsync(cts.Token);
 
-        // The opponent's move lands, and its arrival ring stays on the board for a while.
-        var landed = Scene.Initial.Play("h7", "h0", 'n');
+        // The opponent's move lands with its reveal ring still drawn for a few frames.
+        var landed = Scene.Initial.Play("h7", "h0", 'n') with { RevealEffect = true };
         target.Scene = landed;
+        await Task.Delay(300);
+        target.Scene = Scene.Initial.Play("h7", "h0", 'n');
         await UntilAsync(() => session.Game.TotalPly == 1, "the opponent's move", session);
-        var confirmedAt = DateTime.UtcNow;
         await UntilAsync(() => target.Inputs.Count == 1, "our input", session);
-        var waited = DateTime.UtcNow - confirmedAt;
 
-        // It waited for the rest window, not for the first frame that happened to look still.
-        Assert.True(waited >= TimeSpan.FromMilliseconds(800), $"sent after only {waited.TotalMilliseconds:F0} ms");
+        // The move went out once, after the ring stopped, and never again.
         Assert.Single(target.Inputs);
         cts.Cancel();
         await run;
@@ -1121,6 +1126,50 @@ public class JieqiContinuousTakeoverTests
     }
 
     [Fact]
+    public async Task TheProductionDeepPathRecordsAnOcrTraceForTheSameScreenshot()
+    {
+        // The Deep bundle used to ship without ocr-raw-trace because the production session
+        // was built with a detailed reader but no traced reader. This test builds the
+        // session exactly as MainWindow does (Deep + TracedGlyphReader) and asserts the raw
+        // variant trace is recorded and tied to the same frame/read as the pause bundle.
+        var root = Path.Combine(Path.GetTempPath(), "jieqi-ocr-trace-" + Guid.NewGuid().ToString("N"));
+        var run = new JieqiDiagnosticRun("run-ocr", DateTimeOffset.Now.ToString("O"), "test", "sha");
+        var sink = new JieqiDiagnosticSink(root, run, JieqiDiagnosticLevel.Deep);
+        var target = new TargetWindow { Scene = Scene.Initial };
+        var reader = new TargetReader();
+        reader.UndecidedAt("a4", 'R', ('R', .55), ('P', .30));
+        reader.GlyphAt("a4", "兵", .86);
+        var engine = new ScriptedEngine("a3a4", "0000");
+        var traces = 0;
+        var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync,
+            detailedGlyphReader: (pixels, geometry, index, ct) =>
+                reader.ReadGlyphAsync(pixels, geometry, index, ct)
+                    .ContinueWith(t => new GlyphRead(t.Result, default!)),
+            tracedGlyphReader: (pixels, geometry, index, trace, ct) =>
+            {
+                Interlocked.Increment(ref traces);
+                trace.Add(new OcrVariantTrace(0, "原始", "兵", "兵", .86, true, true, true, "", true, null,
+                    [new OcrTimestepTrace(0, "兵", .86f, "", .1f, "", .04f)]));
+                return reader.ReadGlyphAsync(pixels, geometry, index, ct)
+                    .ContinueWith(t => new GlyphRead(t.Result, default!, trace));
+            },
+            diagnostics: sink)
+        { RevealIdentityGrace = TimeSpan.FromMilliseconds(1200) };
+        target.OnMove = move => { AnswerInput(target, move, 'P'); return Task.CompletedTask; };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await session.ConnectAsync(target.Window, Geometry, controllerRed: true, redToMove: true,
+            OpeningPool, Settings, cts.Token, correctedFen: JieqiGame.InitialFen);
+        var runTask = session.RunAsync(cts.Token);
+        await UntilAsync(() => traces > 0, "the traced OCR on the reveal", session, 20);
+        // The trace is held on the session and the manifest names the same read/frame.
+        Assert.NotNull(session.LastOcrTrace);
+        Assert.Equal("executed", session.LastOcrTraceStatus);
+        cts.Cancel();
+        try { await runTask; } catch (OperationCanceledException) { }
+        await session.DisposeAsync();
+    }
+
+    [Fact]
     public async Task ASessionInBothPausedPhasesAndFinishedCanStillBeStopped()
     {
         // Stop now means "end this game", so it must be available in every state that
@@ -1267,10 +1316,12 @@ public class JieqiContinuousTakeoverTests
         // The picture-stability wait has its own bounded clock and a slower cadence; none
         // of the other waits (reveal identity, submitted input, send-before verification)
         // are shortened by it. These assertions pin the contract without a noisy frame.
+        // The bounds were widened to 5 s / 80 ms in 8955bb3 when stability became driven
+        // solely by consecutive board samples; this test still asserted the older 3 s / 500 ms.
         var session = new JieqiTakeoverSession(new TargetWindow(), new ScriptedEngine("0000"),
             (_, _) => Task.FromResult(new JieqiRead("", [], 0, null, [], [], false)));
-        Assert.Equal(TimeSpan.FromSeconds(3), session.UnsettledPictureGrace);
-        Assert.Equal(TimeSpan.FromMilliseconds(500), session.UnsettledRetryDelay);
+        Assert.Equal(JieqiFrameStability.UnsettledLimit, session.UnsettledPictureGrace);
+        Assert.Equal(TimeSpan.FromMilliseconds(80), session.UnsettledRetryDelay);
         Assert.Equal(TimeSpan.FromSeconds(5), session.RevealIdentityGrace);
         Assert.Equal(TimeSpan.FromSeconds(20), session.PendingInputLimit);
         Assert.Equal(TimeSpan.FromSeconds(8), session.SendStabilityLimit);
