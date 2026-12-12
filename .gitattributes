@@ -1,3 +1,7 @@
 # These are verbatim upstream documents with recorded byte-level SHA-256.
 # Windows core.autocrlf must not rewrite their original line endings.
 PaddiChess/Packaging/ThirdParty/** -text
+
+# Research tools whose SHA256 is recorded (tools/jieqi-piece14/r2/README.md).
+# Keep them byte-for-byte on every checkout; core.autocrlf must not rewrite them.
+tools/jieqi-piece14/r2/** text eol=lf

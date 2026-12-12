@@ -1,0 +1,13 @@
+# Round-2 Colab dependencies. The full environment of the round-1 runtime (December 2026) is
+# recorded in jieqi_piece14/exp_r1/record/environment/pip_freeze.txt on Google Drive.
+#
+# Colab already ships torch, torchvision and numpy. Do NOT reinstall them here: the round-1
+# model was trained with torch 2.14.1+cu130 / torchvision 0.29.1+cu130 / numpy 2.4.6.
+# The lines below only add what Colab lacked in round 1. They are pinned to the versions
+# the round-1 runtime ended up with after installation.
+#
+# onnxscript is required by torch.onnx.export in torch 2.14. It was missing from the v2
+# bundle's requirements and the first round-1 export failed on it.
+onnxscript==0.7.2
+onnx==1.23.2
+onnxruntime==1.32.0
