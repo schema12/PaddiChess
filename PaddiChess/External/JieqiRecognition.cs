@@ -164,7 +164,7 @@ public static class JieqiBoardClassifier
             1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(0).Min(), problem,
             darks.OrderBy(s => s.Rank * 9 + s.File).ToArray(), prediction.Confidence,
             prediction.RedAtTop, rejectedDarks.OrderBy(s => s.Rank * 9 + s.File).ToArray())
-        { ClassProbabilities = prediction.AllProbabilities };
+        { ClassProbabilities = prediction.AllProbabilities, Margins = prediction.Margins };
     }
 
     /// <summary>Maps a raw model prediction onto a jieqi board with dark-piece routing.</summary>
@@ -308,6 +308,21 @@ public static class JieqiBoardClassifier
     }
 }
 
+/// <summary>
+/// Why one cell's identity may be trusted, and by whom it was established. A whole-board
+/// model's Top-1 is NOT an approval: the 20261211-224235 run recorded <c>i3i4N</c> because a
+/// confident Web16 read of a red rook was written straight into the trusted position. Only a
+/// second, independent source — the per-cell glyph OCR fused with the model, or the player —
+/// may approve the identity a face-down piece turns up with.
+/// </summary>
+public sealed record JieqiRevealApproval(char Identity, string Source, string? Evidence)
+{
+    /// <summary>Independent glyph OCR, fused with the whole-board distribution.</summary>
+    public const string OcrFusion = "ocr-fusion";
+    /// <summary>The player named the piece in the correction panel.</summary>
+    public const string Manual = "manual";
+}
+
 /// <summary>A jieqi-aware full-board read: board field with X/x darks, uncertain squares
 /// awaiting confirmation, dark squares found this read, and per-cell confidences.</summary>
 public sealed record JieqiRead(
@@ -331,16 +346,36 @@ public sealed record JieqiRead(
     /// </summary>
     public IReadOnlyList<double[]>? ClassProbabilities { get; init; }
 
-    /// <summary>The same read with one cell replaced by an independently confirmed
-    /// identity, which is no longer undecided.</summary>
-    public JieqiRead WithPiece(Square square, char piece)
+    /// <summary>Top-1 minus Top-2 softmax probability per cell, when the reader kept it.
+    /// A near tie is not evidence of a piece, and a large margin is not proof either: the
+    /// margin only raises or lowers how much review a cell gets.</summary>
+    public double[]? Margins { get; init; }
+
+    /// <summary>Identities an independent source established on this frame, by square.
+    /// Absent means "the model named it and nobody else has looked", which is exactly the
+    /// state a face-down arrival must not be trusted in.</summary>
+    public IReadOnlyDictionary<Square, JieqiRevealApproval>? Approvals { get; init; }
+
+    /// <summary>The approval for one cell, or null when only the whole-board model has
+    /// named it.</summary>
+    public JieqiRevealApproval? ApprovalFor(Square square) =>
+        Approvals is not null && Approvals.TryGetValue(square, out var approval) ? approval : null;
+
+    /// <summary>The same read with one cell replaced by an identity an independent source
+    /// established. <paramref name="source"/> is recorded, never inferred, so a diagnostic
+    /// bundle can answer "who let this piece into the position".</summary>
+    public JieqiRead WithPiece(Square square, char piece, string source, string? evidence = null)
     {
         var board = ToBoard();
         board[square.Rank, square.File] = piece;
+        var approvals = Approvals is null
+            ? new Dictionary<Square, JieqiRevealApproval>()
+            : new Dictionary<Square, JieqiRevealApproval>(Approvals);
+        approvals[square] = new JieqiRevealApproval(piece, source, evidence);
         return new JieqiRead(JieqiBoardClassifier.BoardFen(board),
             Uncertain.Where(s => s.Rank != square.Rank || s.File != square.File).ToArray(),
             Error, JieqiBoardClassifier.ValidateBoard(board), Darks, Confidence, RedAtTop, RejectedDarks)
-        { ClassProbabilities = ClassProbabilities };
+        { ClassProbabilities = ClassProbabilities, Margins = Margins, Approvals = approvals };
     }
 
     public char[,] ToBoard()

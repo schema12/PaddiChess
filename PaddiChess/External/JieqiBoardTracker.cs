@@ -45,6 +45,20 @@ public sealed record JieqiUnresolvedPlan(
     IReadOnlyList<Square> NeedsEvidence);
 
 /// <summary>
+/// The send-before identity gate's verdict for the one piece the engine is about to move.
+/// <see cref="Allowed"/> false means no mouse input may be produced and no ticket may enter
+/// <c>DispatchStarted</c>.
+/// </summary>
+public sealed record JieqiSendPreflight(bool Allowed, string Mover, string TrustedIdentity,
+    string ScreenIdentity, string? OcrText, double OcrConfidence, string Verdict, string? Conflict)
+{
+    /// <summary>One line for the manifest and the JSONL log.</summary>
+    public string Describe => $"mover={Mover} trusted={TrustedIdentity} screen={ScreenIdentity}" +
+        $" ocr={(string.IsNullOrEmpty(OcrText) ? "-" : OcrText)} {OcrConfidence:P0} verdict={Verdict}" +
+        (Conflict is null ? "" : $" conflict={Conflict}");
+}
+
+/// <summary>
 /// Jieqi counterpart of <see cref="ExternalBoardTracker"/>: learns the confirmed board's
 /// pixel samples, scores new frames against legal successors of the player-known
 /// <see cref="JieqiGame"/>, and resolves a matched move's revealed identity from a full
@@ -53,6 +67,13 @@ public sealed record JieqiUnresolvedPlan(
 /// candidate can predict, so it is scored structurally — vacated source, occupied or
 /// changed target, rest of the board unchanged — and what it turned up with comes only
 /// from the read. The committed token carries that identity; pixels never supply it.
+/// <para>
+/// A whole-board model's confident Top-1 is NOT sufficient evidence for the identity a
+/// face-down piece turns up with: the 20261211-224235 run recorded <c>i3i4N</c> on a red
+/// rook that way, computed on the wrong position, and the page ignored the move. Every
+/// reveal must therefore carry an approval from <see cref="JieqiRead.Approvals"/> — the
+/// per-cell glyph OCR fused with the model, or the player. See <see cref="RevealCells"/>.
+/// </para>
 /// </summary>
 public sealed class JieqiBoardTracker
 {
@@ -274,13 +295,17 @@ public sealed class JieqiBoardTracker
     /// never filled from the rules, and no piece count or vanished-piece shortcut decides
     /// whether a move happened.
     /// </summary>
+    /// <param name="requireRevealApproval">Whether a face-down arrival must be approved by an
+    /// independent source. Production always does; it is false only for recovery paths that
+    /// reconcile a board the PLAYER already confirmed (the correction window), where the human
+    /// is the independent source and no glyph read exists for that historical frame.</param>
     public JieqiPositionMatch MatchRecognizedPosition(JieqiRead observed, JieqiGame game,
-        BoardObservation? frame = null, string? pendingBaseMove = null, Square? startFilter = null)
+        BoardObservation? frame = null, string? pendingBaseMove = null, Square? startFilter = null,
+        bool requireRevealApproval = true)
     {
         var raw = observed.BoardFen;
         var (board, changed) = Reconcile(observed, game, frame);
         var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
-
         string Diag(string outcome, int candidateCount = 0) =>
             $"confirmedFen={game.CurrentFen()} | readFen={raw} " +
             $"| reconcileFen={JieqiBoardClassifier.BoardFen(board)} | changedCells={changed.Count} " +
@@ -298,8 +323,23 @@ public sealed class JieqiBoardTracker
         var lines = ResolveLines(game, Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter), board,
             out var singlePly, undecided);
         if (lines.Count == 1 && undecided.All(cell => ExplainedByRules(game, lines[0], cell)))
-            return new(true, lines[0], observed.Error, "已按棋子身份核验合法揭棋变化")
-            { Diagnostics = Diag("matched", singlePly) };
+        {
+            // The same rule as the locked route, for the path that enumerates candidates: a
+            // face-down arrival's identity is never taken from the whole-board model alone,
+            // however confident it is. Without an independent approval the line stays open.
+            var reveals = requireRevealApproval
+                ? UnapprovedReveals(observed, game, lines[0])
+                : [];
+            if (reveals.Count == 0)
+                return new(true, lines[0], observed.Error, "已按棋子身份核验合法揭棋变化")
+                { Diagnostics = Diag("matched", singlePly) };
+            return new(false, [], observed.Error,
+                $"发生变化格的身份尚不能确定：{Describe(reveals)}")
+            {
+                Diagnostics = Diag("reveal-unapproved", singlePly),
+                Failure = JieqiMatchFailure.UnresolvedPieceIdentity, Unresolved = reveals
+            };
+        }
 
         // CLASSIFY BEFORE BLAMING AN UNRESOLVED CELL. With zero legal successors the real
         // cause is usually that the saved position is no longer the current one's ancestor
@@ -344,10 +384,60 @@ public sealed class JieqiBoardTracker
     }
 
     /// <summary>
+    /// The squares whose identity exists ONLY on the screen: the arrival of a face-down mover
+    /// along this line, with the side the moving piece had. A whole-board model naming one of
+    /// them is a guess, not evidence, so these are the cells that must be independently
+    /// approved before the line is adopted. The reveal value is read from
+    /// <paramref name="board"/>, exactly as the matcher reads it, because a face-down move
+    /// cannot be replayed without one.
+    /// </summary>
+    public static IReadOnlyDictionary<Square, bool> RevealSides(JieqiGame game,
+        IReadOnlyList<JieqiMove> line, char[,] board)
+    {
+        var sides = new Dictionary<Square, bool>();
+        var replay = ReplayOf(game);
+        foreach (var move in line)
+        {
+            if (!move.From.IsValid || !move.To.IsValid) break;
+            var mover = replay.Board[move.From.Rank, move.From.File];
+            var dark = JieqiGame.IsDark(mover);
+            var arriving = board[move.To.Rank, move.To.File];
+            char? reveal = move.RevealedIdentity != '\0' ? move.RevealedIdentity
+                : dark && arriving != '\0' && !JieqiGame.IsDark(arriving) ? arriving : null;
+            if (dark) sides[move.To] = JieqiGame.IsRed(mover);
+            if (!replay.TryMove(move.From, move.To, reveal,
+                    move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out _)) break;
+        }
+        return sides;
+    }
+
+    /// <summary>The reveal squares of one line.</summary>
+    public static IReadOnlyList<Square> RevealCells(JieqiGame game, IReadOnlyList<JieqiMove> line,
+        char[,] board) => RevealSides(game, line, board).Keys.ToArray();
+
+    /// <summary>Whether an independent source approved exactly what the board shows on that
+    /// square on this frame. A model Top-1 never appears here.</summary>
+    public static bool IsApproved(JieqiRead read, Square square)
+    {
+        var approval = read.ApprovalFor(square);
+        if (approval is null) return false;
+        return approval.Identity == read.ToBoard()[square.Rank, square.File];
+    }
+
+    /// <summary>The reveal cells of one line that no independent source has approved.</summary>
+    public static IReadOnlyList<Square> UnapprovedReveals(JieqiRead read, JieqiGame game,
+        IReadOnlyList<JieqiMove> line) =>
+        RevealCells(game, line, read.ToBoard()).Where(cell => !IsApproved(read, cell)).ToArray();
+
+    /// <summary>
     /// The legal lines that lead from the line's final position to <paramref name="board"/>:
     /// one move, or a move and the reply to it. Used when a correction continues a recorded
     /// game, so the reply the screen showed while the unreadable move was waited for is part
     /// of what is continued. Empty when the board is not a successor of the line.
+    /// <para>No approval is required here: this answers "is the board a legal successor",
+    /// which is a question about geometry and history. It is used by recovery and by the
+    /// correction window, where the player confirmed the board; adopting an identity into the
+    /// trusted position is a separate question answered in <see cref="MatchRecognizedPosition"/>.</para>
     /// </summary>
     public static IReadOnlyList<JieqiMove[]> LinesTo(JieqiGame game, char[,] board) =>
         ResolveLines(game, EnumerateCandidates(game, null, withPairs: true), board, out _);
@@ -365,7 +455,7 @@ public sealed class JieqiBoardTracker
     /// </para>
     /// </summary>
     public JieqiPositionMatch MatchLockedRoute(JieqiRead observed, JieqiGame game,
-        JieqiRouteLock route, BoardObservation? frame = null)
+        JieqiRouteLock route, BoardObservation? frame = null, bool requireRevealApproval = true)
     {
         var raw = observed.BoardFen;
         var (board, changed) = Reconcile(observed, game, frame);
@@ -428,6 +518,21 @@ public sealed class JieqiBoardTracker
         // A face-down mover: the route is already decided, so only the reveal is open.
         var arrival = board[to.Rank, to.File];
         var arrivalUncertain = observed.Uncertain.Any(s => s == to);
+        // The identity of a revealed arrival is the ONE thing the whole-board model cannot be
+        // trusted with, however confident it is. The 224235 field run wrote a red rook down as
+        // "N" from a single 90%-style top-1 and then computed on it; the page refused the move.
+        // So a confident read is no longer enough: an independent source must have approved
+        // exactly this identity on this frame. Without it the route stays open (the caller
+        // asks the glyph OCR about this cell) and never becomes a committed move.
+        if (!arrivalUncertain && requireRevealApproval && !IsApproved(observed, to))
+        {
+            var approval = observed.ApprovalFor(to);
+            var why = approval is null
+                ? $"落点 {to.Uci} 的模型首选 {arrival} 没有独立复核"
+                : $"落点 {to.Uci} 的独立复核是 {approval.Identity}，与画面 {arrival} 不符";
+            return new(false, [], observed.Error, $"锁定路线 {route.Move} 的翻开身份尚不能确定（{why}）")
+                { Diagnostics = Diag("reveal-unapproved"), Unresolved = unresolved.Contains(to) ? unresolved : [.. unresolved, to] };
+        }
         if (arrivalUncertain)
         {
             var pending = unresolved.Contains(to) ? unresolved : [.. unresolved, to];
@@ -588,30 +693,82 @@ public sealed class JieqiBoardTracker
     /// square from suppressing every other cell's evidence: it is the source that is empty
     /// after any legal move, not a piece that needs an identity. Every plan still has to
     /// pass the full unique-legal-successor check once the evidence cells are written back.
+    /// <para>A face-down arrival needs that evidence even when the model was confident about
+    /// it: a confident wrong Top-1 is exactly how the 224235 run recorded a rook as a horse.
+    /// </para>
     /// </summary>
     public IReadOnlyList<JieqiUnresolvedPlan> PlanUnresolved(JieqiRead observed, JieqiGame game,
         BoardObservation? frame = null, string? pendingBaseMove = null, Square? startFilter = null)
     {
-        var (_, changed) = Reconcile(observed, game, frame);
+        var (board, changed) = Reconcile(observed, game, frame);
         var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
-        if (unresolved.Length == 0) return [];
-
-        var lines = Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter)
-            .Where(m => m.Length == 1)
-            .Select(m => new[] { new JieqiMove(m[0].From, m[0].To) })
-            .ToArray();
-        if (lines.Length == 0) return [];
-
-        // Every line is planned INDEPENDENTLY. A revealed mover's arrival is fixed by the
-        // rules for that line only; it must never excuse another line from supplying the
-        // evidence its own (face-down) arrival needs. This is the 015136 failure: f7e8
-        // (face-up) explained e8, so f9e8 (face-down) was never asked for an identity and
-        // the whole read paused with candidates=0.
-        var plans = new List<JieqiUnresolvedPlan>(lines.Length);
-        foreach (var line in lines)
+        // A frame needs no evidence only when nothing is undecided AND no face-down piece can
+        // be the mover. A confident read of a reveal is not evidence — that is the 224235
+        // defect — so a possible reveal keeps the frame in the evidence path even though the
+        // model named the square confidently. The one-ply enumeration is cached and cheap; it
+        // is only asked whether a dark mover exists at all.
+        var anyReveal = Candidates(game, pendingBaseMove, recoverMissedPair: false, startFilter)
+            .Any(m => m.Length == 1 && JieqiGame.IsDark(game.Board[m[0].From.Rank, m[0].From.File]));
+        if (unresolved.Length == 0 && !anyReveal) return [];
+        // Plan only the lines the frame can actually be showing: every ply must have changed
+        // both its source and its destination ON SCREEN. Enumerating every pool identity of
+        // every face-down mover and every reply to it produced ~2000 plans on one settled
+        // frame, each paying a full board comparison; this leaves the handful of lines whose
+        // geometry the pixels support and drops the rest before any evidence is asked for.
+        var plans = new List<JieqiUnresolvedPlan>();
+        foreach (var moves in Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter))
         {
+            var moved = new HashSet<int>();
+            foreach (var move in moves)
+            {
+                moved.Add(move.From.Rank * 9 + move.From.File);
+                moved.Add(move.To.Rank * 9 + move.To.File);
+            }
+            if (!moved.IsSubsetOf(changed)) continue;
+            // Replay it to prove the route and to name the arrival squares whose identity only
+            // the screen can supply. A reveal is filled with a stand-in identity for the
+            // structural check; the identity itself is never taken from here.
+            var replay = ReplayOf(game);
+            var line = new List<JieqiMove>(moves.Length);
+            var reveals = new List<Square>(moves.Length);
+            var usable = true;
+            foreach (var move in moves)
+            {
+                var mover = replay.Board[move.From.Rank, move.From.File];
+                var dark = JieqiGame.IsDark(mover);
+                var arriving = board[move.To.Rank, move.To.File];
+                char? reveal = null;
+                if (dark)
+                {
+                    reveals.Add(move.To);
+                    reveal = arriving != '\0' && !JieqiGame.IsDark(arriving) &&
+                             JieqiGame.IsRed(arriving) == JieqiGame.IsRed(mover) &&
+                             replay.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arriving)] > 0
+                        ? arriving
+                        : replay.PoolIdentities(JieqiGame.IsRed(mover)).FirstOrDefault();
+                }
+                if (!replay.TryMove(move.From, move.To, reveal, null, out var applied)) { usable = false; break; }
+                line.Add(applied with { RevealedIdentity = dark ? reveal ?? '\0' : '\0' });
+            }
+            if (!usable) continue;
+            // Everything the rules already fix must still match the screen; only the reveal
+            // squares and the cells the read could not name may differ.
+            var expected = replay.Board;
+            var mismatch = false;
+            for (var i = 0; i < 90 && !mismatch; i++)
+            {
+                if (expected[i / 9, i % 9] == board[i / 9, i % 9]) continue;
+                var square = new Square(i % 9, i / 9);
+                if (reveals.Contains(square)) continue;
+                if (unresolved.Contains(square) && ExplainedByRules(game, line, i)) continue;
+                mismatch = true;
+            }
+            if (mismatch) continue;
             var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
-            var needs = unresolved.Where(s => !explained.Contains(s)).ToArray();
+            var needs = unresolved.Where(s => !explained.Contains(s)).ToList();
+            foreach (var cell in reveals)
+                if (!needs.Contains(cell)) needs.Add(cell);
+            if (plans.Any(p => p.Line.Select(m => m.Token).SequenceEqual(line.Select(m => m.Token)))) continue;
             plans.Add(new JieqiUnresolvedPlan(line, explained, needs));
         }
         return plans;
@@ -626,12 +783,13 @@ public sealed class JieqiBoardTracker
     public IReadOnlyList<JieqiUnresolvedPlan> PlanLockedRoute(JieqiRead observed, JieqiGame game,
         JieqiRouteLock route, BoardObservation? frame = null)
     {
-        var (_, changed) = Reconcile(observed, game, frame);
+        var (board, changed) = Reconcile(observed, game, frame);
         var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
-        if (unresolved.Length == 0) return [];
         var line = new[] { new JieqiMove(route.From, route.To) };
         var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
-        var needs = unresolved.Where(s => !explained.Contains(s)).ToArray();
+        var needs = unresolved.Where(s => !explained.Contains(s)).ToList();
+        foreach (var cell in RevealCells(game, line, board))
+            if (!needs.Contains(cell)) needs.Add(cell);
         return [new JieqiUnresolvedPlan(line, explained, needs)];
     }
 

@@ -44,4 +44,7 @@ public sealed record JieqiRevealCellEvidence(
     IReadOnlyList<KeyValuePair<char, double>> TopCandidates,
     string? FusedIdentity,
     double FusedScore,
-    string? FusionReason);
+    string? FusionReason,
+    double? Margin = null,
+    string? ApprovalSource = null,
+    string? ApprovalEvidence = null);

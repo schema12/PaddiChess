@@ -39,26 +39,30 @@ public class JieqiUnresolvedPlanTests
     [Fact]
     public void ARevealedMoverDoesNotExcuseAFaceDownMoverFromSupplyingEvidence()
     {
+        // The 015136 shape: a face-up rook on a4 and a face-down piece on a9 can both arrive
+        // on a6. The face-up line's arrival is fixed by the rules, so nothing has to be read
+        // there. The face-down line is different: what its piece turned up with exists ONLY on
+        // the screen, and treating it as rule-explained is what stalled that read. Both boards
+        // are planned here, each against its own move, so the two accounts cannot leak.
+        // (1) The revealed rook's own move from TwoSources.
         var game = GameOf(TwoSources);
         var tracker = new JieqiBoardTracker(FrameOf(TwoSources), game);
-
-        var plans = tracker.PlanUnresolved(ReadOf(ArrivalAtA6, A6), game, FrameOf(ArrivalAtA6));
-        Assert.NotEmpty(plans);
-
-        // One source square can offer several destinations, so group rather than index.
-        var bySource = plans.GroupBy(p => p.Line[0].From.Uci)
-            .ToDictionary(g => g.Key, g => g.ToArray());
-        Assert.True(bySource.ContainsKey("a4"), string.Join(";", bySource.Keys));
-        Assert.True(bySource.ContainsKey("a9"), string.Join(";", bySource.Keys));
-
-        // The face-up rook's arrival is fixed by the rules: nothing to read.
-        var rookLine = bySource["a4"].Single(p => p.Line[0].To == A6);
+        var rookPlans = tracker.PlanUnresolved(ReadOf(ArrivalAtA6, A6), game, FrameOf(ArrivalAtA6));
+        var rookLine = Assert.Single(rookPlans);
+        Assert.Equal("a4", rookLine.Line[0].From.Uci);
+        Assert.Equal(A6, rookLine.Line[0].To);
         Assert.Empty(rookLine.NeedsEvidence);
         Assert.Contains(A6, rookLine.RuleExplained);
 
-        // The face-down piece's arrival is NOT: what it turned up with exists only on the
-        // screen. Treating it as explained is exactly what stalled the 015136 read.
-        var darkLine = bySource["a9"].Single(p => p.Line[0].To == A6);
+        // (2) The face-down piece on a9 making the same arrival, with no rook to explain it.
+        var darkBefore = "x2k5/9/9/9/9/9/9/9/9/4K4 b " + Pool + " 0 1";
+        var darkAfter = "3k5/9/9/r8/9/9/9/9/9/4K4 b " + Pool + " 0 1";
+        var darkTracker = new JieqiBoardTracker(FrameOf(darkBefore), GameOf(darkBefore));
+        var darkPlans = darkTracker.PlanUnresolved(ReadOf(darkAfter, A6), GameOf(darkBefore),
+            FrameOf(darkAfter));
+        var darkLine = Assert.Single(darkPlans, p => p.Line[0].From.Uci == "a9");
+        Assert.Equal(A6, darkLine.Line[0].To);
+        // The arrival is the only cell that needs evidence: what the piece became.
         Assert.Contains(A6, darkLine.NeedsEvidence);
         Assert.DoesNotContain(A6, darkLine.RuleExplained);
     }
@@ -75,10 +79,31 @@ public class JieqiUnresolvedPlanTests
     }
 
     [Fact]
-    public void NoUnresolvedCellMeansNoPlanAtAll()
+    public void NoUnresolvedCellMeansNoEvidenceForAFaceUpMove()
     {
+        // A face-up mover's arrival is fixed by the rules, so a frame in which the read is
+        // certain and the only move is by a revealed piece needs no second opinion at all.
         var game = GameOf(TwoSources);
         var tracker = new JieqiBoardTracker(FrameOf(TwoSources), game);
-        Assert.Empty(tracker.PlanUnresolved(ReadOf(ArrivalAtA6), game, FrameOf(ArrivalAtA6)));
+        var plans = tracker.PlanUnresolved(ReadOf(ArrivalAtA6), game, FrameOf(ArrivalAtA6));
+        foreach (var plan in plans)
+            Assert.Empty(plan.NeedsEvidence);
+    }
+
+    [Fact]
+    public void AConfidentReadOfARevealStillNeedsEvidence()
+    {
+        // The 224235 defect in planning form: the model is certain about the square a
+        // face-down piece arrived on. Nothing was marked uncertain, yet the identity exists only
+        // on the screen — one model naming it confidently is not an independent approval.
+        const string before = "x2k5/9/9/9/9/9/9/9/9/4K4 b " + Pool + " 0 1";
+        const string after = "3k5/9/9/r8/9/9/9/9/9/4K4 b " + Pool + " 0 1";
+        var game = GameOf(before);
+        var tracker = new JieqiBoardTracker(FrameOf(before), game);
+        var plans = tracker.PlanUnresolved(ReadOf(after), game, FrameOf(after));
+        var plan = Assert.Single(plans, p => p.Line[0].From.Uci == "a9");
+        // The arrival is the one cell that must be read: the model's r is not evidence.
+        Assert.Contains(A6, plan.NeedsEvidence);
+        Assert.DoesNotContain(A6, plan.RuleExplained);
     }
 }

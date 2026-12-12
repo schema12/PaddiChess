@@ -152,12 +152,12 @@ public class JieqiStartMarkerTests
         var frame = FrameOf(shown);
 
         // The marker on the dark piece's square admits exactly that move.
-        var narrowed = tracker.MatchRecognizedPosition(read, game, frame, null, new Square(0, 6));
+        var narrowed = tracker.MatchRecognizedPosition(read, game, frame, null, new Square(0, 6), requireRevealApproval: false);
         Assert.True(narrowed.Recognized, narrowed.Message);
         Assert.Equal("a3a4", Assert.Single(narrowed.Moves).Base.Uci);
 
         // The marker on the rook's square cannot explain a board where the dark piece moved.
-        var wrong = tracker.MatchRecognizedPosition(read, game, frame, null, new Square(4, 6));
+        var wrong = tracker.MatchRecognizedPosition(read, game, frame, null, new Square(4, 6), requireRevealApproval: false);
         Assert.False(wrong.Recognized);
     }
 
@@ -172,8 +172,8 @@ public class JieqiStartMarkerTests
 
         // The marker points at the dark piece, which did not move. The narrowed match
         // fails; the unfiltered match is what the session falls back to.
-        Assert.False(tracker.MatchRecognizedPosition(read, game, frame, null, new Square(0, 6)).Recognized);
-        var full = tracker.MatchRecognizedPosition(read, game, frame);
+        Assert.False(tracker.MatchRecognizedPosition(read, game, frame, null, new Square(0, 6), requireRevealApproval: false).Recognized);
+        var full = tracker.MatchRecognizedPosition(read, game, frame, requireRevealApproval: false);
         Assert.True(full.Recognized, full.Message);
         Assert.Equal("e3e5", Assert.Single(full.Moves).Base.Uci);
     }
@@ -187,7 +187,7 @@ public class JieqiStartMarkerTests
         // A square no piece stands on cannot start a legal move, so the narrowed set is
         // empty — and an empty set must not be reported as a match.
         var narrowed = tracker.MatchRecognizedPosition(ReadOf(shown), game, FrameOf(shown), null,
-            new Square(7, 7));
+            new Square(7, 7), requireRevealApproval: false);
         Assert.False(narrowed.Recognized);
         Assert.Empty(narrowed.Moves);
     }

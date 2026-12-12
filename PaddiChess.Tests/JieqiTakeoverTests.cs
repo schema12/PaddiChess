@@ -299,7 +299,7 @@ public class JieqiBoardTrackerTests
         var game = GameOf(StartFen);
         var tracker = new JieqiBoardTracker(BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
         var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
-        var position = tracker.MatchRecognizedPosition(ReadOf(RevealFen), game, frame);
+        var position = tracker.MatchRecognizedPosition(ReadOf(RevealFen), game, frame, requireRevealApproval: false);
         Assert.True(position.Recognized, position.Message);
         var move = Assert.Single(position.Moves);
         Assert.Equal("a6a5r", move.Token);
@@ -318,7 +318,7 @@ public class JieqiBoardTrackerTests
         var match = tracker.Match(frame, game);
         Assert.True(match.Recognized, match.Message);
         Assert.Equal(new[] { "e2e6" }, match.Moves);
-        var position = tracker.MatchRecognizedPosition(ReadOf(after + " w r1 0 1"), game, frame);
+        var position = tracker.MatchRecognizedPosition(ReadOf(after + " w r1 0 1"), game, frame, requireRevealApproval: false);
         Assert.True(position.Recognized, position.Message);
         Assert.True(game.TryMoveToken("e2e6", out _));
         Assert.Equal(1, game.Pool[false, 'R']);
@@ -332,7 +332,7 @@ public class JieqiBoardTrackerTests
         var tracker = new JieqiBoardTracker(BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry()), game);
         var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
         var read = ReadOf(RevealFen) with { Uncertain = [new Square(0, 4)] }; // the arrival square is unresolved
-        var position = tracker.MatchRecognizedPosition(read, game, frame);
+        var position = tracker.MatchRecognizedPosition(read, game, frame, requireRevealApproval: false);
         Assert.False(position.Recognized);
         Assert.Contains("不能确定", position.Message);
         // The failure must be diagnosable, not just "cannot confirm".
@@ -355,14 +355,14 @@ public class JieqiBoardTrackerTests
         var frame = BoardObservation.Read(RenderBoard(ParseBoard(RevealFen.Split(' ')[0])), Geometry());
         var read = ReadOf(RevealFen) with { Uncertain = [new Square(0, 4)] }; // a5 destination
 
-        var position = tracker.MatchRecognizedPosition(read, game, frame, pendingBaseMove: "a6a5");
+        var position = tracker.MatchRecognizedPosition(read, game, frame, pendingBaseMove: "a6a5", requireRevealApproval: false);
         Assert.False(position.Recognized);
         Assert.Equal(new[] { new Square(0, 4) }, position.Unresolved);
         Assert.Contains("unresolved-piece-identity", position.Diagnostics);
         Assert.Contains("unresolved=a5", position.Diagnostics);
 
         // The same frame once that cell is read with confidence carries the whole move.
-        var resolved = tracker.MatchRecognizedPosition(ReadOf(RevealFen), game, frame, pendingBaseMove: "a6a5");
+        var resolved = tracker.MatchRecognizedPosition(ReadOf(RevealFen), game, frame, pendingBaseMove: "a6a5", requireRevealApproval: false);
         var move = Assert.Single(resolved.Moves);
         Assert.Equal('r', move.RevealedIdentity);
         Assert.Equal("a6a5", move.From.Uci + move.To.Uci);
@@ -385,7 +385,7 @@ public class JieqiBoardTrackerTests
             Enumerable.Repeat(0.99, 90).ToArray(), false);
 
         Assert.False(tracker.Match(frame, game).Recognized);
-        var position = tracker.MatchRecognizedPosition(read, game, frame);
+        var position = tracker.MatchRecognizedPosition(read, game, frame, requireRevealApproval: false);
         Assert.False(position.Recognized);
         Assert.Empty(position.Moves);
         Assert.Contains("single-ply-mismatch", position.Diagnostics);
@@ -427,7 +427,7 @@ public class JieqiBoardTrackerTests
 
         // Same pixels as the baseline: nothing moved.
         var sameFrame = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
-        var match = tracker.MatchRecognizedPosition(brokenRead, game, sameFrame);
+        var match = tracker.MatchRecognizedPosition(brokenRead, game, sameFrame, requireRevealApproval: false);
         Assert.True(match.Recognized, match.Message);
         Assert.Empty(match.Moves);
         // The reconciled board is not exposed directly, but ValidateBoard passing in
@@ -459,7 +459,7 @@ public class JieqiBoardTrackerTests
         // so the match is allowed. This asserts the restoration is pixel-driven,
         // not driven by the model's uncertainty claim.
         var sameFrame = BoardObservation.Read(RenderBoard(ParseBoard(StartFen.Split(' ')[0])), Geometry());
-        var match = tracker.MatchRecognizedPosition(read, game, sameFrame);
+        var match = tracker.MatchRecognizedPosition(read, game, sameFrame, requireRevealApproval: false);
         Assert.True(match.Recognized, match.Message);
         _ = boardWithKings;
     }
@@ -539,7 +539,7 @@ public class JieqiSessionLoopTests
         // them, so the "target is still drawing the move" window is switched off here: the
         // test is about the line being confirmed and played, not about that timing.
         var session = new JieqiTakeoverSession(desktop, engine,
-            (pixels, ct) => Task.FromResult(ReadOfPng(pixels)))
+            (pixels, ct) => Task.FromResult(ReadOfPng(pixels)), glyphReader: GlyphOfPng)
             { RestAfterCommit = TimeSpan.Zero, RestFramesAfterCommit = 0 };
 
         char[,] BoardOf(string fen) => ParseBoard(fen.Split(' ')[0]);
@@ -586,10 +586,25 @@ public class JieqiSessionLoopTests
     private static JieqiRead ReadOfPng(CapturedPixels pixels)
     {
         // The fake reader infers the board from the rendered test image: dark-wood discs
-        // map to face-down pieces, glyph discs to revealed identities.
+        // map to face-down pieces, glyph discs to revealed identities. It keeps the full
+        // per-cell distribution, exactly as Web16 does: fusion cannot run without it, and a
+        // reveal's identity is only ever approved through fusion or the player.
         var board = RecognizeSynthetic(pixels);
+        var classes = JieqiBoardClassifierWeb16.Classes;
+        var distribution = new double[90][];
+        for (var i = 0; i < 90; i++)
+        {
+            var probs = new double[classes.Length];
+            var piece = board[i / 9, i % 9];
+            // Face-down pieces share one class in Web16; the side comes from the square.
+            var cls = piece == ' ' ? '.' : JieqiGame.IsDark(piece) ? 'x' : piece;
+            var index = classes.IndexOf(cls);
+            if (index >= 0) probs[index] = 1;
+            else probs[0] = 1;
+            distribution[i] = probs;
+        }
         return new JieqiRead(JieqiBoardClassifier.BoardFen(board), [], 0, null, [],
-            Enumerable.Repeat(0.99, 90).ToArray(), false);
+            Enumerable.Repeat(0.99, 90).ToArray(), false) { ClassProbabilities = distribution };
     }
 
     private static char[,] RecognizeSynthetic(CapturedPixels pixels)
@@ -615,6 +630,24 @@ public class JieqiSessionLoopTests
         return board;
     }
 
+    /// <summary>
+    /// The independent per-cell reader for these fixtures. A face-down arrival's identity is
+    /// never taken from the whole-board model alone: it must be approved by a second source,
+    /// and on this synthetic skin that source reads the same rendered disc. A face-down disc
+    /// yields nothing, exactly as a real OCR cannot read the back.
+    /// </summary>
+    private static Task<LocalGlyphOcr.Glyph> GlyphOfPng(CapturedPixels pixels, BoardCalibration geometry,
+        int displayIndex, CancellationToken ct)
+    {
+        using var bitmap = pixels.ToBitmap();
+        var (x, y) = geometry.Point(new Square(displayIndex % 9, displayIndex / 9));
+        var color = bitmap.GetPixel((int)x + 4, (int)y + 4);
+        if (IsBoardColor(color) || IsDarkWood(color))
+            return Task.FromResult(new LocalGlyphOcr.Glyph("", 0));
+        var red = color.Red > color.Green * 1.4;
+        return Task.FromResult(new LocalGlyphOcr.Glyph(red ? "兵" : "车", .97));
+    }
+
     private static bool IsBoardColor(SKColor color) =>
         Math.Abs(color.Red - 232) < 14 && Math.Abs(color.Green - 201) < 14 && Math.Abs(color.Blue - 151) < 14;
 
@@ -634,7 +667,8 @@ public class JieqiSessionLoopTests
         for (var f = 0; f < 9; f++)
             if (board[r, f] is 'K' or 'k') board[r, f] = '\0';
         return new JieqiRead(JieqiBoardClassifier.BoardFen(board), read.Uncertain, read.Error,
-            "识别结果缺少明置的帅/将。", read.Darks, read.Confidence, read.RedAtTop);
+            "识别结果缺少明置的帅/将。", read.Darks, read.Confidence, read.RedAtTop)
+            { ClassProbabilities = read.ClassProbabilities, Margins = read.Margins };
     }
 
     [Fact]
@@ -646,7 +680,7 @@ public class JieqiSessionLoopTests
         var desktop = new FakeDesktop();
         var engine = new FakeEngine("a3a4", "0000");
         var session = new JieqiTakeoverSession(desktop, engine,
-            (pixels, ct) => Task.FromResult(ReadWithoutKings(pixels)));
+            (pixels, ct) => Task.FromResult(ReadWithoutKings(pixels)), glyphReader: GlyphOfPng);
 
         char[,] BoardOf(string fen) => ParseBoard(fen.Split(' ')[0]);
         desktop.EnqueueBoard(BoardOf(StartFen)); // connect

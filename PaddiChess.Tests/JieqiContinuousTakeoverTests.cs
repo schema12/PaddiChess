@@ -227,7 +227,9 @@ public class JieqiContinuousTakeoverTests
     {
         private readonly Dictionary<(int Row, int File), (char RawTop, double[] Distribution)> _undecided = [];
         private readonly Dictionary<(int, int), LocalGlyphOcr.Glyph> _glyphs = [];
+        private readonly HashSet<(int, int)> _unreadable = [];
         public int Reads;
+        public int GlyphReads;
 
         public void UndecidedAt(string uci, char rawTop, params (char Class, double Probability)[] leading)
         {
@@ -237,15 +239,53 @@ public class JieqiContinuousTakeoverTests
 
         public void GlyphAt(string uci, string text, double confidence) => _glyphs[Cell(uci)] = new LocalGlyphOcr.Glyph(text, confidence);
 
+        /// <summary>Marks a square whose glyph the OCR cannot read, so the model's top-1 is
+        /// the only thing that named it.</summary>
+        public void GlyphUnreadableAt(string uci) => _unreadable.Add(Cell(uci));
+
+        /// <summary>Clears that mark: a glyph is unreadable while the square is covered or
+        /// animating, and readable again once the board is at rest. Modelling it as permanent
+        /// would make the send-before gate refuse a piece the screen does show.</summary>
+        public void GlyphReadableAt(string uci) => _unreadable.Remove(Cell(uci));
+
         public Task<JieqiRead> ReadAsync(CapturedPixels pixels, CancellationToken ct)
         {
             Interlocked.Increment(ref Reads);
             return Task.FromResult(Read(pixels));
         }
 
+        /// <summary>
+        /// A real OCR reads the character printed on the piece. This fixture draws one coloured
+        /// disc per piece, so the glyph is recovered from the SAME screenshot the board read
+        /// used — an independent read of this cell rather than a replay of the model's answer.
+        /// A square the test declared unreadable returns no glyph, which is how production's
+        /// "OCR ran and found nothing" is expressed.
+        /// </summary>
         public Task<LocalGlyphOcr.Glyph> ReadGlyphAsync(CapturedPixels pixels, BoardCalibration geometry,
-            int displayIndex, CancellationToken ct) =>
-            Task.FromResult(_glyphs.GetValueOrDefault((displayIndex / 9, displayIndex % 9), new LocalGlyphOcr.Glyph("", 0)));
+            int displayIndex, CancellationToken ct)
+        {
+            Interlocked.Increment(ref GlyphReads);
+            var row = displayIndex / 9;
+            var file = displayIndex % 9;
+            if (_glyphs.TryGetValue((row, file), out var configured)) return Task.FromResult(configured);
+            if (_unreadable.Contains((row, file))) return Task.FromResult(new LocalGlyphOcr.Glyph("", 0));
+            using var bitmap = pixels.ToBitmap();
+            var (x, y) = geometry.Point(new Square(file, row));
+            var piece = Identify(bitmap.GetPixel((int)x + 7, (int)y + 7), row);
+            if (piece is '\0' or '?' || JieqiGame.IsDark(piece))
+                return Task.FromResult(new LocalGlyphOcr.Glyph("", 0));
+            return Task.FromResult(new LocalGlyphOcr.Glyph(GlyphOf(piece), .97));
+        }
+
+        private static string GlyphOf(char piece) => char.ToUpperInvariant(piece) switch
+        {
+            'K' => char.IsUpper(piece) ? "帅" : "将",
+            'A' => char.IsUpper(piece) ? "仕" : "士",
+            'B' => char.IsUpper(piece) ? "相" : "象",
+            'N' => "马", 'R' => "车", 'C' => "炮",
+            'P' => char.IsUpper(piece) ? "兵" : "卒",
+            _ => ""
+        };
 
         private static double[] Distribution((char Class, double Probability)[] leading)
         {
@@ -519,6 +559,7 @@ public class JieqiContinuousTakeoverTests
         // Our soldier's arrival reads as a wrong leading guess at low confidence, and the
         // second reader cannot name it either: the screen has not said what the piece is.
         reader.UndecidedAt("a4", 'R', ('R', .55), ('P', .30));
+        reader.GlyphUnreadableAt("a4");   // the independent reader has nothing on that square
         var engine = new ScriptedEngine("a3a4", "0000");
         var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync)
             { RevealIdentityGrace = TimeSpan.FromMilliseconds(1500), RestAfterCommit = TimeSpan.Zero, RestFramesAfterCommit = 0 };
@@ -584,6 +625,9 @@ public class JieqiContinuousTakeoverTests
         // was told the wrong side to move: who moves next is the line's own, and the
         // difference is reported rather than obeyed by throwing the line away.
         target.Scene = new Scene(answered);
+        // The board is at rest again, so the glyph on a4 is readable: the "unreadable" mark
+        // described the settling frame, not the piece.
+        reader.GlyphReadableAt("a4");
         var later = new ScriptedEngine("a4a5");
         var second = new JieqiTakeoverSession(target, later, reader.ReadAsync, glyphReader: reader.ReadGlyphAsync);
         // The target must keep reacting to OUR clicks after the re-connect. The old fixture
@@ -1091,15 +1135,17 @@ public class JieqiContinuousTakeoverTests
     [Fact]
     public async Task AnAutomaticPauseWritesADiagnosticBundleWithTheCapturedFrame()
     {
-        // A stable pause: the board changes but no reader can name the arrival, so the loop
-        // pauses in PausedAmbiguity. The automatic bundle must use the frame the loop already
-        // captured, with no extra CaptureAsync and no call-site annotation.
+        // A stable pause: the board changes, the model cannot name the arrival and the OCR
+        // cannot either, so the loop pauses in PausedAmbiguity. The automatic bundle must use
+        // the frame the loop already captured, with no extra CaptureAsync and no call-site
+        // annotation.
         var root = Path.Combine(Path.GetTempPath(), "jieqi-bundle-test-" + Guid.NewGuid().ToString("N"));
         var run = new JieqiDiagnosticRun("run-bundle", DateTimeOffset.Now.ToString("O"), "test", "sha");
         var sink = new JieqiDiagnosticSink(root, run, JieqiDiagnosticLevel.Deep);
         var target = new TargetWindow { Scene = Scene.Initial };
         var reader = new TargetReader();
         reader.UndecidedAt("a4", 'R', ('R', .55), ('P', .30));
+        reader.GlyphUnreadableAt("a4");   // both readers fail on that square
         var engine = new ScriptedEngine("a3a4", "0000");
         var session = new JieqiTakeoverSession(target, engine, reader.ReadAsync,
             glyphReader: reader.ReadGlyphAsync, diagnostics: sink)

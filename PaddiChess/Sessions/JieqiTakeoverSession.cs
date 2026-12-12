@@ -411,6 +411,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 LastOcrCell = LastOcrTrace?.Cell,
                 OcrTraceStatus = LastOcrTraceStatus ?? "none",
                 InputTicket = _inputTicket,
+                SendPreflight = LastSendPreflight,
                 Files = files.ToArray()
             };
             await d.WriteJsonAsync($"diagnostics/{id}/manifest.json", manifest).ConfigureAwait(false);
@@ -659,6 +660,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // replaced. Keeping it would let a new context inherit an old move.
         _route = null;
         _routeRejection = null;
+        _sendPreflightCache = null;
+        // Approvals describe pieces on the position they were read from. A new observation
+        // context (connect, re-locate, correction) keeps the same game but may move every
+        // piece, so they are dropped rather than reused against a board they never described.
+        _approvedIdentities.Clear();
+        _approvedGeneration.Clear();
         _gameVersion++;
         // A new observation context (connect, re-locate, correction, turn override) has no
         // history for the marker either. The marker on screen describes a move from before
@@ -1284,6 +1291,34 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.Paused;
         }
         _target = verifyFrame.Window;
+
+        // ---- Send-before identity gate ------------------------------------------------
+        // The recorded position is what the engine searched. If the screen disagrees about
+        // the piece the move starts from, the search answered a different question and the
+        // page will refuse the move. The 224235 run is exactly that: the trusted board held
+        // i4=N while the page showed a red rook, the engine computed i4g5 on the knight, and
+        // the mismatch was only discovered 20 s later. This check runs BEFORE the ticket is
+        // created, so a conflict cannot even reach DispatchStarted, and no click is produced.
+        var preflight = await VerifyMoverIdentityAsync(verifyFrame, verifyObservation,
+            verification, from, prepared.Move, ct).ConfigureAwait(false);
+        LastSendPreflight = preflight;
+        if (preflight is not null)
+        {
+            Log("send-preflight", preflight.Describe);
+            if (!preflight.Allowed)
+            {
+                SetPhase(JieqiPhase.PausedVerification,
+                    $"{from.Uci} 的棋子身份与网页画面不一致，已阻止发送。\n" +
+                    $"内部局面：{(preflight.TrustedIdentity.Length > 0 ? preflight.TrustedIdentity : "空")}；" +
+                    $"网页画面：{(preflight.ScreenIdentity.Length > 0 ? preflight.ScreenIdentity : "空")}；" +
+                    $"独立识别：{(string.IsNullOrEmpty(preflight.OcrText) ? "无结果" : preflight.OcrText)} " +
+                    $"{preflight.OcrConfidence:P0}。\n" +
+                    "未创建输入事务、未点击起点或终点。" + (preflight.Conflict ?? "") +
+                    "\n请核对起点这枚棋子后校正局面再继续。");
+                return StepResult.Paused;
+            }
+        }
+
         var aPixel = _calibration!.Point(from);
         var bPixel = _calibration.Point(to);
         // Screenshot pixels are not window points: Retina/backing scales differ.
@@ -1412,6 +1447,150 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         return StepResult.Progressed;
     }
 
+    /// <summary>Identities an independent source approved during this game, by square. It is
+    /// what lets the send-before gate reuse a still-valid approval instead of paying for the
+    /// same glyph read again, without ever trusting the whole-board model. Cleared with the
+    /// game generation: a new game has new pieces.</summary>
+    private readonly Dictionary<Square, JieqiRevealApproval> _approvedIdentities = [];
+    private readonly Dictionary<Square, long> _approvedGeneration = [];
+
+    private void RememberApproval(Square cell, JieqiRevealApproval approval)
+    {
+        _approvedIdentities[cell] = approval;
+        _approvedGeneration[cell] = _gameGeneration;
+    }
+
+    /// <summary>The approval for a square when it still belongs to this game and still names
+    /// the identity the trusted board holds there, or null.</summary>
+    private JieqiRevealApproval? ReusableApproval(Square cell, char trusted) =>
+        _approvedIdentities.TryGetValue(cell, out var approval) &&
+        _approvedGeneration.TryGetValue(cell, out var generation) &&
+        generation == _gameGeneration && approval.Identity == trusted
+            ? approval
+            : null;
+
+    /// <summary>Whether this session can ask an independent reader at all. A jieqi-only
+    /// installation without <c>Assets/Ocr</c> has none; the send gate must then say so instead
+    /// of pretending it verified something.</summary>
+    private bool HasIndependentReader =>
+        _glyphDetailed is not null || _glyphTraced is not null || !ReferenceEquals(_glyph, JieqiRevealIdentity.None);
+
+    /// <summary>The last send-before identity check, kept for the manifest and the UI.
+    /// </summary>
+    public JieqiSendPreflight? LastSendPreflight { get; private set; }
+    private (string Move, BoardObservation Observation, JieqiSendPreflight Verdict)? _sendPreflightCache;
+
+    /// <summary>How many independent reads the send-before gate may spend on the mover.
+    /// Bounded on purpose: an unreadable glyph must end in a pause, never in a loop.</summary>
+    public int SendPreflightReads { get; set; } = 3;
+
+    /// <summary>
+    /// The send-before identity gate. It answers exactly one question: is the piece the engine
+    /// is about to move the piece the screen shows on that square?
+    /// <para>
+    /// The whole-board read of THIS frame is checked first — a source that changed into a
+    /// different piece is visible without extra work. Then the per-cell glyph OCR is asked
+    /// about the source, because the whole-board model is the very reader that recorded the
+    /// wrong identity in the 224235 run: it cannot be the only witness for the piece it may
+    /// have misread. An identity an independent source already approved in this game is reused
+    /// instead of read again; that approval is still traceable to its square, game and value.
+    /// </para>
+    /// <para>Returns null when there is nothing to compare: an empty or face-down mover has no
+    /// identity on screen yet. Never returns Allowed=true on the strength of the model alone;
+    /// with no usable glyph it refuses and the caller pauses.</para>
+    /// </summary>
+    private async Task<JieqiSendPreflight?> VerifyMoverIdentityAsync(ExternalFrame frame,
+        BoardObservation observation, Recognition verification, Square from, string move,
+        CancellationToken ct)
+    {
+        var trusted = _game.Board[from.Rank, from.File];
+        if (trusted == '\0') return null;
+        // A face-down mover has no identity on the screen to compare: the page only turns it
+        // over when the click lands. The route rules and the pool still guard that move.
+        if (JieqiGame.IsDark(trusted)) return null;
+        if (_sendPreflightCache is { } cached && cached.Move == move &&
+            ReferenceEquals(cached.Observation, observation))
+            return cached.Verdict;
+
+        JieqiSendPreflight verdict;
+        var trustedText = $"{trusted}";
+        var index = from.Rank * 9 + from.File;
+        // Reconcile's rule for this one cell: pixels that did not change still show the
+        // confirmed piece, so the model's guess there is not evidence of anything.
+        var changed = _tracker is { } tracker &&
+            BoardObservation.Distance(tracker.ConfirmedFrame.Cells[index], observation.Cells[index]) >=
+            JieqiBoardTracker.ChangedCellDistance;
+        var screened = changed ? verification.Read.ToBoard()[from.Rank, from.File] : trusted;
+        var screenText = screened == '\0' ? "" : $"{screened}";
+
+        if (changed && screened != trusted)
+        {
+            var glyph = await ReadGlyphAsync(frame, from, ct).ConfigureAwait(false);
+            verdict = new JieqiSendPreflight(false, from.Uci, trustedText, screenText,
+                glyph.Text, glyph.Confidence, "screen-conflict",
+                $"起点 {from.Uci} 上内部局面记录 {trusted}，" +
+                $"本次画面读成 {(screened == '\0' ? "空格" : screened.ToString())}。" +
+                "引擎是按内部局面计算的，网页不会接受这一手。");
+        }
+        else if (ReusableApproval(from, trusted) is { } known)
+        {
+            // A traceable, still-valid independent approval: same game, same square, same
+            // identity. Re-reading it would spend OCR on a question already answered.
+            verdict = new JieqiSendPreflight(true, from.Uci, trustedText, screenText,
+                null, 0, "approved-earlier", $"沿用本局已记录的身份批准：{known.Evidence}");
+        }
+        else if (!HasIndependentReader)
+        {
+            // Nothing independent exists in this installation. Say so rather than claim a
+            // verification that never happened; the whole-board read is all there is.
+            verdict = new JieqiSendPreflight(true, from.Uci, trustedText, screenText,
+                null, 0, "no-independent-reader",
+                "本安装目录没有可用的单字识别模型（Assets/Ocr），起点身份只能由整盘模型确认。");
+        }
+        else
+        {
+            verdict = await ReadMoverGlyphVerdictAsync(frame, from, trusted, screenText, ct)
+                .ConfigureAwait(false);
+        }
+        _sendPreflightCache = (move, observation, verdict);
+        if (verdict.Allowed && verdict.Verdict is "ocr-agrees" or "approved-earlier")
+            RememberApproval(from, new JieqiRevealApproval(trusted, JieqiRevealApproval.OcrFusion,
+                verdict.Conflict ?? $"发送前 OCR 复核 {from.Uci}={trusted}"));
+        return verdict;
+    }
+
+    /// <summary>Asks the independent reader about the mover, a bounded number of times. A
+    /// valid glyph that names another piece is a conflict; a valid glyph that names this one
+    /// approves it; no usable glyph at all refuses — guessing is what this gate exists to stop.</summary>
+    private async Task<JieqiSendPreflight> ReadMoverGlyphVerdictAsync(ExternalFrame frame, Square from,
+        char trusted, string screenText, CancellationToken ct)
+    {
+        var trustedText = $"{trusted}";
+        var red = JieqiGame.IsRed(trusted);
+        LocalGlyphOcr.Glyph? last = null;
+        for (var attempt = 0; attempt < Math.Max(1, SendPreflightReads); attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var glyph = await ReadGlyphAsync(frame, from, ct).ConfigureAwait(false);
+            last = glyph;
+            if (!LocalGlyphOcr.IsValidGlyphCandidate(glyph)) continue;
+            var named = JieqiRevealIdentity.IdentityOf(glyph, red);
+            if (named is null) continue;
+            if (named == trusted)
+                return new JieqiSendPreflight(true, from.Uci, trustedText, screenText,
+                    glyph.Text, glyph.Confidence, "ocr-agrees",
+                    $"单字识别 {from.Uci}={glyph.Text}（{glyph.Confidence:P0}）与内部局面一致");
+            return new JieqiSendPreflight(false, from.Uci, trustedText, screenText,
+                glyph.Text, glyph.Confidence, "ocr-conflict",
+                $"起点 {from.Uci} 上内部局面记录 {trusted}，单字识别读出 {glyph.Text}→{named}" +
+                $"（{glyph.Confidence:P0}），整盘画面为 {screenText}。");
+        }
+        return new JieqiSendPreflight(false, from.Uci, trustedText, screenText,
+            last?.Text, last?.Confidence ?? 0, "ocr-unavailable",
+            $"起点 {from.Uci} 的独立识别在 {SendPreflightReads} 次尝试内没有给出可用字形，" +
+            "无法确认网页上的这枚棋子就是内部局面记录的那一枚。");
+    }
+
     private string PendingStatus(BoardChange change)
     {
         if (_unresolved is { } open)
@@ -1525,26 +1704,32 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
         var position = MatchWithMarker(read, observation, pending);
         var cells = position.Unresolved;
-        if (cells.Count is 0 or > SecondOpinionLimit)
-            return new(read, position, [], null, _route, new Dictionary<Square, LocalGlyphOcr.Glyph>());
-
         // The evidence plan follows the same rule as the match: one locked route means one
         // line, so only a face-down mover's arrival is asked for an identity. Without a lock
         // the per-line plan from 3c962c9 still applies unchanged.
+        // Planning NO LONGER depends on the read having flagged an uncertain cell: a reveal
+        // the model read confidently is still an unapproved identity, and it is the caller
+        // that must ask for it. That early return was the "confident Top-1 is enough" path
+        // that recorded a red rook as N in the 224235 run.
         var plans = _route is { } lockedRoute
             ? tracker.PlanLockedRoute(read, _game, lockedRoute, observation)
             : tracker.PlanUnresolved(read, _game, observation, pending);
+        if (cells.Count > SecondOpinionLimit ||
+            plans.Count == 0 || plans.All(p => p.NeedsEvidence.Count > SecondOpinionLimit))
+            return new(read, position, [], null, _route, new Dictionary<Square, LocalGlyphOcr.Glyph>());
         var fusionNotes = new List<string>();
-        var namedByCell = new Dictionary<Square, List<char>>();
+        var namedByCell = new Dictionary<(Square Cell, bool? Side), List<char>>();
         var glyphByCell = new Dictionary<Square, LocalGlyphOcr.Glyph>();
-        async Task<List<char>> NamesFor(Square cell)
+        async Task<List<char>> NamesFor(Square cell, bool? revealSide)
         {
-            if (namedByCell.TryGetValue(cell, out var cached)) return cached;
+            // A reveal cell is asked about ONCE per line side: the side is a fact of the
+            // position (the colour the piece started with), not something the model decides.
+            if (namedByCell.TryGetValue((cell, revealSide), out var cached)) return cached;
             var glyph = await ReadGlyphAsync(frame, cell, ct).ConfigureAwait(false);
             glyphByCell[cell] = glyph;
-            var names = SecondOpinionNames(glyph, read, cell, out var fusion, out _, _route);
+            var names = SecondOpinionNames(glyph, read, cell, out var fusion, out _, _route, revealSide);
             if (fusion is not null) fusionNotes.Add(fusion);
-            return namedByCell[cell] = names;
+            return namedByCell[(cell, revealSide)] = names;
         }
 
         // For each planned line, build the combinations only for the cells that line says
@@ -1555,11 +1740,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         foreach (var plan in plans)
         {
             if (plan.NeedsEvidence.Count > SecondOpinionLimit) continue;
+            var revealSides = JieqiBoardTracker.RevealSides(_game, plan.Line, read.ToBoard());
             var perCell = new List<List<char>>();
             var possible = true;
             foreach (var cell in plan.NeedsEvidence)
             {
-                var names = await NamesFor(cell).ConfigureAwait(false);
+                var names = await NamesFor(cell, revealSides.TryGetValue(cell, out var side) ? side : null)
+                    .ConfigureAwait(false);
                 if (names.Count == 0) { possible = false; break; }
                 perCell.Add(names);
             }
@@ -1573,8 +1760,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 {
                     // The fused score decided WHICH identity is a candidate; the completed
                     // board is built from the original read with that identity written in.
-                    // The matcher judges the board, not the probability table.
-                    candidate = candidate.WithPiece(plan.NeedsEvidence[i], choice[i]);
+                    // The matcher judges the board, not the probability table. The approval
+                    // records WHO established it — the glyph OCR fused with the model, never
+                    // the model alone, which is the 224235 "rook recorded as a horse" defect.
+                    candidate = candidate.WithPiece(plan.NeedsEvidence[i], choice[i],
+                        JieqiRevealApproval.OcrFusion, ExplainCell(candidate, plan.NeedsEvidence[i], choice[i]));
                     named.Add((plan.NeedsEvidence[i], choice[i]));
                 }
                 var resolved = _route is { } route
@@ -1600,7 +1790,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
         var evidence = SecondOpinionEvidence(read, cells,
             cells.Select(c => glyphByCell.TryGetValue(c, out var g) ? g : new LocalGlyphOcr.Glyph("", 0)).ToArray(),
-            cells.Select(c => namedByCell.TryGetValue(c, out var n) ? n : []).ToArray(), _secondReader) +
+            cells.Select(c => namedByCell.FirstOrDefault(n => n.Key.Cell == c).Value ?? []).ToArray(), _secondReader) +
             (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes)) +
             (_route is { } locked
                 ? $"；锁定路线 {locked.Move}"
@@ -1620,8 +1810,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var key = string.Join(" ", winner.Match.Moves.Select(m => m.Token));
             if (key.Length > 0 && winner.Match.Moves.Count > 0 &&
                 accepted.All(a => string.Join(" ", a.Match.Moves.Select(m => m.Token)) == key))
+            {
+                // A reveal was just approved by the fused OCR evidence. Keep it, tied to this
+                // game and to the value the trusted board now holds: the send-before gate may
+                // reuse it for the same piece on the same square, never for another identity.
+                if (winner.Read.Approvals is { } approvals)
+                    foreach (var (cell, approval) in approvals)
+                        if (winner.Named.Any(n => n.Cell == cell))
+                            RememberApproval(cell, approval);
                 return new Recognition(winner.Read, winner.Match, winner.Named, evidence, _route,
                     glyphByCell);
+            }
         }
         return new(read, position, [], evidence, _route, glyphByCell);
     }
@@ -1630,16 +1829,22 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// What the second reader named on a cell. A glyph does not say which side the piece
     /// is on: that comes from the model's own leading guess when it is a face-up piece,
     /// and otherwise from the rules — a name is only ever used on a board that is one legal line.
+    /// <para><paramref name="revealSide"/> is set when this cell is the ARRIVAL OF A FACE-DOWN
+    /// MOVER. Such a cell is never a "confirmed face-up piece", even when the whole-board model
+    /// reads it as one with high confidence: that reading is exactly the guess being checked.
+    /// The side comes from the piece that started face down, and the glyph must approve the
+    /// type — a model Top-1 alone never produces an identity for a reveal.</para>
     /// </summary>
     private List<char> SecondOpinionNames(LocalGlyphOcr.Glyph glyph, JieqiRead read, Square cell,
-        out string? fusionEvidence, out JieqiRead effectiveRead, JieqiRouteLock? route = null)
+        out string? fusionEvidence, out JieqiRead effectiveRead, JieqiRouteLock? route = null,
+        bool? revealSide = null)
     {
         JieqiRead effective = read;
         fusionEvidence = null;
         var shown = read.ToBoard()[cell.Rank, cell.File];
         var distribution = read.ClassProbabilities;
         var uncertainCell = read.Uncertain.Any(s => s.Rank == cell.Rank && s.File == cell.File);
-        var confirmedFaceUp = shown != '\0' && !JieqiGame.IsDark(shown) &&
+        var confirmedFaceUp = revealSide is null && shown != '\0' && !JieqiGame.IsDark(shown) &&
             JieqiIdentityPool.SlotOf(shown) >= 0 && !uncertainCell;
         IEnumerable<bool> sides = confirmedFaceUp ? [JieqiGame.IsRed(shown)] : [true, false];
 
@@ -1647,7 +1852,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // keeps the colour it started with: that is a fact of the position, not something a
         // model's red/black guess may overturn. This is the rule-first side assignment the
         // fused score then only has to choose a TYPE for.
-        var revealSide = route is { MoverWasDark: true } locked && locked.To == cell
+        revealSide ??= route is { MoverWasDark: true } locked && locked.To == cell
             ? locked.MoverRed
             : (bool?)null;
         if (revealSide is { } known)
@@ -1688,8 +1893,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 sides = [false];
             var chosenFused = sides.First() ? redFused : blackFused;
             effective = read with { ClassProbabilities = WithCellDistribution(read, cell, chosenFused.Probabilities) };
+            var marginNote = MarginNote(read, cell);
             fusionEvidence = $"融合 {glyph.Text} {glyph.Confidence:P0}：红方 {redFused.Fused:P0} / 黑方 {blackFused.Fused:P0}，" +
-                $"取{(sides.First() ? "红" : "黑")}方 → {chosenFused.Evidence}";
+                $"取{(sides.First() ? "红" : "黑")}方 → {chosenFused.Evidence}" +
+                (marginNote is null ? "" : $"；{marginNote}");
         }
         else if (!LocalGlyphOcr.IsValidGlyphCandidate(glyph))
             fusionEvidence = "单字不是有效棋子候选，未参与融合";
@@ -1804,10 +2011,39 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         if (read.ClassProbabilities is not { } distribution) return "整盘识别不确定该格";
         var probabilities = distribution[cell.Rank * 9 + cell.File];
-        var leading = Enumerable.Range(0, probabilities.Length).OrderByDescending(i => probabilities[i]).Take(2)
+        var ordered = Enumerable.Range(0, probabilities.Length).OrderByDescending(i => probabilities[i]).ToArray();
+        var leading = ordered.Take(2)
             .Select(i => $"{JieqiBoardClassifierWeb16.Classes[i]} {probabilities[i]:P0}");
-        return "整盘识别 " + string.Join(" / ", leading);
+        var text = "整盘识别 " + string.Join(" / ", leading);
+        // The margin is context, never a gate: a large margin does not make a wrong Top-1
+        // right, and a small one only says the model was torn. It is recorded so a bundle
+        // can show which of the two happened — 224135's a5 was Top1 78% with 7% behind it.
+        var margin = read.Margins is { } margins && cell.Rank * 9 + cell.File < margins.Length
+            ? margins[cell.Rank * 9 + cell.File] : (double?)null;
+        return margin is { } value ? $"{text}（Margin {value:P0}）" : text;
     }
+
+    /// <summary>The model's Top-1/Top-2 margin at one cell, in words, or null when the reader
+    /// did not keep it. A near tie means the model itself was undecided there.</summary>
+    private static string? MarginNote(JieqiRead read, Square cell)
+    {
+        var index = cell.Rank * 9 + cell.File;
+        if (read.Margins is not { } margins || index < 0 || index >= margins.Length) return null;
+        var margin = margins[index];
+        if (!double.IsFinite(margin)) return null;
+        var competition = margin < NearTieMargin ? "，模型两类接近（需要独立复核）" : "";
+        return $"Margin {margin:P0}{competition}";
+    }
+
+    /// <summary>Below this the whole-board model was visibly torn between two classes. It is
+    /// NOT a confidence threshold: it never decides which identity is right, it only marks a
+    /// cell as one where a single Top-1 must not be taken at face value.</summary>
+    private const double NearTieMargin = .25;
+
+    /// <summary>The evidence recorded with an approval: what the model said, and that a
+    /// glyph — not the model — approved the identity.</summary>
+    private static string ExplainCell(JieqiRead read, Square cell, char identity) =>
+        $"{identity} 由单字识别与整盘分布融合批准；{Leading(read, cell)}";
 
     private string DescribeNamed(Recognition recognition) => string.Join("，", recognition.Named.Select(named =>
         recognition.Position.Moves.FirstOrDefault(m => m.To == named.Cell && m.RevealedIdentity != '\0') is { } move
@@ -1875,10 +2111,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             }
             var fusion = _fusionTraces.FirstOrDefault(t => t.Cell == item.Cell.Uci);
             var piece = board[item.Cell.Rank, item.Cell.File];
+            var margin = read.Margins is { } margins && index < margins.Length ? margins[index] : (double?)null;
+            var approval = read.ApprovalFor(item.Cell);
             return new JieqiRevealCellEvidence(item.Cell,
                 piece == '\0' ? "." : piece.ToString(),
                 item.OcrText, item.OcrConfidence, item.Note, top,
-                fusion?.FinalDecision, fusion?.FusedScore ?? 0, fusion?.PoolReason);
+                fusion?.FinalDecision ?? (approval?.Identity.ToString()), fusion?.FusedScore ?? 0,
+                fusion?.PoolReason, margin, approval?.Source, approval?.Evidence);
         }).ToArray();
         var sha = _lastFrame is { Png.Length: > 0 } frame
             ? JieqiRevealEvidence.Sha256Of(frame.Png) : "";
@@ -2306,7 +2545,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // arrival can never be empty: the piece that moved is standing there.
             if (identity == '\0' && route is { MoverWasDark: true } dark && dark.To == cell)
                 return $"{cell.Uci} 是暗子的落点，翻开后不可能是空格。";
-            candidate = candidate.WithPiece(cell, identity);
+            // The player is an independent source, and the approval records that: a manual
+            // pick is what lets a reveal whose glyph OCR failed enter the trusted position.
+            candidate = candidate.WithPiece(cell, identity, JieqiRevealApproval.Manual,
+                $"人工确认 {cell.Uci}={identity}");
         }
 
         // The manual picks are written into THIS frame's read and the board is matched from
@@ -2388,7 +2630,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             if (!confirmed.TryGetValue(cell.Uci, out var identity)) continue;
             if (identity == '\0' && route is { MoverWasDark: true } dark && dark.To == cell)
                 return $"{cell.Uci} 是暗子的落点，翻开后不可能是空格。";
-            candidate = candidate.WithPiece(cell, identity);
+            candidate = candidate.WithPiece(cell, identity, JieqiRevealApproval.Manual,
+                $"人工确认 {cell.Uci}={identity}");
         }
 
         // Verify the historical move on a board reconciled against the ORIGINAL observation.

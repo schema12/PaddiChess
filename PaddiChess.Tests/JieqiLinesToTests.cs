@@ -78,7 +78,7 @@ public class JieqiLinesToTests
         var shown = BoardOf(Opening, "a3a4P", "h7h0n");
         var (tracker, frame) = Seen(Opening, shown);
 
-        var position = tracker.MatchRecognizedPosition(ReadOf(shown), Played(Opening), frame);
+        var position = tracker.MatchRecognizedPosition(ReadOf(shown), Played(Opening), frame, requireRevealApproval: false);
 
         Assert.True(position.Recognized, position.Message);
         Assert.Equal(new[] { "a3a4P", "h7h0n" }, position.Moves.Select(m => m.Token));
@@ -113,7 +113,7 @@ public class JieqiLinesToTests
         var shown = BoardOf(RookAndSoldier, "a3a4P", "a9a4n");
         var (tracker, frame) = Seen(RookAndSoldier, shown);
 
-        var position = tracker.MatchRecognizedPosition(ReadOf(shown), Played(RookAndSoldier), frame);
+        var position = tracker.MatchRecognizedPosition(ReadOf(shown), Played(RookAndSoldier), frame, requireRevealApproval: false);
 
         Assert.False(position.Recognized);
         Assert.Empty(position.Moves);
@@ -127,7 +127,7 @@ public class JieqiLinesToTests
         var shown = BoardOf(RookAndSoldier, "a3a4P", "a9a6n");
         var (tracker, frame) = Seen(RookAndSoldier, shown);
 
-        var position = tracker.MatchRecognizedPosition(ReadOf(shown), Played(RookAndSoldier), frame);
+        var position = tracker.MatchRecognizedPosition(ReadOf(shown), Played(RookAndSoldier), frame, requireRevealApproval: false);
 
         Assert.True(position.Recognized, position.Message);
         Assert.Equal(new[] { "a3a4P", "a9a6n" }, position.Moves.Select(m => m.Token));
@@ -153,14 +153,14 @@ public class JieqiLinesToTests
         var (tracker, frame) = Seen(Opening, shown);
         var game = Played(Opening);
 
-        var position = tracker.MatchRecognizedPosition(ReadOf(shown), game, frame, pendingBaseMove: "a3a4");
+        var position = tracker.MatchRecognizedPosition(ReadOf(shown), game, frame, pendingBaseMove: "a3a4", requireRevealApproval: false);
 
         Assert.True(position.Recognized, position.Message);
         Assert.Equal(new[] { "a3a4P", "h7h0n" }, position.Moves.Select(m => m.Token));
         // Another move of ours is no continuation of the submission.
         var other = BoardOf(Opening, "b2b6N", "h7h0n");
         var (otherTracker, otherFrame) = Seen(Opening, other);
-        Assert.False(otherTracker.MatchRecognizedPosition(ReadOf(other), game, otherFrame, pendingBaseMove: "a3a4").Recognized);
+        Assert.False(otherTracker.MatchRecognizedPosition(ReadOf(other), game, otherFrame, pendingBaseMove: "a3a4", requireRevealApproval: false).Recognized);
     }
 
     [Fact]
@@ -184,7 +184,7 @@ public class JieqiLinesToTests
         Assert.False(underPointer.Recognized);
         // The picture itself still states the move once its pieces are read.
         var pointer = BoardObservation.Read(WithOverlay(landed, new Square(4, 4)), Geometry);
-        var position = tracker.MatchRecognizedPosition(ReadOf(shown), game, pointer);
+        var position = tracker.MatchRecognizedPosition(ReadOf(shown), game, pointer, requireRevealApproval: false);
         Assert.True(position.Recognized, position.Message);
         Assert.Equal("a3a4P", Assert.Single(position.Moves).Token);
     }
