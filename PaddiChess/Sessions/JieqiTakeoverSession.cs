@@ -2583,6 +2583,47 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     }
 
     /// <summary>
+    /// Rebuilds the position a pending move was played FROM: the game's own starting FEN,
+    /// with the recorded line replayed on top. Returns false and a player-facing reason when
+    /// the line does not replay or the result is not the position the unresolved frame was
+    /// read from.
+    /// <para>
+    /// This exists because the obvious construction — the starting BOARD with the CURRENT
+    /// pool — is wrong and was the 20261213 field defect. The current pool has already paid
+    /// for every reveal since the start, so pairing it with the starting board describes a
+    /// position nobody ever saw: 15 face-down pieces against a pool with room for 7. LoadFen
+    /// then rejected it with "身份池总数必须不少于该方面上的暗子数" before any identity was
+    /// examined, so confirming a perfectly legal second black advisor could never succeed.
+    /// A starting FEN carries its own starting pool; replaying the line keeps board, pool and
+    /// capture record consistent with each other.
+    /// </para>
+    /// </summary>
+    public static bool RebuildHistoricalPosition(string startFen, string moveTokens,
+        string expectedPool, bool expectedRedToMove, out JieqiGame game, out string? problem)
+    {
+        game = new JieqiGame();
+        problem = null;
+        try { game.LoadFen(startFen); }
+        catch (FormatException ex) { problem = $"历史局面无法恢复：{ex.Message}"; return false; }
+        foreach (var token in moveTokens.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            if (!game.TryMoveToken(token, out _))
+            {
+                problem = $"历史棋谱无法重放（{token}），无法绑定人工身份。";
+                return false;
+            }
+        // The replayed position must be the one the screenshot was read from. A stale start
+        // FEN from another game would otherwise validate the move against a different line.
+        if (game.RedToMove != expectedRedToMove ||
+            !string.Equals(game.Pool.Serialize(), expectedPool, StringComparison.Ordinal))
+        {
+            problem = $"历史局面与待确认的截图不一致（重放后 {game.CurrentFen()}）。" +
+                "请点击「重新定位」核对当前局面后再确认。";
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// Confirms a face-down mover's identity WITHOUT pretending the web page is still on the
     /// frame that produced the unresolved cell. Two separate things happen, in order:
     /// <list type="number">
@@ -2611,18 +2652,19 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var stepId = open.MoveStepId;
 
         // ---- 1. Bind the identity to the HISTORICAL move, on a dedicated copy ----------
-        var historyGame = new JieqiGame();
-        try
-        {
-            historyGame.LoadFen($"{sourceFen.Split(' ')[0]} {(sourceRed ? 'w' : 'b')} {sourcePool} 0 1");
-        }
-        catch (FormatException ex) { return $"历史局面无法恢复：{ex.Message}"; }
-        // Replay the confirmed line that preceded this move from the live game's recorded
-        // tokens, minus the still-uncommitted move itself.
-        var confirmedTokens = _game.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var token in confirmedTokens)
-            if (!historyGame.TryMoveToken(token, out _))
-                return $"历史棋谱无法重放（{token}），无法绑定人工身份。";
+        // The historical position is the STARTING position plus the moves already confirmed.
+        // It must NOT be rebuilt as "the starting board with the CURRENT pool": the current
+        // pool has already paid for every reveal since the start, so pairing it with the
+        // starting board claims the opposite of the truth — 15 face-down pieces and a pool
+        // that only has room for 7. That produced "身份池总数必须不少于该方面上的暗子数" from
+        // LoadFen before any identity was even looked at, which is why confirming a black
+        // advisor on a board that already had one was impossible: the rejection had nothing
+        // to do with the picked identity. The engine's own StartFen already carries the
+        // starting pool, so replaying the recorded line reproduces the exact historical
+        // position, its pool and its capture record.
+        if (RebuildHistoricalPosition(sourceFen, _game.UciMoveList, sourcePool, sourceRed,
+                out var historyGame, out var historyProblem) is false)
+            return historyProblem!;
 
         var candidate = read;
         foreach (var cell in open.Cells)

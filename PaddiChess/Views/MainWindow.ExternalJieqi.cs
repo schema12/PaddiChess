@@ -1360,9 +1360,16 @@ public partial class MainWindow
         // as a reference, never treated as a fresh move.
         var observation = BoardObservation.Read(frame, calibration);
         session.AdoptContinuity(continuity, frame, observation, baseline.LastMarker);
+        // The recovered game carries the WHOLE capture record: the moves replayed out of the
+        // saved baseline were applied with their known victim identities. Writing zeros here
+        // threw that away, and the persisted record is what a later connect rebuilds the pool
+        // from — so a captured advisor came back as "still available" and the next confirmed
+        // advisor of that kind was refused as a third one. Take the counts from the game that
+        // was actually adopted, never from a blank literal.
+        var (recoveredRed, recoveredBlack) = session.CurrentCaptures();
         _jieqiLastSetup = new JieqiSetupResult(recovered.CurrentFen(),
             JieqiPage.SelectedControllerRed, 3, false, "按连续性验证恢复",
-            new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0), new JieqiCaptureState(0, 0, 0, 0, 0, 0, 0),
+            recoveredRed, recoveredBlack,
             calibration.RedAtTop);
         SaveJieqiPersistence(target.Id, target.Title, _jieqiLastSetup, session.Game);
         SaveJieqiBaseline(target.Id, session.LogicalBaseline());
