@@ -443,6 +443,35 @@ public sealed class JieqiBoardTracker
         ResolveLines(game, EnumerateCandidates(game, null, withPairs: true), board, out _);
 
     /// <summary>
+    /// Whether a submitted move already happened, judged from the BOARD rather than from the
+    /// web client's last-move marker. The marker names the origin of the most recent move by
+    /// EITHER side, so it stops describing our move the moment the opponent replies. Requiring
+    /// it to keep pointing at our source is exactly how a landed move was reported as
+    /// unconfirmed (the 20261213 e4e5 / f2e3 / g5e6 runs: the marker had already moved to the
+    /// opponent's f9, c9 and no-marker-at-all).
+    /// <para>
+    /// The proof is a UNIQUE legal line from the position before the submission whose first
+    /// move is that submission. A one-move line means only our move landed; a two-move line
+    /// means our move and the opponent's reply both did. Anything else — no line, several
+    /// lines, or a line that starts with a different move — proves nothing and returns null,
+    /// so the caller keeps the ticket open instead of guessing.
+    /// </para>
+    /// <para>The reveal identities in the line are read from <paramref name="board"/>; they
+    /// are not approvals and are never written into the trusted position here.</para>
+    /// </summary>
+    public static IReadOnlyList<JieqiMove>? SubmittedMoveLanded(JieqiGame before, string move,
+        char[,] board)
+    {
+        if (string.IsNullOrEmpty(move) || move.Length < 4) return null;
+        var lines = LinesTo(before, board);
+        if (lines.Count != 1) return null;
+        var line = lines[0];
+        if (line.Length < 1 || line.Length > 2) return null;
+        if (line[0].From.Uci + line[0].To.Uci != move) return null;
+        return line;
+    }
+
+    /// <summary>
     /// Matches a read against ONE locked route. This is the whole point of the route-first
     /// architecture: no candidate is enumerated, no other source or destination competes, and
     /// a poor identity score cannot reopen the question of which move happened. The route was
@@ -705,10 +734,15 @@ public sealed class JieqiBoardTracker
         // A frame needs no evidence only when nothing is undecided AND no face-down piece can
         // be the mover. A confident read of a reveal is not evidence — that is the 224235
         // defect — so a possible reveal keeps the frame in the evidence path even though the
-        // model named the square confidently. The one-ply enumeration is cached and cheap; it
-        // is only asked whether a dark mover exists at all.
-        var anyReveal = Candidates(game, pendingBaseMove, recoverMissedPair: false, startFilter)
-            .Any(m => m.Length == 1 && JieqiGame.IsDark(game.Board[m[0].From.Rank, m[0].From.File]));
+        // model named the square confidently.
+        // The enumeration must include PAIRS: while our own submission is unconfirmed the
+        // opponent's reply is the second ply, and a reply by a face-down piece is a reveal
+        // whose identity exists only on the screen. Asking only about one-ply candidates
+        // missed that reveal, returned an empty plan, and the frame then failed the match
+        // with "reveal-unapproved" and no OCR was ever run (the 20261213 e4e5 run).
+        var anyReveal = Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter)
+            .Any(m => m.Any(move => JieqiGame.IsDark(game.Board[move.From.Rank, move.From.File]) &&
+                !JieqiGame.IsDark(board[move.To.Rank, move.To.File])));
         if (unresolved.Length == 0 && !anyReveal) return [];
         // Plan only the lines the frame can actually be showing: every ply must have changed
         // both its source and its destination ON SCREEN. Enumerating every pool identity of

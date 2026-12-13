@@ -1400,11 +1400,42 @@ public partial class MainWindow
         _jieqiCancellation = new CancellationTokenSource();
         _jieqiRunning = true;
         var token = _jieqiCancellation.Token;
-        _jieqiTask = session.RunAsync(token);
-        RefreshJieqiPage();
+        var recoveries = 0;
         try
         {
-            await _jieqiTask.ConfigureAwait(true);
+            while (!token.IsCancellationRequested)
+            {
+                _jieqiTask = session.RunAsync(token);
+                RefreshJieqiPage();
+                await _jieqiTask.ConfigureAwait(true);
+                // A pause that a re-locate can answer must NOT be handed to the player.
+                // The loop stops for two different reasons: something the screen can settle
+                // by re-reading it (a board that moved on, an unconfirmed submission whose
+                // anchor went stale), and something only a person can settle (a reveal no
+                // reader could name). Only the first is retried automatically, and only a
+                // bounded number of times for the same game.
+                if (token.IsCancellationRequested) break;
+                if (session.Phase is not (JieqiPhase.PausedVerification or JieqiPhase.PausedAmbiguity))
+                    break;
+                if (recoveries >= AutomaticRecoveryLimit) break;
+                if (session.PendingRevealCells is { Count: > 0 }) break;  // a person must name it
+                recoveries++;
+                _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "auto-recovery",
+                    $"第 {recoveries}/{AutomaticRecoveryLimit} 次自动重新定位：{session.Status}",
+                    session.Game.TotalPly, session.Game.CurrentFen()));
+                JieqiNotice($"[揭棋] 自动恢复（第 {recoveries}/{AutomaticRecoveryLimit} 次）：重新捕获并定位当前画面…");
+                // Re-locate keeps the recorded line, the pool and the capture ledger; it is
+                // not a new game. The connect flow proves continuity or rebuilds a mid-game
+                // root from the CURRENT frame — both are re-locations of this same game.
+                await ConnectJieqiExternalAsync(session.Target).ConfigureAwait(true);
+                var resumed = _jieqiSession;
+                if (resumed is null || resumed.Phase is not (JieqiPhase.Connected or JieqiPhase.Observing))
+                {
+                    JieqiNotice("[揭棋] 自动恢复未能重建可信局面，已暂停等待人工核对。");
+                    break;
+                }
+                session = resumed;
+            }
         }
         catch (Exception ex)
         {
@@ -1416,6 +1447,11 @@ public partial class MainWindow
             RefreshJieqiPage();
         }
     }
+
+    /// <summary>How many automatic re-locations one takeover start may spend. Each one
+    /// re-captures and re-reads the whole board, so an unbounded retry would loop on a
+    /// problem that re-reading cannot fix.</summary>
+    private const int AutomaticRecoveryLimit = 2;
 
     private void StopJieqi()
     {

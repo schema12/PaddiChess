@@ -195,6 +195,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
     public JieqiPhase Phase { get; private set; } = JieqiPhase.Idle;
     public string Status { get; private set; } = "";
+    /// <summary>The cells the last pause was waiting for a PERSON to name, if any. A pause
+    /// with cells here cannot be fixed by re-reading the screen: the identity exists only on
+    /// that screen and no reader could name it. A pause without them is a position problem,
+    /// which a re-locate can settle on its own.</summary>
+    public IReadOnlyList<Square>? PendingRevealCells => _unresolved?.Cells;
     public string? BestMove { get; private set; }
     public string? LastCommitted { get; private set; }
     /// <summary>A snapshot: the loop appends on its own thread while the view reads.</summary>
@@ -621,6 +626,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         if (_route is not null) return;
         if (_tracker is null) return;
+        // While OUR move is unconfirmed the marker is not evidence about it. The web client
+        // draws the marker on the origin of the most recent move by EITHER side, so after the
+        // opponent replies it points at THEIR piece. Locking a route from it then either
+        // rejects the marker ("棋子不属于行棋方") or, worse, locks the reply as if it were the
+        // move we are waiting for. The submitted move is judged by SubmittedMoveLanded against
+        // the board instead; the route lock resumes once the ticket is settled.
+        if (_pendingBaseMove is not null) return;
         var (locked, reason) = JieqiRouteLocker.TryLock(_game, _lastStable ?? _tracker.ConfirmedFrame,
             observation, MarkerHint, _lastCommittedOrigin, settled, GameVersion);
         if (locked is { } route)
@@ -794,20 +806,27 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var currentKey = PositionKey(_game.CurrentFen());
             // ExpectedFen may be unknown at dispatch time (a face-down mover's reveal is
             // only on the screen). In that case the board supplies it: a unique legal line
-            // from BeforeFen whose last move is this ticket's move proves it landed.
-            var landedByLine = false;
-            if (string.IsNullOrEmpty(restored.ExpectedFen))
+            // from BeforeFen whose FIRST move is this ticket's move proves it landed.
+            // It must be the FIRST move, not the last: when the opponent replied while the
+            // move was unconfirmed the unique line is [our move, their reply], and testing
+            // the last element compared the ticket against the OPPONENT's move and declared
+            // our landed move unproven. That is the 20261213 e4e5 / f2e3 defect.
+            var landedLine = (IReadOnlyList<JieqiMove>?)null;
+            try
             {
-                try
-                {
-                    var before = new JieqiGame();
-                    before.LoadFen(restored.BeforeFen);
-                    landedByLine = JieqiBoardTracker.LinesTo(before, _game.Board) is { Count: 1 } lines &&
-                        lines[0].Length > 0 &&
-                        lines[0][^1].From.Uci + lines[0][^1].To.Uci == restored.Move;
-                }
-                catch (FormatException) { landedByLine = false; }
+                var before = new JieqiGame();
+                before.LoadFen(restored.BeforeFen);
+                landedLine = JieqiBoardTracker.SubmittedMoveLanded(before, restored.Move, _game.Board);
             }
+            catch (FormatException) { landedLine = null; }
+            var landedByLine = landedLine is not null;
+            // The recovered history is the strongest evidence there is: a continuity path is
+            // only adopted after it was proven to be the UNIQUE legal explanation of the
+            // current board. If that history already contains the ticket's move, the move
+            // landed — regardless of whether the marker has since moved on to the opponent.
+            var inRecoveredHistory = landedLine is not null && _game.UciMoveList
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Contains(restored.Move);
             if (string.Equals(currentKey, PositionKey(restored.BeforeFen), StringComparison.Ordinal))
             {
                 _ticketVerifyOnly = true;
@@ -821,19 +840,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 Log("ticket-recovered", $"{restored.Id} {restored.Move} 恢复到发送前局面，" +
                     "只等待棋盘确认，不重新点击");
             }
-            else if (landedByLine || (!string.IsNullOrEmpty(restored.ExpectedFen) &&
-                string.Equals(currentKey, PositionKey(restored.ExpectedFen), StringComparison.Ordinal)))
+            else if (landedByLine || inRecoveredHistory ||
+                (!string.IsNullOrEmpty(restored.ExpectedFen) &&
+                 string.Equals(currentKey, PositionKey(restored.ExpectedFen), StringComparison.Ordinal)))
             {
                 _inputTicket = restored with
                 {
                     Status = JieqiInputTicketStatus.Confirmed,
                     ExpectedFen = restored.ExpectedFen ?? currentKey,
                     ConfirmationEvidence = $"recovered board={currentKey}" +
-                        (landedByLine ? " unique legal line" : ""),
+                        (landedByLine ? $" unique legal line={string.Join(' ', landedLine!.Select(m => m.Token))}" : "") +
+                        (inRecoveredHistory ? " history contains the move" : ""),
                     LastObservationFrameId = _frameId
                 };
                 _ticketStore?.Save(_inputTicket);
-                Log("ticket-confirmed", $"{restored.Id} {restored.Move} 重启后由棋盘确认");
+                Log("ticket-confirmed", $"{restored.Id} {restored.Move} 重启后由棋盘确认" +
+                    (landedByLine ? $"（唯一合法路径 {string.Join(' ', landedLine!.Select(m => m.Token))}）" : "") +
+                    (inRecoveredHistory ? "（恢复棋谱已含该着）" : ""));
             }
             else
             {
@@ -1129,6 +1152,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // verified from the board only; no completion click is ever issued for it.
             if (!_ticketVerifyOnly &&
                 await TryCompleteSubmissionAsync(frame, change, observation, ct).ConfigureAwait(false))
+                return StepResult.Progressed;
+            // THE MOVE MAY ALREADY BE ON THE PAGE. Waiting for the marker to come back is
+            // what turned a landed move into a 20 s timeout: the client draws the marker on
+            // the most recent move by either side, so once the opponent replies it belongs to
+            // them. Prove the submission from the BOARD instead — a unique legal line from
+            // the position before it, whose FIRST move is that submission, settles the ticket
+            // whether it is one ply (only our move) or two (our move and their reply).
+            if (change.Settled && TryConfirmSubmissionFromBoard(observation, ct))
                 return StepResult.Progressed;
             if (_clock.Elapsed - _pendingSentAt > PendingInputLimit)
             {
@@ -2257,6 +2288,55 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         await _desktop.CompleteSelectedMoveAsync(_target!, x, y, x, y, ct).ConfigureAwait(false);
         Log("input-retry", $"{_pendingBaseMove} 终点补发 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
         SetPhase(JieqiPhase.InputPending, $"目标未响应，补发终点 {_inputRetry.Retries}/{ExternalInputRetry.MaximumRetries}");
+        return true;
+    }
+
+    /// <summary>
+    /// Settles a pending submission from the BOARD, without the last-move marker. This is the
+    /// fix for the 20261213 g5e6 / e4e5 / f2e3 runs: the page executed our move and the
+    /// opponent replied before the loop could confirm, so the marker no longer pointed at our
+    /// source and the ticket waited out its 20 s limit.
+    /// <para>
+    /// The proof is a unique legal line from the position before the submission whose FIRST
+    /// move is that submission. One ply means only our move landed; two mean our move and the
+    /// reply both did, and both are committed in order. Reveal identities come from a read of
+    /// THIS frame, through the same independent-approval rule as any other reveal; a reveal
+    /// that is not approved keeps the ticket open instead of guessing.
+    /// </para>
+    /// </summary>
+    private bool TryConfirmSubmissionFromBoard(BoardObservation observation, CancellationToken ct)
+    {
+        _ = ct;
+        var move = _pendingBaseMove;
+        if (move is null) return false;
+        // The reveal identity of each ply must already be approved for THIS frame. The
+        // matcher is what enforces that; asking it keeps one rule for every path.
+        var read = _readResult;
+        if (read is null) return false;
+        var before = new JieqiGame();
+        try { before.LoadFen(_inputTicket?.BeforeFen ?? _game.StartFen); }
+        catch (FormatException) { return false; }
+        // The submission is judged from the position it was made on, which for a ticket
+        // recovered from disk is BeforeFen; for a live send it is the confirmed game.
+        var reference = string.IsNullOrEmpty(_inputTicket?.BeforeFen) ? _game : before;
+        var line = JieqiBoardTracker.SubmittedMoveLanded(reference, move, read.ToBoard());
+        if (line is null) return false;
+        var match = _tracker!.MatchRecognizedPosition(read, reference, observation, move);
+        if (!match.Recognized || match.Moves.Count != line.Count) return false;
+        if (!match.Moves.Select(m => m.From.Uci + m.To.Uci)
+                .SequenceEqual(line.Select(m => m.From.Uci + m.To.Uci))) return false;
+        // Commit through the normal path so the ticket, ledger and history all update once.
+        var answer = new IdentityAnswer(observation,
+            new BoardMatch(true, match.Moves.Select(m => m.Base.Uci).ToArray(), match.Error, match.Message),
+            match.Moves, null);
+        _identityAnswer = answer;
+        var change = new BoardChange(BoardChangeState.Confirmed,
+            new BoardMatch(true, match.Moves.Select(m => m.Base.Uci).ToArray(), match.Error, match.Message), true);
+        var step = Commit(change, observation);
+        if (step != StepResult.Progressed) return false;
+        Log("continuity-confirmed", $"{move} 由棋盘唯一合法路径确认：" +
+            string.Join(" ", match.Moves.Select(m => m.Token)) +
+            $"（{line.Count} 手，最新标记属于{(line.Count == 2 ? "对方" : "己方")}）");
         return true;
     }
 
