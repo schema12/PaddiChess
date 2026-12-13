@@ -118,7 +118,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// 30 s per move; independent stage timeouts add up past it, so they all query this.
     /// It starts on the first frame that proves the opponent's move landed and stops when the
     /// turn is over. A re-read, re-location or recovery never resets it.</summary>
+    /// <summary>Carries the turn clock into a replacement session. A re-location builds a new
+    /// session object; without this the new one would start a fresh 30 s and the move could
+    /// be played twice against the same clock. Set once, before RunAsync.</summary>
+    public JieqiTurnBudget? InheritedBudget { get; init; }
+
+    /// <summary>The clock this session's turn is played against. A replacement session
+    /// adopts the previous one's turn so a re-location spends the same budget.</summary>
     private readonly JieqiTurnBudget _budget = new();
+    /// <summary>The live turn clock, for a re-location that must carry it into the session
+    /// that replaces this one.</summary>
+    public JieqiTurnBudget TurnBudget => _budget;
     /// <summary>A stable id for the turn currently being played, so every stage log line of
     /// one move can be grouped without guessing from timestamps.</summary>
     private string _turnId = "t0";
@@ -513,6 +523,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Log(phase.ToString(), status);
         if (phase is JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification)
         {
+            // A paused turn is over as far as the clock is concerned: it either spent its
+            // budget or gave up inside it. Record what it cost HERE, not only on Commit —
+            // otherwise every failed turn is missing from the timing log, which is exactly
+            // the turn whose timings are needed to diagnose the clock.
+            if (_budget.Running)
+            {
+                Log("turn-total", $"turn={_turnId} paused={phase} {_budget.Describe()}");
+                _budget.End();
+            }
             // "已停止观察" is the user pressing Stop, not an interruption: never bundle it.
             if (!(status == "已停止观察"))
                 EmitPauseDiagnostic(phase.ToString(), status);
@@ -716,6 +735,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         _target = target;
         _calibration = calibration;
+        // A re-location must NOT restart the move clock. Adopt the turn the previous session
+        // was playing, so the remaining time is exactly what it had left. A brand-new game is
+        // the one case where the old turn is meaningless, and `newGame` already resets it.
+        if (!newGame && InheritedBudget is { Running: true } inherited) _budget.Adopt(inherited);
         _controllerRed = controllerRed;
         _settings = settings;
         // A new SESSION object is not a new game: its generation advances, but the game
@@ -996,6 +1019,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// what that turn can still afford, so an unexplained change costs a fraction of the
     /// move instead of a fixed 30 s. A moving picture keeps the longer ceiling because the
     /// frames themselves are still arriving.
+    /// <para>This returns a DURATION measured from the wait's own start (<c>PendingSince</c>),
+    /// which is the same stopwatch the caller compares it with, so no rebasing is needed.</para>
     /// </summary>
     private TimeSpan UnexplainedChangeGraceFor(BoardChange change)
     {
@@ -1053,6 +1078,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private async Task<StepResult> StepAsync(CancellationToken ct)
     {
         var frame = await _desktop.CaptureAsync(_target!, ct).ConfigureAwait(false);
+        // The instant this frame was taken, on the session clock. If this frame turns out to
+        // be the one that proves it is our turn, the turn's clock is back-dated to here: the
+        // capture and the recognition that proves it are part of the move, not free time
+        // before it. Using the moment `Begin()` runs instead would forgive them.
+        var frameCapturedAt = _clock.Elapsed;
         // The captured frame carries the CURRENT window geometry. Keep identity and geometry
         // in sync: if it is still the same window (HWND+PID), adopt its fresh rectangle so
         // input coordinates are computed from the same version as the screenshot. A 1-2 px
@@ -1191,13 +1221,19 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // whether it is one ply (only our move) or two (our move and their reply).
             if (change.Settled && TryConfirmSubmissionFromBoard(observation, ct))
                 return StepResult.Progressed;
-            // The wait is bounded by the TURN CLOCK, not by a standalone 20 s. While the
-            // clock has room, the confirmation loop keeps observing; once it does not, the
-            // ticket is recorded as uncertain and the loop stops. A submitted input is never
-            // re-clicked on a timeout, and the ticket keeps that ambiguity durable.
-            var waitLimit = _budget.Running ? _budget.Remaining : PendingInputLimit;
-            if (_budget.Running && _budget.Remaining > PendingInputLimit) waitLimit = PendingInputLimit;
-            if (_clock.Elapsed - _pendingSentAt > waitLimit || _budget.Exhausted)
+            // The wait is bounded by the TURN DEADLINE, not by a standalone 20 s, and the
+            // comparison is between ABSOLUTE instants. Subtracting a stage's elapsed time
+            // from the turn's remaining time compared two different origins: with the turn
+            // t seconds in and the send at t_s, "elapsed since send > remaining" fires at
+            // t = (30 + t_s)/2 — it declared the input uncertain with half the budget still
+            // unspent. The stage's own limit is 20 s from the send; the turn's deadline is
+            // the hard stop; the earlier one wins. `_pendingSentAt` is stamped from THIS
+            // session's stopwatch, so it goes through DeadlineForSince, which rebases it
+            // onto the budget's monotonic timeline.
+            var sentDeadline = _budget.Running
+                ? _budget.DeadlineForSince(_clock.Elapsed - _pendingSentAt, PendingInputLimit)
+                : _pendingSentAt + PendingInputLimit;
+            if (_budget.Past(sentDeadline) || _budget.Exhausted)
             {
                 // The move may or may not have reached the page. The ticket records that
                 // ambiguity, and the loop stops instead of clicking again on a timeout.
@@ -1213,9 +1249,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                     Log("ticket-uncertain", $"{_inputTicket.Id} {timedOut.Move} 超时未确认，" +
                         $"状态保留为不确定，禁止自动重发 {_budget.Describe()}");
                 }
+                var waitedSeconds = (_clock.Elapsed - _pendingSentAt).TotalSeconds;
                 SetPhase(JieqiPhase.PausedVerification,
-                    $"已发送的着法 {_pendingBaseMove} 在 {waitLimit.TotalSeconds:F0} 秒内未得到棋盘确认，" +
-                    "已暂停以避免重复点击。\n棋谱已保留。若目标窗口未响应，请点击「重新定位」后继续。");
+                    $"已发送的着法 {_pendingBaseMove} 等待 {waitedSeconds:F0} 秒仍未得到棋盘确认" +
+                    (_budget.Running ? $"（本回合剩余 {_budget.Remaining.TotalSeconds:F1} 秒）" : "") +
+                    "，已暂停以避免重复点击。\n棋谱已保留。若目标窗口未响应，请点击「重新定位」后继续。");
                 return StepResult.Paused;
             }
             if (change.State == BoardChangeState.NoChange)
@@ -1261,13 +1299,18 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.WaitForFrame; // waiting for our move to land, or for the opponent
         }
 
-        // It IS our turn. Start the clock on the FIRST frame that proves it, not after
-        // recognition finishes: the time spent looking at the board is part of the move.
+        // It IS our turn. Start the clock back-dated to the moment THIS frame was captured,
+        // not to now: the capture, the stability samples and the recognition that just
+        // proved whose turn it is are all part of the move. `frameCapturedAt` is on the
+        // session clock; the budget rebases it onto its own monotonic timeline.
         if (!_budget.Running)
         {
             _turnId = $"t{++_turnSequence}-{_game.TotalPly}";
-            _budget.Begin($"轮到接管方（{game.CurrentFen().Split(' ')[1]}）且棋盘已确认");
-            Log("turn-budget", $"turn={_turnId} 开始计时：" + _budget.Describe());
+            var capturedAgo = _clock.Elapsed - frameCapturedAt;
+            _budget.Begin($"轮到接管方（{game.CurrentFen().Split(' ')[1]}）且棋盘已确认",
+                startedAt: _budget.Now - capturedAgo);
+            Log("turn-budget", $"turn={_turnId} 开始计时（回溯 {capturedAgo.TotalSeconds:F2}s 至本帧截图）：" +
+                _budget.Describe());
         }
 
         // 4. It is the controller's turn. A decision belongs to one position: until the
@@ -1286,16 +1329,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // confirmation stages, capped at the normal ceiling. It is never the configured
             // ThinkSeconds when the turn has already spent time on recognition: 8 s is a
             // ceiling, not a wait.
+            // Below EngineFloor a search is not worth starting: the engine would return a
+            // shallow move and the send would still need the reserved time. That threshold
+            // used to be a literal 200 ms here while the class documented 2 s, so a turn with
+            // 1 s left started a search it could not finish and then missed its input window.
             var engineShare = _budget.EngineShare();
-            if (_budget.Running && engineShare < TimeSpan.FromMilliseconds(200))
+            if (_budget.Running && !_budget.CanSearch)
             {
                 SetPhase(JieqiPhase.PausedAmbiguity,
                     $"本回合剩余时间不足以完成引擎搜索与发送（{_budget.Describe()}）。\n" +
                     "未发送任何着法，也未改动棋谱。请确认网页棋钟状态后继续。");
                 return StepResult.Paused;
             }
+            // The engine gets whole seconds. Round DOWN so the configured limit never exceeds
+            // what was actually allocated: ceiling() could hand a 1.2 s share a 2 s search.
+            // A share of at least EngineFloor always rounds to at least 1 s.
             var settings = _budget.Running && engineShare < TimeSpan.FromSeconds(_settings.ThinkSeconds)
-                ? _settings with { ThinkSeconds = Math.Max(1, (int)Math.Ceiling(engineShare.TotalSeconds)) }
+                ? _settings with { ThinkSeconds = Math.Max(1, (int)engineShare.TotalSeconds) }
                 : _settings;
             if (_budget.Running) Log("engine-budget",
                 $"share={engineShare.TotalSeconds:F1}s think={settings.ThinkSeconds}s {_budget.Describe()}");

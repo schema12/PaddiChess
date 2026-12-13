@@ -729,7 +729,8 @@ public partial class MainWindow
         string? correctedFen = null, JieqiMoveLine? continueFrom = null,
         JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null,
         JieqiIdentityPool? carriedPool = null, bool freshGame = false,
-        bool? controllerRedOverride = null, bool? firstMoveRed = null)
+        bool? controllerRedOverride = null, bool? firstMoveRed = null,
+        JieqiTurnBudget? carriedBudget = null)
     {
         // Re-locate / re-connect is a fresh lifecycle: stop and release the previous
         // session first, otherwise its loop can keep capturing and posting input while
@@ -1273,7 +1274,7 @@ public partial class MainWindow
         bool controllerRed, bool sideToMoveRed, JieqiIdentityPool pool, JieqiSetupResult result,
         JieqiDiagnosticSink? diagnostics = null, JieqiMoveLine? continueFrom = null,
         JieqiRead? knownRead = null, JieqiGame? adoptGame = null, bool clearSupersededState = false,
-        bool newGame = false)
+        bool newGame = false, JieqiTurnBudget? carriedBudget = null)
     {
         // Two-phase replacement: detach the previous session only now that its replacement
         // is about to be created. All verification happened before this call.
@@ -1291,7 +1292,8 @@ public partial class MainWindow
             tracedGlyphReader: JieqiRevealIdentity.OcrTraced,
             diagnostics: diagnostics,
             ticketStore: new JieqiInputTicketFileStore(
-                Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")));
+                Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")))
+        { InheritedBudget = carriedBudget };
         var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
         { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = result.RedAtTop };
@@ -1331,7 +1333,7 @@ public partial class MainWindow
     /// </summary>
     private async Task ResumeFromContinuityAsync(ExternalWindow target, ExternalFrame frame,
         BoardCalibration geometry, JieqiGame saved, JieqiContinuityResult continuity,
-        JieqiLogicalBaseline baseline, JieqiRead read)
+        JieqiLogicalBaseline baseline, JieqiRead read, JieqiTurnBudget? carriedBudget = null)
     {
         var desktop = _externalDesktop ?? throw new InvalidOperationException("截图设备尚未初始化，无法恢复接管。");
         // Two-phase replacement: this path is only reached after the current frame was
@@ -1345,7 +1347,8 @@ public partial class MainWindow
             tracedGlyphReader: JieqiRevealIdentity.OcrTraced,
             diagnostics: CreateJieqiDiagnostics(),
             ticketStore: new JieqiInputTicketFileStore(
-                Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")));
+                Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")))
+        { InheritedBudget = carriedBudget };
         var settings = new EngineSettings(20, 2, 256, 3, 40) { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = baseline.LastMarker is null
             ? geometry.RedAtTop : geometry.RedAtTop };
@@ -1432,7 +1435,10 @@ public partial class MainWindow
                 // Re-locate keeps the recorded line, the pool and the capture ledger; it is
                 // not a new game. The connect flow proves continuity or rebuilds a mid-game
                 // root from the CURRENT frame — both are re-locations of this same game.
-                await ConnectJieqiExternalAsync(session.Target).ConfigureAwait(true);
+                // The turn clock travels with it: a re-location must not hand the move a
+                // fresh 30 s, which would let one move spend the budget twice.
+                await ConnectJieqiExternalAsync(session.Target, carriedBudget: session.TurnBudget)
+                    .ConfigureAwait(true);
                 var resumed = _jieqiSession;
                 if (resumed is null || resumed.Phase is not (JieqiPhase.Connected or JieqiPhase.Observing))
                 {
