@@ -1,7 +1,7 @@
 # 揭棋接管：棋局正确性修复与 30 秒棋钟改造
 
 基线：`7df1795`（研究分支 `research/jieqi-auto-takeover-reliability`）
-现场日志：`C:\Users\Jdh_Dick\Desktop\7df1795`（第 1、2 局 `1,2/`，第 3 局 `3/`）
+现场日志：用户提供的 `7df1795` / `936cee1` 日志目录（第 1、2 局 `1,2/`，第 3 局 `3/`）
 Web16 生产模型：`jieqi_web16_stage2.onnx` SHA256 `618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a`（未修改）
 
 | 阶段 | 提交 |

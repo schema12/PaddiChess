@@ -2,7 +2,7 @@
 
 基线：`936cee1`（研究分支 `research/jieqi-auto-takeover-reliability`）
 工作树：`F:/work-ai/zcode/PaddiChess-research`
-现场日志：`C:\Users\Jdh_Dick\Desktop\936cee1\jieqi-20261213-005016-328-b0595bffde8449c58f57a957988d08d8.jsonl`
+现场日志：用户提供的日志目录（`936cee1` 场景，含主 jsonl 与两个诊断包）
 Web16 生产模型未修改：`jieqi_web16_stage2.onnx` SHA256 `618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a`
 
 ---
