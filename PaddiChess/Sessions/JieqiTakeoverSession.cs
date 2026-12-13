@@ -114,6 +114,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// Engine thinking, OCR and identity reads never touch it.
     /// </summary>
     private readonly JieqiFrameStability _stability = new();
+    /// <summary>The ONE move clock every stage of our own turn draws from. 天天象棋揭棋 gives
+    /// 30 s per move; independent stage timeouts add up past it, so they all query this.
+    /// It starts on the first frame that proves the opponent's move landed and stops when the
+    /// turn is over. A re-read, re-location or recovery never resets it.</summary>
+    private readonly JieqiTurnBudget _budget = new();
+    /// <summary>A stable id for the turn currently being played, so every stage log line of
+    /// one move can be grouped without guessing from timestamps.</summary>
+    private string _turnId = "t0";
+    private int _turnSequence;
     /// <summary>Per-move count of safe whole-move resends after an input was blocked before
     /// it started. Independent of destination completion and of the next move.</summary>
     private int _fullMoveResends;
@@ -981,6 +990,22 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
+    /// <summary>
+    /// How long an unexplained settled board may wait before the loop hands it to recovery.
+    /// The configured grace is the ceiling; when a turn is being timed the wait shrinks to
+    /// what that turn can still afford, so an unexplained change costs a fraction of the
+    /// move instead of a fixed 30 s. A moving picture keeps the longer ceiling because the
+    /// frames themselves are still arriving.
+    /// </summary>
+    private TimeSpan UnexplainedChangeGraceFor(BoardChange change)
+    {
+        if (!_budget.Running) return UnexplainedChangeGrace;
+        if (!change.Settled) return UnexplainedChangeGrace;
+        // Settled: this is a position problem. Give it a short, budget-aware look.
+        var wanted = TimeSpan.FromSeconds(Math.Min(UnexplainedChangeGrace.TotalSeconds, 3));
+        return _budget.Allow(wanted, JieqiTurnBudget.InputReserve);
+    }
+
     /// <summary>Runs the takeover loop until cancelled or the game ends.</summary>
     public async Task RunAsync(CancellationToken ct)
     {
@@ -1128,12 +1153,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 return StepResult.Paused;
             }
             if (_pendingBaseMove is null && _unresolved is null &&
-                _changes.PendingSince is { } since && _clock.Elapsed - since >= UnexplainedChangeGrace)
+                _changes.PendingSince is { } since &&
+                _clock.Elapsed - since >= UnexplainedChangeGraceFor(change))
             {
+                // A settled board nobody can explain is not a reason to stare at it for 30 s.
+                // The grace shrinks to what the turn can still afford, and the pause names the
+                // re-location that can settle it: the view retries that automatically.
+                var grace = UnexplainedChangeGraceFor(change);
                 SetPhase(JieqiPhase.PausedAmbiguity, change.Settled
-                    ? $"棋盘上的变化持续 {UnexplainedChangeGrace.TotalSeconds:F0} 秒无法对应合法揭棋着法：{change.Match.Message}。\n" +
+                    ? $"棋盘上的变化持续 {grace.TotalSeconds:F1} 秒无法对应合法揭棋着法：{change.Match.Message}。\n" +
                       "已记录的局面未改动。请点击「重新定位」核对棋盘后继续。"
-                    : $"画面持续变化已超过 {UnexplainedChangeGrace.TotalSeconds:F0} 秒，无法确认棋盘状态。\n" +
+                    : $"画面持续变化已超过 {grace.TotalSeconds:F1} 秒，无法确认棋盘状态。\n" +
                       "已记录的局面未改动。请检查目标窗口是否有动画、弹窗或遮挡，" +
                       "然后点击页面上的「暂停并校正」直接核对棋盘。");
                 return StepResult.Paused;
@@ -1161,7 +1191,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // whether it is one ply (only our move) or two (our move and their reply).
             if (change.Settled && TryConfirmSubmissionFromBoard(observation, ct))
                 return StepResult.Progressed;
-            if (_clock.Elapsed - _pendingSentAt > PendingInputLimit)
+            // The wait is bounded by the TURN CLOCK, not by a standalone 20 s. While the
+            // clock has room, the confirmation loop keeps observing; once it does not, the
+            // ticket is recorded as uncertain and the loop stops. A submitted input is never
+            // re-clicked on a timeout, and the ticket keeps that ambiguity durable.
+            var waitLimit = _budget.Running ? _budget.Remaining : PendingInputLimit;
+            if (_budget.Running && _budget.Remaining > PendingInputLimit) waitLimit = PendingInputLimit;
+            if (_clock.Elapsed - _pendingSentAt > waitLimit || _budget.Exhausted)
             {
                 // The move may or may not have reached the page. The ticket records that
                 // ambiguity, and the loop stops instead of clicking again on a timeout.
@@ -1175,10 +1211,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                     };
                     _ticketStore?.Save(_inputTicket);
                     Log("ticket-uncertain", $"{_inputTicket.Id} {timedOut.Move} 超时未确认，" +
-                        "状态保留为不确定，禁止自动重发");
+                        $"状态保留为不确定，禁止自动重发 {_budget.Describe()}");
                 }
                 SetPhase(JieqiPhase.PausedVerification,
-                    $"已发送的着法 {_pendingBaseMove} 在 {PendingInputLimit.TotalSeconds:F0} 秒内未得到棋盘确认，" +
+                    $"已发送的着法 {_pendingBaseMove} 在 {waitLimit.TotalSeconds:F0} 秒内未得到棋盘确认，" +
                     "已暂停以避免重复点击。\n棋谱已保留。若目标窗口未响应，请点击「重新定位」后继续。");
                 return StepResult.Paused;
             }
@@ -1218,7 +1254,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.Finished;
         }
         if (_pendingBaseMove is not null || game.RedToMove != _controllerRed)
+        {
+            // Not our turn: the clock is not ours to spend. A budget left over from a
+            // previous turn must not carry into this one.
+            if (_pendingBaseMove is null && _budget.Running) _budget.End();
             return StepResult.WaitForFrame; // waiting for our move to land, or for the opponent
+        }
+
+        // It IS our turn. Start the clock on the FIRST frame that proves it, not after
+        // recognition finishes: the time spent looking at the board is part of the move.
+        if (!_budget.Running)
+        {
+            _turnId = $"t{++_turnSequence}-{_game.TotalPly}";
+            _budget.Begin($"轮到接管方（{game.CurrentFen().Split(' ')[1]}）且棋盘已确认");
+            Log("turn-budget", $"turn={_turnId} 开始计时：" + _budget.Describe());
+        }
 
         // 4. It is the controller's turn. A decision belongs to one position: until the
         //    send-before verification below is passed, the same decision is reused and the
@@ -1232,8 +1282,31 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var prepared = _prepared;
         if (prepared is null || prepared.Fen != start || prepared.History != history)
         {
+            // The engine's share of the turn is what is LEFT after reserving the input and
+            // confirmation stages, capped at the normal ceiling. It is never the configured
+            // ThinkSeconds when the turn has already spent time on recognition: 8 s is a
+            // ceiling, not a wait.
+            var engineShare = _budget.EngineShare();
+            if (_budget.Running && engineShare < TimeSpan.FromMilliseconds(200))
+            {
+                SetPhase(JieqiPhase.PausedAmbiguity,
+                    $"本回合剩余时间不足以完成引擎搜索与发送（{_budget.Describe()}）。\n" +
+                    "未发送任何着法，也未改动棋谱。请确认网页棋钟状态后继续。");
+                return StepResult.Paused;
+            }
+            var settings = _budget.Running && engineShare < TimeSpan.FromSeconds(_settings.ThinkSeconds)
+                ? _settings with { ThinkSeconds = Math.Max(1, (int)Math.Ceiling(engineShare.TotalSeconds)) }
+                : _settings;
+            if (_budget.Running) Log("engine-budget",
+                $"share={engineShare.TotalSeconds:F1}s think={settings.ThinkSeconds}s {_budget.Describe()}");
             SetPhase(JieqiPhase.Thinking, $"请求引擎搜索（{game.CurrentFen().Split(' ')[2]} 池）");
-            var decision = await _engine.SearchAsync(start, history, _settings, null, ct).ConfigureAwait(false);
+            var searchClock = System.Diagnostics.Stopwatch.StartNew();
+            var decision = await _engine.SearchAsync(start, history, settings, null, ct).ConfigureAwait(false);
+            searchClock.Stop();
+            // Pure engine time, measured around the search alone. Everything the turn spent
+            // before it (capture, recognition, OCR, matching) is deliberately NOT included.
+            Log("engine-search", $"{decision.BestMove} engineMs={searchClock.Elapsed.TotalMilliseconds:F0} " +
+                $"think={settings.ThinkSeconds}s {_budget.Describe()}");
             ct.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(decision.BestMove) || decision.BestMove == "0000")
             {
@@ -1266,13 +1339,20 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _verifyPrevious = verifyObservation;
         if (!settled || _stability.IsUnsettled)
         {
-            // The 5 s clock runs only from the first real board change. No fixed barrier.
-            if (_stability.TimedOut(_clock.Elapsed))
+            // The stability clock runs only from the first real board change. The ceiling is
+            // the turn's remaining budget: an unsettled picture that has already eaten the
+            // move is stopped rather than waited on, and the message says which.
+            var stabilityLimit = _budget.Running
+                ? _budget.Allow(SendStabilityLimit, TimeSpan.Zero)
+                : SendStabilityLimit;
+            if (_stability.TimedOut(_clock.Elapsed) ||
+                _budget.Running && _budget.Remaining <= JieqiTurnBudget.EngineFloor)
             {
                 var detail = EmitUnstableDiagnostic(_stability.UnsettledSince, verifyObservation, verifyDifference);
                 _stability.Reset(); _verifyPrevious = null; _verifyReported = null;
                 SetPhase(JieqiPhase.PausedAmbiguity,
-                    $"发送前棋盘画面持续变化已超过 5 秒（{detail}）。\n" +
+                    $"发送前棋盘画面持续变化已超过 {stabilityLimit.TotalSeconds:F1} 秒（{detail}）。\n" +
+                    (_budget.Running ? $"本回合剩余 {_budget.Remaining.TotalSeconds:F1} 秒，已不足以安全发送。\n" : "") +
                     "已记录的局面未改动，也没有发送任何着法。请重新定位或点击「暂停并校正」。");
                 return StepResult.Paused;
             }
@@ -1330,12 +1410,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // i4=N while the page showed a red rook, the engine computed i4g5 on the knight, and
         // the mismatch was only discovered 20 s later. This check runs BEFORE the ticket is
         // created, so a conflict cannot even reach DispatchStarted, and no click is produced.
+        var preflightClock = System.Diagnostics.Stopwatch.StartNew();
         var preflight = await VerifyMoverIdentityAsync(verifyFrame, verifyObservation,
             verification, from, prepared.Move, ct).ConfigureAwait(false);
+        preflightClock.Stop();
         LastSendPreflight = preflight;
         if (preflight is not null)
         {
-            Log("send-preflight", preflight.Describe);
+            Log("send-preflight", preflight.Describe +
+                $" preflightMs={preflightClock.Elapsed.TotalMilliseconds:F0} turn={_turnId} {_budget.Describe()}");
             if (!preflight.Allowed)
             {
                 SetPhase(JieqiPhase.PausedVerification,
@@ -2166,9 +2249,22 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// run — its model is not installed, or it fails — it has said nothing, the cell stays
     /// unresolved, and the reason is kept for the player. It never stops the loop.
     /// </summary>
+    /// <summary>Glyph reads already paid for, keyed by the exact frame and cell. A cell is
+    /// asked about once per frame: the planner, the fusion and the send-before gate can all
+    /// want the same square, and re-running the OCR model on the same pixels was pure cost
+    /// inside a 30 s turn. Cleared whenever the frame changes.</summary>
+    private readonly Dictionary<(ExternalFrame Frame, Square Cell), LocalGlyphOcr.Glyph> _glyphCache = [];
+    private ExternalFrame? _glyphCacheFrame;
+
     private async Task<LocalGlyphOcr.Glyph> ReadGlyphAsync(ExternalFrame frame, Square cell, CancellationToken ct)
     {
         if (_calibration is not { } geometry) return new LocalGlyphOcr.Glyph("", 0);
+        if (!ReferenceEquals(_glyphCacheFrame, frame))
+        {
+            _glyphCache.Clear();
+            _glyphCacheFrame = frame;
+        }
+        if (_glyphCache.TryGetValue((frame, cell), out var cached)) return cached;
         try
         {
             var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
@@ -2192,11 +2288,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 var read = await _glyphDetailed(pixels, geometry, displayIndex, ct).ConfigureAwait(false);
                 LastGlyphStats = read.Stats;
                 ct.ThrowIfCancellationRequested();
-                return read.Glyph;
+                return _glyphCache[(frame, cell)] = read.Glyph;
             }
             var glyph = await _glyph(pixels, geometry, displayIndex, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            return glyph;
+            return _glyphCache[(frame, cell)] = glyph;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -2444,6 +2540,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _terminalConfirmed = false;
         _inputRetry.Invalidate();
         LastCommitted = tokens[^1];
+        // The turn is over: close its clock and record what it cost, so the next turn starts
+        // from a fresh anchor. A committed move is the only thing that ends a turn.
+        var turnCost = _budget.Running ? _budget.Describe() : "budget=idle";
+        _budget.End();
+        Log("turn-total", $"turn={_turnId} committed={string.Join(" ", tokens)} {turnCost}");
         Log("move-committed", string.Join(" ", tokens) + $" [stage=move-committed read={_readId} frame={_frameId} gameEpoch={_gameEpoch}] " +
             $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
             $"startFen={game.StartFen} | history={game.UciMoveList}" + (external ? " | external=true" : ""));

@@ -807,6 +807,11 @@ public partial class MainWindow
         _externalCalibrating = true;
         // Per-stage timing so a slow first move can be attributed to capture, location,
         // settling, model, or session setup instead of one opaque "24 seconds".
+        // The TOTAL is a separate stopwatch started once here. Mark() restarts only the
+        // per-stage one, so the closing line reports the real total instead of the length
+        // of whatever stage happened to run last (the old code printed total=0ms because
+        // it read the stage stopwatch right after restarting it).
+        var total = System.Diagnostics.Stopwatch.StartNew();
         var stage = System.Diagnostics.Stopwatch.StartNew();
         var elapsed = new List<string>();
         void Mark(string name)
@@ -1005,7 +1010,7 @@ public partial class MainWindow
                     _jieqiLastSetup, knownRead: openingRead, newGame: true).ConfigureAwait(true);
                 Mark("session-build");
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "stage-timing",
-                    "new-game " + string.Join(" ", elapsed) + $" total={stage.Elapsed.TotalMilliseconds:F0}ms",
+                    "new-game " + string.Join(" ", elapsed) + $" total={total.Elapsed.TotalMilliseconds:F0}ms",
                     0, JieqiGame.InitialFen));
                 JieqiNotice("[揭棋] 已按标准初始局面开始新局（未做全盘识别）。");
                 return;
