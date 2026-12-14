@@ -201,7 +201,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// <summary>What the two readers said about one unresolved cell, kept so the candidate
     /// panel can show the real OCR text instead of an empty placeholder.</summary>
     private sealed record UnresolvedCellEvidence(Square Cell, string OcrText, double OcrConfidence,
-        string? Note);
+        string? Note, OcrAttempt? Ocr = null, SideEvidence? Side = null, char? Inherited = null);
     private sealed record PreparedDecision(string Fen, string History, string Move);
     /// <summary>What the identity read stated about one frame, and the jieqi moves it
     /// resolved when those were moves. <see cref="Route"/> binds the answer to the route it
@@ -1177,7 +1177,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 if (_unresolved is { } open && _clock.Elapsed - open.Since >= RevealIdentityGrace)
             {
                 SetPhase(JieqiPhase.PausedAmbiguity,
-                    $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份无法确认（{open.Evidence}）。\n" +
+                    $"{JieqiBoardTracker.Describe(open.Cells)}的棋子身份无法确认。\n" +
+                    UnresolvedSummary(open) + "\n" +
                     "单字识别即使读得很准也只是候选：按规则，候选写回后整盘必须恰好对应一条合法揭棋着法才会采纳；" +
                     "若红黑未定或存在多条合法线，就不猜测、不改动棋谱。请核对这几格后校准。" +
                     (_secondReader is null ? "" :
@@ -1623,6 +1624,51 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private readonly Dictionary<Square, JieqiRevealApproval> _approvedIdentities = [];
     private readonly Dictionary<Square, long> _approvedGeneration = [];
 
+    /// <summary>
+    /// Identities established by a COMMITTED move, by square. This is the authoritative
+    /// record the visual reader is checked against, never the other way round: once f7f0 is
+    /// committed, f0 holds a black rook because that rook moved there, and no later frame
+    /// may re-open the question by scoring "black horse 58%".
+    /// <para>Kept across frames on purpose — it is state, not evidence about one frame — and
+    /// discarded when the game generation moves on, because a new game has new pieces. The
+    /// generation is stored beside the map rather than compared lazily: a map with no
+    /// generation is a map nobody can trust.</para>
+    /// </summary>
+    private readonly Dictionary<Square, char> _inherited = [];
+    private long _inheritedGeneration = -1;
+
+    /// <summary>The identity the trusted line says stands on this square, if any.</summary>
+    private char? InheritedIdentity(Square square)
+    {
+        if (_inheritedGeneration != _gameGeneration) return null;
+        return _inherited.TryGetValue(square, out var piece) ? piece : null;
+    }
+
+    /// <summary>Records the identity a committed move fixed on its arrival square.</summary>
+    private void RememberInherited(Square square, char piece)
+    {
+        if (_inheritedGeneration != _gameGeneration)
+        {
+            _inherited.Clear();
+            _inheritedGeneration = _gameGeneration;
+        }
+        _inherited[square] = piece;
+    }
+
+    /// <summary>
+    /// Compares what a frame claims about a square with the identity the committed line
+    /// already fixed there. Returns null when they agree, or a description of the conflict.
+    /// A conflict is REPORTED, never resolved by preferring either side.
+    /// </summary>
+    private string? CheckInheritedIdentity(Square square, char observed)
+    {
+        if (InheritedIdentity(square) is not { } trusted) return null;
+        if (observed == '\0' || JieqiGame.IsDark(observed)) return null;
+        if (observed == trusted) return null;
+        return $"{square.Uci} 的历史身份是 {trusted}（由已确认着法确定），" +
+               $"当前画面读成 {observed}";
+    }
+
     private void RememberApproval(Square cell, JieqiRevealApproval approval)
     {
         _approvedIdentities[cell] = approval;
@@ -2024,6 +2070,38 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     }
 
     /// <summary>
+    /// One line per unresolved cell, naming what is actually known and what is missing:
+    /// the square in both coordinate systems, the colour verdict, the type verdict, the OCR
+    /// attempt, and the identity the committed line already fixed there.
+    /// <para>
+    /// The 20261214 pauses showed one blob of text ("整盘识别 a 84% / p 8%…") in which the
+    /// colour question, the type question and the OCR state were all mixed together, so the
+    /// player could not tell which of the three had actually failed. Splitting the report the
+    /// same way the decision is split is the point: a side that is settled must not look
+    /// unsettled, and an OCR that never ran must not look like an OCR that failed.
+    /// </para>
+    /// </summary>
+    private string UnresolvedSummary(Unresolved open)
+    {
+        var lines = new List<string>();
+        foreach (var cell in open.Cells)
+        {
+            var evidence = open.CellEvidence.FirstOrDefault(e => e.Cell == cell);
+            var parts = new List<string> { $"{cell.Uci}（第{cell.Rank + 1}行第{cell.File + 1}列）" };
+            if (evidence?.Inherited is { } inherited)
+                parts.Add($"历史身份 {inherited}（已确认着法确定，画面只能核对）");
+            if (evidence?.Side is { } side) parts.Add($"阵营 {side.Describe}");
+            if (evidence?.Ocr is { } ocr) parts.Add($"OCR {ocr.Describe}");
+            else if (evidence?.Note is { Length: > 0 } noteOnly) parts.Add(noteOnly);
+            lines.Add(string.Join("；", parts));
+        }
+        // The matcher's own verdict goes last: it says whether the completed board was one
+        // legal successor, which is a different question from any single cell's identity.
+        if (open.Evidence.Length > 0) lines.Add("整盘核验：" + open.Evidence);
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>
     /// What the second reader named on a cell. A glyph does not say which side the piece
     /// is on: that comes from the model's own leading guess when it is a face-up piece,
     /// and otherwise from the rules — a name is only ever used on a board that is one legal line.
@@ -2044,93 +2122,166 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var uncertainCell = read.Uncertain.Any(s => s.Rank == cell.Rank && s.File == cell.File);
         var confirmedFaceUp = revealSide is null && shown != '\0' && !JieqiGame.IsDark(shown) &&
             JieqiIdentityPool.SlotOf(shown) >= 0 && !uncertainCell;
-        IEnumerable<bool> sides = confirmedFaceUp ? [JieqiGame.IsRed(shown)] : [true, false];
 
-        // The route decides the side before the glyph is even looked at. A face-down mover
-        // keeps the colour it started with: that is a fact of the position, not something a
-        // model's red/black guess may overturn. This is the rule-first side assignment the
-        // fused score then only has to choose a TYPE for.
+        // ---- 1. SIDE, decided without looking at a glyph or a fused score --------------
+        // Order of authority: the rules (a face-down mover keeps its colour), then the
+        // confirmed position (a face-up piece already has a colour), then the screen's ink.
+        // A glyph never decides a side, and neither does a fused type score: that number is
+        // P(type | class) on ONE colour's class, so comparing red's and black's is comparing
+        // two different questions. The 20261214 10:27 run did exactly that and put a red
+        // advisor on a cell whose ink is black.
         revealSide ??= route is { MoverWasDark: true } locked && locked.To == cell
             ? locked.MoverRed
             : (bool?)null;
-        if (revealSide is { } known)
+
+        PieceSide side;
+        var sideEvidenceText = "";
+        if (revealSide is { } fixedSide)
         {
-            sides = [known];
-            // Merge the model's two same-type classes into one type probability, so a
-            // split vote between C and c cannot make a cannon look unlikely on a red
-            // arrival. P(type) = P(upper) + P(lower); the side is already known.
-            if (distribution is not null)
-                effective = read with
-                { ClassProbabilities = WithMergedSides(read, cell, known) };
+            side = fixedSide ? PieceSide.Red : PieceSide.Black;
+            sideEvidenceText = $"取{(fixedSide ? "红" : "黑")}方（起点暗子的阵营，规则确定）";
         }
-        // A confirmed high-confidence face-up piece is never rewritten. Any OTHER valid
-        // glyph — 77% included — is soft evidence that enters the joint fusion.
-        if (distribution is not null && LocalGlyphOcr.IsValidGlyphCandidate(glyph) && !confirmedFaceUp)
+        else if (confirmedFaceUp)
+        {
+            side = JieqiGame.IsRed(shown) ? PieceSide.Red : PieceSide.Black;
+            sideEvidenceText = $"取{(JieqiGame.IsRed(shown) ? "红" : "黑")}方（已确认明子 {shown}）";
+        }
+        else
+        {
+            var measured = MeasureSide(cell, read);
+            side = measured.Side;
+            sideEvidenceText = measured.Known
+                ? $"取{(side == PieceSide.Red ? "红" : "黑")}方（画面颜色：{measured.Evidence}）"
+                : measured.Evidence;
+            // A glyph that STATES its side (卒/將/象) is independent colour-ish evidence,
+            // but it is still not a fused score: it is the character's own semantics.
+            // It may only break a tie, never overrule a measured colour.
+            if (!measured.Known && LocalGlyphOcr.GlyphSide(glyph) is { } stated)
+            {
+                side = stated ? PieceSide.Red : PieceSide.Black;
+                sideEvidenceText += $"；单字「{glyph.Text}」自称{(stated ? "红" : "黑")}方，取{(stated ? "红" : "黑")}方作为阵营依据";
+            }
+        }
+
+        // ---- 2. TYPE, fused over both colour classes of that type ---------------------
+        // P(type) = P(RedType) + P(BlackType): the side question is already answered above,
+        // so the two classes are one type's evidence, not two rival identities.
+        var names = new List<char>();
+        var typeEvidence = new List<string>();
+        if (distribution is not null)
         {
             var probs = distribution[cell.Rank * 9 + cell.File];
-            var redFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: true);
-            var blackFused = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: false);
-            var redProb = redFused.Fused;
-            var blackProb = blackFused.Fused;
-            // A glyph that states its side (卒=black) decides directly; otherwise the
-            // higher FUSED score picks the side — but only when the route has not already
-            // fixed it. A known face-down mover keeps its own colour whatever the model says.
-            var glyphSide = LocalGlyphOcr.GlyphSide(glyph);
-            if (revealSide is { } fixedSide)
+            var merged = MergeTypeProbabilities(probs);
+            if (LocalGlyphOcr.IsValidGlyphCandidate(glyph))
             {
-                sides = [fixedSide];
-                if (glyphSide is { } statedGlyph && statedGlyph != fixedSide)
-                    fusionEvidence = $"单字「{glyph.Text}」自称{(statedGlyph ? "红" : "黑")}方，" +
-                        $"与起点暗子的{(fixedSide ? "红" : "黑")}方阵营不符，未采用";
+                var glyphType = JieqiRevealIdentity.GlyphTypeOf(glyph);
+                if (glyphType is { } type)
+                {
+                    var fused = JieqiRevealIdentity.FuseType(glyph, merged, type);
+                    typeEvidence.Add(fused.Evidence);
+                    if (fused.Fused >= JieqiRevealIdentity.FusedAcceptance)
+                    {
+                        var identity = JieqiSideReader.Compose(side, type);
+                        if (identity == '\0')
+                            typeEvidence.Add($"棋种 {type} 已达到阈值，但阵营未定，不生成完整身份");
+                        else if (char.ToUpperInvariant(identity) != 'K' &&
+                                 _game.Pool[side == PieceSide.Red, char.ToUpperInvariant(identity)] <= 0)
+                            typeEvidence.Add("身份池无此棋子");
+                        else
+                            names.Add(identity);
+                    }
+                }
+                else typeEvidence.Add($"单字「{glyph.Text}」不在棋种字表内，未参与棋种融合");
             }
-            else if (glyphSide is { } stated)
-                sides = [stated];
-            else if (redProb > blackProb * 1.05)
-                sides = [true];
-            else if (blackProb > redProb * 1.05)
-                sides = [false];
-            var chosenFused = sides.First() ? redFused : blackFused;
-            effective = read with { ClassProbabilities = WithCellDistribution(read, cell, chosenFused.Probabilities) };
-            var marginNote = MarginNote(read, cell);
-            fusionEvidence = $"融合 {glyph.Text} {glyph.Confidence:P0}：红方 {redFused.Fused:P0} / 黑方 {blackFused.Fused:P0}，" +
-                $"取{(sides.First() ? "红" : "黑")}方 → {chosenFused.Evidence}" +
-                (marginNote is null ? "" : $"；{marginNote}");
+            else typeEvidence.Add("单字不是有效棋子候选，未参与棋种融合");
+            effective = read with { ClassProbabilities = WithCellDistribution(read, cell, merged) };
         }
-        else if (!LocalGlyphOcr.IsValidGlyphCandidate(glyph))
-            fusionEvidence = "单字不是有效棋子候选，未参与融合";
         else if (confirmedFaceUp)
-            fusionEvidence = "已确认明子，不被单字改写";
+            typeEvidence.Add("已确认明子，不被单字改写");
+        else
+            typeEvidence.Add("整盘模型未保留类别分布，无法融合棋种");
 
-        // Judge the FUSED score with the side already decided; no raw Top1/Top2 gate.
-        var names = new List<char>();
-        foreach (var side in sides)
-        {
-            var probs = distribution?[cell.Rank * 9 + cell.File] ?? [];
-            var fused = JieqiRevealIdentity.Fuse(glyph, probs, cell, side);
-            if (fused.Fused < JieqiRevealIdentity.FusedAcceptance) continue;
-            var identity = JieqiRevealIdentity.IdentityOf(glyph, side);
-            if (identity is null) continue;
-            if (char.ToUpperInvariant(identity.Value) != 'K' && _game.Pool[side, char.ToUpperInvariant(identity.Value)] <= 0)
-            { fusionEvidence += "；身份池无此棋子"; continue; }
-            names.Add(identity.Value);
-        }
+        fusionEvidence = $"阵营：{sideEvidenceText}；棋种：" +
+            (typeEvidence.Count == 0 ? "无" : string.Join("；", typeEvidence));
         effectiveRead = effective;
         if (_diagnostics?.IsDetailedOrDeep == true)
         {
             var probs = distribution?[cell.Rank * 9 + cell.File] ?? [];
+            var merged = MergeTypeProbabilities(probs);
             var redF = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: true);
             var blackF = JieqiRevealIdentity.Fuse(glyph, probs, cell, red: false);
-            var side = names.Count > 0 ? (char.IsUpper(names[0])) : (redF.Fused > blackF.Fused);
-            var chosen = side ? redF : blackF;
+            var sideText = side switch { PieceSide.Red => "红", PieceSide.Black => "黑", _ => "未定" };
             _fusionTraces.Add(new CellFusionTrace(cell.Uci, probs, glyph.Text, glyph.Confidence,
                 LocalGlyphOcr.IsValidGlyphCandidate(glyph), LocalGlyphOcr.GlyphSide(glyph)?.ToString() ?? "未定",
-                fusionEvidence ?? "未参与融合", redF.Probabilities, blackF.Probabilities,
-                redF.Fused, blackF.Fused, side ? "红" : "黑", chosen.Fused, chosen.Rank,
-                JieqiRevealIdentity.FusedAcceptance, chosen.Fused >= JieqiRevealIdentity.FusedAcceptance,
+                fusionEvidence, redF.Probabilities, blackF.Probabilities,
+                redF.Fused, blackF.Fused, sideText, names.Count > 0
+                    ? JieqiRevealIdentity.FuseType(glyph, merged, char.ToUpperInvariant(names[0])).Fused : 0,
+                1, JieqiRevealIdentity.FusedAcceptance, names.Count > 0,
                 names.Count > 0, names.Count == 0 ? "无候选" : "通过",
                 names.Count > 0 ? string.Join(",", names) : "未产生身份候选"));
         }
         return names.Distinct().ToList();
+    }
+
+    /// <summary>
+    /// The screen's colour evidence for one cell, independent of glyphs, types, the pool and
+    /// the board half. Uses the ink polarity of the cell's own pixels, with the learned
+    /// palette from already-confirmed pieces as a tie-breaker.
+    /// </summary>
+    private SideEvidence MeasureSide(Square cell, JieqiRead read)
+    {
+        if (_lastStable is not { } frame) return SideEvidence.UnknownOf("没有可用于取色的画面");
+        var index = cell.Rank * 9 + cell.File;
+        if (index < 0 || index >= frame.Cells.Length) return SideEvidence.UnknownOf("格子超出画面");
+        // The confirmed board's colours are handed over as a side map; the reader samples
+        // them itself, so no palette type has to leave the External assembly.
+        var known = new bool?[90];
+        for (var i = 0; i < 90; i++)
+        {
+            var piece = _game.Board[i / 9, i % 9];
+            known[i] = piece == '\0' || JieqiGame.IsDark(piece) ? null : JieqiGame.IsRed(piece);
+        }
+        return JieqiSideReader.Read(frame.Cells[index], frame.Cells, known);
+    }
+
+    /// <summary>
+    /// P(type) = P(red type) + P(black type), for every type. This is the ONLY place the two
+    /// colour classes of one piece are added together, and the result is a TYPE distribution
+    /// that sums to 1: it is never read back as a side decision.
+    /// <para>
+    /// The model has 16 classes (. x plus seven types in each colour). Adding the two classes
+    /// of one type and writing that total onto BOTH would double-count it (a 16-class vector
+    /// summing to 1 would become 1.72). The total is therefore written on the UPPER-case
+    /// class only and the lower-case class zeroed: FuseType indexes by the upper-case class,
+    /// and the colour question has already been answered by <see cref="JieqiSideReader"/> so
+    /// no downstream reader needs the lower-case class any more.
+    /// </para>
+    /// </summary>
+    internal static double[] MergeTypeProbabilities(IReadOnlyList<double> classProbabilities)
+    {
+        var classes = JieqiBoardClassifierWeb16.Classes;
+        var types = "KABNRCP";
+        var merged = new double[classes.Length];
+        var typeTotals = new double[types.Length];
+        for (var i = 0; i < classes.Length && i < classProbabilities.Count; i++)
+        {
+            var c = classes[i];
+            if (c is '.' or 'x') { merged[i] = classProbabilities[i]; continue; }
+            var at = types.IndexOf(char.ToUpperInvariant(c));
+            if (at < 0) { merged[i] = classProbabilities[i]; continue; }
+            typeTotals[at] += classProbabilities[i];
+        }
+        // One slot per TYPE, on the upper-case class. P(.) and P(x) keep their own mass, so
+        // the result stays a probability distribution over the same 16 slots.
+        for (var i = 0; i < classes.Length; i++)
+        {
+            var c = classes[i];
+            if (c is '.' or 'x') continue;
+            var at = types.IndexOf(char.ToUpperInvariant(c));
+            if (at < 0) continue;
+            merged[i] = char.IsUpper(c) ? typeTotals[at] : 0;
+        }
+        return merged;
     }
 
     private static IReadOnlyList<double[]> WithCellDistribution(JieqiRead read, Square cell, double[] cellProbs)
@@ -2261,6 +2412,29 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var cells = position.Unresolved;
         Square.TryParseUci(pending?[2..] ?? "", out var submitted);
         if (position.Recognized || cells.Count == 0) { _unresolved = null; return; }
+
+        // ---- a cell whose identity the committed line already fixed is NOT unresolved ----
+        // This is the 20261214 10:37 defect, and it is a lifecycle rule rather than a
+        // special case for f0: an unresolved set may only contain cells whose identity is
+        // still an open question. After f7f0 was committed, f0 held a black rook BY THE
+        // MOVE; asking the player to choose between "black horse 58%" and "black rook 32%"
+        // re-opened a question the position had already answered, and a wrong pick there
+        // would have rewritten a piece that never moved again.
+        //
+        // The same rule covers every arrival of every committed move, including our own
+        // reveals: a reveal approved at commit time is part of the line, not a per-frame
+        // guess. A cell that stays here would otherwise be re-asked on every frame, because
+        // nothing in the old code ever removed it from the set once the move was accepted.
+        var inherited = cells.Where(cell => InheritedIdentity(cell) is not null).ToArray();
+        if (inherited.Length > 0)
+        {
+            foreach (var cell in inherited)
+                Log("identity-inherited", $"{cell.Uci} 已由已确认着法确定为 {InheritedIdentity(cell)}，" +
+                    "不再作为待确认身份；当前画面只用于核对");
+            cells = cells.Where(cell => InheritedIdentity(cell) is null).ToArray();
+            if (cells.Count == 0) { _unresolved = null; return; }
+        }
+
         if (cells.Count > SecondOpinionLimit || pending is not null && cells.Any(cell => cell != submitted)) return;
         // A cell that is still unresolved has been so since it first was.
         var since = _unresolved is { } open && open.Cells.Any(cells.Contains) ? open.Since : _clock.Elapsed;
@@ -2272,10 +2446,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             var glyph = glyphs is not null && glyphs.TryGetValue(cell, out var g)
                 ? g : new LocalGlyphOcr.Glyph("", 0);
-            var note = glyph.Text.Length == 0 ? _secondReader
-                : LocalGlyphOcr.IsValidGlyphCandidate(glyph) ? null
-                : $"「{glyph.Text}」不在支持字表内";
-            return new UnresolvedCellEvidence(cell, glyph.Text, glyph.Confidence, note);
+            var attempt = glyphs is not null && glyphs.ContainsKey(cell)
+                ? OcrAttempt.FromGlyph(glyph)
+                : OcrAttempt.NotRun(_secondReader ?? "本次没有向单字识别提出该格");
+            var note = attempt.Note;
+            return new UnresolvedCellEvidence(cell, glyph.Text, glyph.Confidence, note,
+                attempt, MeasureSide(cell, read), InheritedIdentity(cell));
         }).ToArray();
         // Increment once per new unresolved set: this is the identity of the move whose
         // reveal is being asked about, independent of how many frames later the player
@@ -2637,6 +2813,23 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         _tracker!.Accept(observation, game);
         _lastStable = observation;
+        // ---- identity follows the piece, not the frame ---------------------------------
+        // A move that was just committed defines the identity of every square it touched.
+        // The arriving piece IS the mover (a face-up mover) or the reveal that the commit
+        // already approved; nothing on the next frame can re-open that question.
+        // The 20261214 10:37 run shows what happens when it can: f7f0 was committed with
+        // f0 = black rook, and three seconds later the same square was put to the player as
+        // "black horse 58% / black rook 32%" — a question that had already been answered by
+        // the move itself. Every identity here is recorded so the next frame's read can be
+        // CHECKED against it instead of replacing it.
+        foreach (var move in answer.Moves)
+        {
+            var arriving = game.Board[move.To.Rank, move.To.File];
+            if (arriving == '\0' || JieqiGame.IsDark(arriving)) continue;
+            RememberInherited(move.To, arriving);
+            Log("identity-inherited", $"{move.To.Uci} = {arriving} 由已确认着法 {move.Token} 确定，" +
+                "后续画面只能核对该身份，不能重新猜");
+        }
         // The marker now on screen belongs to the move just committed, so it must not be
         // offered as the origin of the NEXT move. `_lastCommittedOrigin` covers the frames
         // until the marker settles; `_consumedMarker` covers it from then on, because the

@@ -882,8 +882,18 @@ public sealed class JieqiBoardTracker
     }
 
     /// <summary>"h0" in a form a player can find on the board: rows and columns counted from the top left.</summary>
+    /// <summary>"g4（第6行第7列）" in a form a player can find on the board: rows and columns
+    /// counted from the top left, WITH the UCI coordinate.
+    /// <para>
+    /// The row/column alone is not usable: the 20261214 10:37 pause said "第10行第6列" and the
+    /// player had to work out which of ten rows and nine columns that was. UCI is the
+    /// coordinate every other part of the app (log, matcher trace, move list) already uses,
+    /// so putting it beside the row/column makes the two descriptions checkable against each
+    /// other instead of requiring a mental conversion.
+    /// </para>
+    /// </summary>
     public static string Describe(IEnumerable<Square> squares) =>
-        string.Join("、", squares.Select(s => $"第{s.Rank + 1}行第{s.File + 1}列"));
+        string.Join("、", squares.Select(s => $"{s.Uci}（第{s.Rank + 1}行第{s.File + 1}列）"));
 
     private static char? RevealOf(ChessMove move, JieqiGame game, char[,] target)
     {

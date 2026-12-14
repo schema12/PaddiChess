@@ -193,6 +193,15 @@ public partial class JieqiTakeoverView : UserControl
         if (CandidateCard is null) return;
         var show = _candidates.Cells.Count > 0;
         CandidateCard.IsVisible = show;
+        // The chip list and the board must point at the SAME square. "第10行第6列" alone
+        // made the player count rows; highlighting the square closes that loop, and changing
+        // the active chip moves the highlight with it.
+        if (Board is not null)
+        {
+            Board.Selected = show && Square.TryParseUci(_activeCandidateCell ?? "", out var active)
+                ? active : null;
+            Board.Refresh();
+        }
         if (!show) return;
         CandidateCountText.Text = $"已确认 {_confirmed.Count}/{_candidates.Cells.Count} 格";
         CandidateCellChips.Children.Clear();

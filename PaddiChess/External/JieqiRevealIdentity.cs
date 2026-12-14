@@ -199,6 +199,46 @@ public static class JieqiRevealIdentity
         };
     }
 
+    /// <summary>The piece TYPE a glyph names, colour-free ('A' for both 士 and 仕).
+    /// <para>Colour is a separate question answered by <see cref="JieqiSideReader"/>; a glyph
+    /// is never allowed to answer it. 士 and 仕 are the same type for the same reason
+    /// 車/车 are: the character names a kind of piece, and the ink names its owner.</para>
+    /// </summary>
+    public static char? GlyphTypeOf(LocalGlyphOcr.Glyph glyph)
+    {
+        var type = GlyphType(glyph);
+        return type == '\0' ? null : char.ToUpperInvariant(type);
+    }
+
+    /// <summary>
+    /// Fuses a glyph into ONE type's probability, where <paramref name="mergedProbabilities"/>
+    /// already holds P(type) = P(red type) + P(black type) on both colour classes.
+    /// <para>
+    /// This replaces asking "is it a red advisor or a black advisor" as if that were a colour
+    /// question. It is not: the two numbers are the same type seen through two colour classes,
+    /// and adding them is the only honest reading. The colour comes from the side reader.
+    /// </para>
+    /// </summary>
+    public static (double Fused, string Evidence) FuseType(LocalGlyphOcr.Glyph glyph,
+        IReadOnlyList<double> mergedProbabilities, char type)
+    {
+        if (!LocalGlyphOcr.IsValidGlyphCandidate(glyph) || mergedProbabilities.Count != Classes.Length)
+            return (0, "单字不是有效棋子候选，未参与融合");
+        var upper = Classes.IndexOf(char.ToUpperInvariant(type));
+        if (upper < 0) return (0, $"棋种 {type} 不在整盘模型字表中，未参与融合");
+
+        var modelRaw = mergedProbabilities[upper];
+        var model = Math.Clamp(modelRaw, 1e-6, 1 - 1e-6);
+        var ocr = Math.Clamp(glyph.Confidence, 1e-6, 1 - 1e-6);
+        var logOdds = Math.Log(model / (1 - model)) + Math.Log(ocr / (1 - ocr)) -
+                      Math.Log(Prior / (1 - Prior));
+        var boosted = 1 / (1 + Math.Exp(-logOdds));
+        boosted = Math.Max(boosted, model); // the glyph may agree but never weaken the model
+        var evidence = $"融合 {glyph.Text} {glyph.Confidence:P0} + 棋种 {type} {modelRaw:P0}" +
+            $"（红黑两类已合并）→ {type} {boosted:P0}（最终阈值 {JieqiBoardClassifierWeb16.MinimumConfidence:P0}）";
+        return (boosted, evidence);
+    }
+
     /// <summary>The concrete identity a glyph names for a given side.</summary>
     public static char? IdentityOf(LocalGlyphOcr.Glyph glyph, bool red)
     {
