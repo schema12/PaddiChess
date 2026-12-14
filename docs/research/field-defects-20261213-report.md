@@ -490,10 +490,12 @@ stash 之后重跑仍是 24 / 28**，与上一轮审计记录的基线一致。�
 
 | 项目 | 结果 |
 | --- | --- |
-| 本地 Windows x64 Release | 成功 |
-| 提交 | `7e29264` |
+| 本地 Windows x64 Release | 成功，0 警告 0 错误 |
+| 提交 | `7e29264`（修复）、`8d29eca` / `c1059b4`（报告） |
 | 推送 | `origin/research/jieqi-auto-takeover-reliability` |
-| GitHub Actions | Run [49193793762](https://github.com/schema12/PaddiChess/actions/runs/49193793762) |
+| GitHub Actions | Run [49193793762](https://github.com/schema12/PaddiChess/actions/runs/49193793762) **成功** |
+| 构建提交 | `7e29264`（与本地验证的代码一致） |
+| 产物 | `PaddiChess-Windows-x64-full`（282,248,302 字节，自包含） |
 
 ---
 
