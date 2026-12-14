@@ -136,11 +136,11 @@ OCR **只提供棋种证据**，通过 `GlyphTypeOf` 归一化。`OcrAttempt` �
 ## 14. 构建与提交
 
 - 本地 Windows x64 Release：成功，0 警告 0 错误
-- GitHub Actions：[待填]
+- GitHub Actions：[Run 49241323485](https://github.com/schema12/PaddiChess/actions/runs/49241323485) **成功**（构建 `7d28fd2`，产物 `PaddiChess-Windows-x64-full`；首次 Run 49240888049 因报告中的绝对路径被发布审计拒绝，修正后重跑通过）
 
 ## 15. 提交 hash
 
-- [待填]
+- 代码提交：`7d28fd2`；报告路径修正：`4fb72d7`
 
 ## 16. 仍存在的风险与下一轮实战验证项
 
