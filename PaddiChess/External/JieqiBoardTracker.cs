@@ -322,7 +322,7 @@ public sealed class JieqiBoardTracker
         var undecided = unresolved.Select(s => s.Rank * 9 + s.File).ToHashSet();
         var lines = ResolveLines(game, Candidates(game, pendingBaseMove, recoverMissedPair: true, startFilter), board,
             out var singlePly, undecided);
-        if (lines.Count == 1 && undecided.All(cell => ExplainedByRules(game, lines[0], cell)))
+        if (lines.Count == 1 && undecided.IsSubsetOf(RuleFixedCells(game, lines[0])))
         {
             // The same rule as the locked route, for the path that enumerates candidates: a
             // face-down arrival's identity is never taken from the whole-board model alone,
@@ -788,17 +788,18 @@ public sealed class JieqiBoardTracker
             // Everything the rules already fix must still match the screen; only the reveal
             // squares and the cells the read could not name may differ.
             var expected = replay.Board;
+            var fixedCells = RuleFixedCells(game, line);
             var mismatch = false;
             for (var i = 0; i < 90 && !mismatch; i++)
             {
                 if (expected[i / 9, i % 9] == board[i / 9, i % 9]) continue;
                 var square = new Square(i % 9, i / 9);
                 if (reveals.Contains(square)) continue;
-                if (unresolved.Contains(square) && ExplainedByRules(game, line, i)) continue;
+                if (unresolved.Contains(square) && fixedCells.Contains(i)) continue;
                 mismatch = true;
             }
             if (mismatch) continue;
-            var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
+            var explained = unresolved.Where(s => fixedCells.Contains(s.Rank * 9 + s.File)).ToArray();
             var needs = unresolved.Where(s => !explained.Contains(s)).ToList();
             foreach (var cell in reveals)
                 if (!needs.Contains(cell)) needs.Add(cell);
@@ -820,7 +821,8 @@ public sealed class JieqiBoardTracker
         var (board, changed) = Reconcile(observed, game, frame);
         var unresolved = observed.Uncertain.Where(s => changed.Contains(s.Rank * 9 + s.File)).ToArray();
         var line = new[] { new JieqiMove(route.From, route.To) };
-        var explained = unresolved.Where(s => ExplainedByRules(game, line, s.Rank * 9 + s.File)).ToArray();
+        var fixedCells = RuleFixedCells(game, line);
+        var explained = unresolved.Where(s => fixedCells.Contains(s.Rank * 9 + s.File)).ToArray();
         var needs = unresolved.Where(s => !explained.Contains(s)).ToList();
         foreach (var cell in RevealCells(game, line, board))
             if (!needs.Contains(cell)) needs.Add(cell);
@@ -828,22 +830,55 @@ public sealed class JieqiBoardTracker
     }
 
     /// <summary>
-    /// Whether the rules alone fix this cell: a square a piece left, or the arrival of a
-    /// piece that was already face-up when the line started. A face-down mover's arrival is
-    /// not among them — what it turned up with exists only on the screen.
+    /// The cells whose content the rules alone fix for one line: every square a piece LEAVES
+    /// (empty afterwards) and every arrival of a piece that was already face up. A face-down
+    /// mover's arrival is not among them — what it turned up with exists only on the screen.
+    /// <para>
+    /// Both plies are judged by the same rule, which is why a reply's arithmetic is computed
+    /// from the position after the first move, not from the start. The old code only excused a
+    /// reply that landed on the square our own move had just reached (a recapture); every
+    /// ordinary reply was therefore reported as needing an identity. The 20261213 18:25 run
+    /// proved what that costs: our g3g4 (face-down, arrival g4) was answered by a face-up
+    /// black rook d4xc4, whose arrival c4 the rules DO fix. Because c4 was listed as needing
+    /// evidence, the plan asked the screen about it; that cell is not the reveal, so the only
+    /// answer was the model's, the pool refused the red elephant it named
+    /// ("身份池无此棋子"), the plan went empty, the whole frame stayed unresolved, and the loop
+    /// never asked about g4 at all — the one cell whose identity genuinely exists only on the
+    /// screen. The ticket ran out its 20 s and the session paused. Nothing in that chain was a
+    /// pool defect: the pool was right to reject a red elephant the board already had two of.
+    /// </para>
+    /// <para>Computed once per line: this runs inside a 90-cell scan of every candidate line,
+    /// and replaying the game per cell would make planning quadratic in the history.</para>
     /// </summary>
-    private static bool ExplainedByRules(JieqiGame game, IReadOnlyList<JieqiMove> line, int cell)
+    private static HashSet<int> RuleFixedCells(JieqiGame game, IReadOnlyList<JieqiMove> line)
     {
-        var from = new Square(cell % 9, cell / 9);
-        var mover = line[0];
-        if (mover.From == from) return true;
-        var startPiece = game.Board[mover.From.Rank, mover.From.File];
-        if (mover.To == from) return !JieqiGame.IsDark(startPiece);
-        // A reply's arrival: the second mover is whatever the first move left on its square.
-        if (line.Count == 2 && line[1].To == from && line[1].From == mover.To)
-            return !JieqiGame.IsDark(startPiece) && !JieqiGame.IsDark(line[1].RevealedIdentity == '\0'
-                ? startPiece : line[1].RevealedIdentity);
-        return false;
+        var fixedCells = new HashSet<int>();
+        var replay = ReplayOf(game);
+        foreach (var move in line)
+        {
+            fixedCells.Add(move.From.Rank * 9 + move.From.File);
+            var mover = replay.Board[move.From.Rank, move.From.File];
+            if (mover == '\0') break;
+            // A face-up mover arrives as itself; a face-down one needs a reveal to replay the
+            // line, but its arrival stays the screen's question and is deliberately NOT added.
+            var dark = JieqiGame.IsDark(mover);
+            if (!dark) fixedCells.Add(move.To.Rank * 9 + move.To.File);
+            if (!replay.TryMove(move.From, move.To, dark ? RevealFor(move, replay) : null, null, out _))
+                break;
+        }
+        return fixedCells;
+    }
+
+    /// <summary>The reveal a face-down ply must be replayed with to keep replaying the line.
+    /// It only has to be a legal identity of the mover's side: which squares changed hands does
+    /// not depend on what was turned up.</summary>
+    private static char RevealFor(JieqiMove move, JieqiGame replay)
+    {
+        if (move.RevealedIdentity != '\0') return move.RevealedIdentity;
+        var side = JieqiGame.IsRed(replay.Board[move.From.Rank, move.From.File]);
+        foreach (var identity in replay.PoolIdentities(side))
+            if (replay.Pool[side, identity] > 0) return identity;
+        return '\0';
     }
 
     /// <summary>"h0" in a form a player can find on the board: rows and columns counted from the top left.</summary>

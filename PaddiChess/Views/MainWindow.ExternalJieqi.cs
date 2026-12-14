@@ -224,6 +224,12 @@ public partial class MainWindow
             return;
         }
         JieqiPage.Bind(_jieqiSession);
+        // The host's own status line must agree with the page. After a pause it kept the last
+        // notice it wrote ("已连接，可开始接管") while the page's badge and the disabled Start
+        // button said otherwise, so the window told the player two different things at once.
+        // While paused, the session's reason is the only correct text for both surfaces.
+        if (_jieqiSession.Phase is JieqiPhase.PausedVerification or JieqiPhase.PausedAmbiguity)
+            ExternalStatusText.Text = "[揭棋] " + _jieqiSession.Status;
         // A paused identity read exposes the unresolved cells for manual confirmation;
         // every other state hides the panel.
         if (_jieqiSession.Phase is JieqiPhase.PausedAmbiguity)

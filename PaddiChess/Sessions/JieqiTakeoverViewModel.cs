@@ -62,6 +62,10 @@ public sealed class JieqiTakeoverViewModel
     public bool IsRunning => _snapshot.Phase is JieqiPhase.Observing or JieqiPhase.Thinking or JieqiPhase.InputPending;
     public bool NeedsAttention => _snapshot.Phase is JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification;
     public bool CanStart => _snapshot.CanStart;
+    /// <summary>Whether this pause is waiting on a person to name a dark piece in place.
+    /// The page uses it to point at the candidate panel instead of a re-locate that would
+    /// read the same unreadable square again.</summary>
+    public bool HasCandidateCells { get; set; }
     public bool CanStop => _snapshot.CanStop;
     public bool CanCorrectTurn => _snapshot.CanCorrectTurn;
     /// <summary>Calibration is a separate capability from stopping the loop: every connected

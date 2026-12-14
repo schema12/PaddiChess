@@ -84,6 +84,56 @@ public class JieqiPoolReconciliationTests
         Assert.Equal(1, withCapture[false, 'R']);
     }
 
+    // ------------------------------------------------------- the 20261213 18:22 defect ------
+    // The rebuilt root from that run: two red rooks already on the board (R5R2 / R5R2) while
+    // the carried history pool still held a red rook. Comparing TOTAL counts was satisfied
+    // (13 identities for 13 face-down pieces), so the old code kept the illegal pool; LoadFen
+    // accepted it (per-type consistency is not checked there) and the next reveal failed deep
+    // inside an unrelated move with "红方R的已揭示数量超过初始数减去身份池".
+    private const string TwoRedRooks =
+        "xxxxkxx1x/9/1x4nx1/2x1x1x2/a7p/R5R2/2X1X1X2/1X5X1/9/XXXXKXXXX w " +
+        "R1A2C2P5N1B2r2a1c2p4n1b2 0 1";
+
+    [Fact]
+    public void ATotalCountIsNotAConsistencyCheck()
+    {
+        var game = GameOf(TwoRedRooks);
+        var carried = JieqiIdentityPool.TryParse("R1A2C2P5N1B2r2a1c2p4n1b2")!;
+        // "Enough pieces" is satisfied — this is exactly why the old proxy passed.
+        Assert.True(carried.Total(true) >= JieqiGame.CountDark(game.Board, true));
+        Assert.True(carried.Total(false) >= JieqiGame.CountDark(game.Board, false));
+        // The pool is nevertheless illegal: it still claims a red rook while two are on show.
+        Assert.NotNull(JieqiPoolReconciliation.Problem(game.Board, carried));
+        Assert.Contains("红方R的已揭示数量超过初始数减去身份池",
+            JieqiPoolReconciliation.Problem(game.Board, carried));
+    }
+
+    [Fact]
+    public void TheRebuiltRootFromThatRunIsConsistentAndRefusesTheIllegalPool()
+    {
+        var game = GameOf(TwoRedRooks);
+        var carried = JieqiIdentityPool.TryParse("R1A2C2P5N1B2r2a1c2p4n1b2")!;
+        var (chosen, _) = JieqiPoolReconciliation.Choose(game.Board, carried, NoCaptures, NoCaptures);
+        Assert.Equal(0, chosen[true, 'R']);   // both red rooks are on the board
+        var rebuilt = new JieqiGame();
+        rebuilt.LoadFen($"{(TwoRedRooks.Split(' ')[0])} w {chosen.Serialize()} 0 1");
+        Assert.Null(rebuilt.ValidateIdentityBookkeeping());
+    }
+
+    [Fact]
+    public void AnInconsistentRebuildIsRefusedRatherThanAdopted()
+    {
+        // The gate itself: an adopted root must pass ValidateIdentityBookkeeping. Loading the
+        // illegal pool directly is accepted by LoadFen, which is why the gate has to exist.
+        var game = GameOf(TwoRedRooks);
+        var illegal = JieqiIdentityPool.TryParse("R1A2C2P5N1B2r2a1c2p4n1b2")!;
+        var adopted = new JieqiGame();
+        adopted.LoadFen($"{TwoRedRooks.Split(' ')[0]} w {illegal.Serialize()} 0 1");
+        Assert.NotNull(adopted.ValidateIdentityBookkeeping());
+        Assert.Contains("红方R的已揭示数量超过初始数减去身份池",
+            adopted.ValidateIdentityBookkeeping());
+    }
+
     [Fact]
     public void AFullStartPositionNeedsNoRebuild()
     {

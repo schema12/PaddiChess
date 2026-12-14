@@ -1,7 +1,12 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using PaddiXiangqi.Core;
 using PaddiXiangqi.Engine;
 using PaddiXiangqi.External;
+
+// The ticket lifecycle rule is the one thing a test must be able to state directly: a commit
+// may retire a ticket only when it provably contains that ticket's own move.
+[assembly: InternalsVisibleTo("PaddiChess.Tests")]
 
 namespace PaddiXiangqi.Sessions;
 
@@ -1952,6 +1957,35 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             }
         }
 
+        // Nothing was accepted, but the planner still knows which cell's identity only the
+        // screen can supply. Reporting that cell as unresolved is what turns an opaque
+        // "变化无法对应合法揭棋着法" pause into a question the player can answer — the
+        // candidate panel is built from exactly this set.
+        // <para>
+        // This is the second half of the 20261213 18:25 failure. The planner asked OCR about
+        // the arrival of our own face-down mover, the fused score (75%) fell below the 80%
+        // gate, and the frame reported NO unresolved cell at all: the matcher had only been
+        // able to say "single-ply-mismatch". The player was therefore never shown the one
+        // square that blocked the move, and the only visible outcome was a 20 s ticket
+        // timeout followed by a continuity rebuild.
+        // </para>
+        // It is not a relaxation: the cell stays uncommitted, nothing is written to the
+        // position, and a pick still has to pass TryMove and the pool.
+        if (accepted.Count == 0 && plans.Count == 1 &&
+            plans[0].NeedsEvidence.Count is > 0 and <= SecondOpinionLimit && !position.Recognized)
+        {
+            cells = plans[0].NeedsEvidence;
+            position = position with
+            {
+                Unresolved = cells,
+                Failure = JieqiMatchFailure.UnresolvedPieceIdentity,
+                Message = attempted == 0
+                    ? $"{JieqiBoardTracker.Describe(cells)}的棋子身份需要屏幕确认"
+                    : $"{JieqiBoardTracker.Describe(cells)}的棋子身份自动核验未通过" +
+                      $"（尝试 {attempted} 组，成功 0 组）"
+            };
+        }
+
         var evidence = SecondOpinionEvidence(read, cells,
             cells.Select(c => glyphByCell.TryGetValue(c, out var g) ? g : new LocalGlyphOcr.Glyph("", 0)).ToArray(),
             cells.Select(c => namedByCell.FirstOrDefault(n => n.Key.Cell == c).Value ?? []).ToArray(), _secondReader) +
@@ -2486,6 +2520,52 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         return true;
     }
 
+    /// <summary>
+    /// Whether a committed line is provably the pending ticket's own move, so the ticket may
+    /// become <see cref="JieqiInputTicketStatus.Confirmed"/>.
+    /// <para>
+    /// The 20261213 18:23 defect: <c>g2-s1-0004 b2b9</c> was marked "已由棋盘确认" by a commit
+    /// that recorded <c>g0e2P c9e7r</c> — a completely different move. The confirmation was
+    /// unconditional, so ANY commit retired the ticket, and the guard that should have caught
+    /// the mismatch (first ply must equal the pending move) lived in a branch that only runs
+    /// while <c>_pendingBaseMove</c> is set — which a re-locate clears. A ticket therefore
+    /// became "confirmed" by an unrelated move, and a move that could still be sitting on the
+    /// page was forgotten.
+    /// </para>
+    /// <para>
+    /// Four things must all hold, and each rules out a different impostor: the line's FIRST
+    /// ply is the ticket's move (same from/to — a ticket stores geometry only, never the
+    /// reveal); the ticket's baseline position is where the commit was applied; the game
+    /// generation matches; and the ticket had actually been dispatched.
+    /// </para>
+    /// </summary>
+    internal static bool ProvenByCommit(JieqiInputTicket ticket, IReadOnlyList<string> line,
+        string baseFen, long gameGeneration)
+    {
+        // Only a ticket that was actually DISPATCHED can be retired by a board. A Prepared
+        // ticket records an intention, not an input: no click was ever produced, so the board
+        // showing that move is the player's own move or a coincidence, not proof that ours
+        // landed. Confirming it would silently drop an input that still has to be sent.
+        if (ticket.Status is not (JieqiInputTicketStatus.DispatchStarted
+            or JieqiInputTicketStatus.AwaitingConfirmation
+            or JieqiInputTicketStatus.Uncertain)) return false;
+        if (ticket.GameGeneration != gameGeneration) return false;
+        if (line.Count == 0) return false;
+        // Same move: the first ply's from/to is the ticket's move. A face-down mover's reveal
+        // is part of the identity, not of the geometry; `Move` in a ticket is always from/to
+        // only, so the comparison is on the coordinates.
+        if (!string.Equals(line[0], ticket.Move, StringComparison.Ordinal)) return false;
+        // The ticket's baseline must be the position this move was applied to. A rebuilt root
+        // is a different position even when the geometry happens to match: the same from/to
+        // then describes a different move.
+        static string Key(string fen)
+        {
+            var fields = fen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return fields.Length >= 2 ? fields[0] + " " + fields[1] : fen;
+        }
+        return string.Equals(Key(ticket.BeforeFen), Key(baseFen), StringComparison.Ordinal);
+    }
+
     /// <summary>Applies the confirmed line, one move or a move with the reply that landed
     /// before it could be read. The screen is the record's source: a move by the
     /// controller's side that this loop did not send is recorded like any other.</summary>
@@ -2493,6 +2573,10 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         var game = _game;
         var line = change.Match.Moves;
+        // The position the committed line is applied TO. A ticket describes one move made
+        // from one position; if the game has advanced since, "same from/to" is not the same
+        // move and cannot retire that ticket.
+        var commitBaseFen = game.CurrentFen();
         // A candidate the gate confirmed needs the identity read of that very frame; a
         // frame whose identity was not read yet waits, and nothing is applied.
         if (_identityAnswer is not { } answer || !ReferenceEquals(answer.Observation, observation) ||
@@ -2571,20 +2655,41 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _prepared = null;
         _pendingBaseMove = null;
         // The board proved the submitted move (the matched line starts with it). Confirm
-        // the ticket; a later rebuild reads this state instead of re-clicking.
+        // The board proved a line. It settles the ticket ONLY if that line is provably the
+        // ticket's own move; see ProvenByCommit.
         if (_inputTicket is { } confirmedTicket)
         {
-            _inputTicket = confirmedTicket with
+            if (ProvenByCommit(confirmedTicket, line, commitBaseFen, _gameGeneration))
             {
-                Status = JieqiInputTicketStatus.Confirmed,
-                ExpectedFen = game.CurrentFen(),
-                ConfirmationEvidence = $"board={game.CurrentFen()} line={string.Join(" ", tokens)} " +
-                    $"frame={_frameId} read={_readId}",
-                LastObservationFrameId = _frameId
-            };
-            _ticketStore?.Save(_inputTicket);
-            Log("ticket-confirmed", $"{_inputTicket.Id} {confirmedTicket.Move} 已由棋盘确认 " +
-                $"[gameGeneration={_gameGeneration}]");
+                _inputTicket = confirmedTicket with
+                {
+                    Status = JieqiInputTicketStatus.Confirmed,
+                    ExpectedFen = game.CurrentFen(),
+                    ConfirmationEvidence = $"board={game.CurrentFen()} line={string.Join(" ", tokens)} " +
+                        $"frame={_frameId} read={_readId}",
+                    LastObservationFrameId = _frameId
+                };
+                _ticketStore?.Save(_inputTicket);
+                Log("ticket-confirmed", $"{_inputTicket.Id} {confirmedTicket.Move} 已由棋盘确认 " +
+                    $"[gameGeneration={_gameGeneration}]");
+            }
+            else if (confirmedTicket.Status is JieqiInputTicketStatus.AwaitingConfirmation
+                     or JieqiInputTicketStatus.DispatchStarted)
+            {
+                // This commit is a DIFFERENT move. It neither proves the ticket nor clears it:
+                // the input may still be sitting on the page, so the ticket moves to the one
+                // state that forbids an automatic resend and says why.
+                _inputTicket = confirmedTicket with
+                {
+                    Status = JieqiInputTicketStatus.Uncertain,
+                    UncertaintyReason = $"待确认着法 {confirmedTicket.Move} 未被本次提交" +
+                        $"（{string.Join(" ", tokens)}）证明，输入可能仍在网页上",
+                    LastObservationFrameId = _frameId
+                };
+                _ticketStore?.Save(_inputTicket);
+                Log("ticket-unrelated-commit", $"{_inputTicket.Id} {confirmedTicket.Move} 与本次提交 " +
+                    $"{string.Join(" ", tokens)} 无关，保留为不确定，禁止自动重发");
+            }
         }
         _fullMoveResends = 0;   // each move starts with its own retry budget
         _terminalConfirmed = false;
@@ -2971,15 +3076,38 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             // mid-game root from the freshly recognized board and the known pool.
             adopted = new JieqiGame();
             var boardField = JieqiBoardClassifier.BoardFen(currentRead.ToBoard());
-            var pool = historyGame.Pool.Copy();
-            if (pool.Total(true) < JieqiGame.CountDark(currentRead.ToBoard(), true) ||
-                pool.Total(false) < JieqiGame.CountDark(currentRead.ToBoard(), false))
-                pool = JieqiPoolReconciliation.Choose(currentRead.ToBoard(), null,
-                    JieqiCaptureReconciliation.CapturesBy(historyGame, true),
-                    JieqiCaptureReconciliation.CapturesBy(historyGame, false)).Pool;
+            // The pool is carried from the history ONLY when it still DESCRIBES the board.
+            // Comparing total counts was the 20261213 18:22 defect: the history pool held
+            // 13 identities for 13 face-down pieces, so it looked sufficient, but it still
+            // claimed a red rook was available while the board already showed two — the
+            // load succeeded and the next reveal failed deep inside a move with
+            // "红方R的已揭示数量超过初始数减去身份池". "Enough pieces" is not "consistent":
+            // every revealed piece must also be gone from its side's pool.
+            var (pool, poolReason) = JieqiPoolReconciliation.Choose(currentRead.ToBoard(),
+                historyGame.Pool.Copy(),
+                JieqiCaptureReconciliation.CapturesBy(historyGame, true),
+                JieqiCaptureReconciliation.CapturesBy(historyGame, false));
             adopted.LoadFen($"{boardField} {(historyGame.RedToMove ? 'w' : 'b')} {pool.Serialize()} 0 1");
             Log("manual-rebuild", $"moveStep={stepId} 无法证明连续（{continuity.Reason}），" +
-                $"以当前帧重建：{adopted.CurrentFen()}");
+                $"以当前帧重建：{adopted.CurrentFen()}；身份池：{poolReason}");
+        }
+
+        // ---- 3b. The rebuilt position must be internally consistent BEFORE it is adopted ---
+        // A rebuilt root becomes the baseline every later move is judged against. Adopting an
+        // inconsistent one does not fail here — it fails many frames later, inside an
+        // unrelated move, as a pool complaint that names a piece the player never touched.
+        // Refuse now and say WHICH relation broke, so the screen can be corrected instead of
+        // the ledger being patched downstream.
+        if (adopted.ValidateIdentityBookkeeping() is { } rebuildProblem)
+        {
+            var conflict = $"重建后的局面账本不一致：{rebuildProblem}";
+            SetPhase(JieqiPhase.PausedAmbiguity,
+                $"{conflict}\n局面：{adopted.CurrentFen()}\n身份池：{adopted.Pool.Serialize()}；" +
+                $"暗子 红{JieqiGame.CountDark(adopted.Board, true)}/黑{JieqiGame.CountDark(adopted.Board, false)}。\n" +
+                "未采用该局面，也未进入自动接管；请点击「暂停并校正」直接核对棋盘与双方吃子记录。");
+            Log("manual-rebuild-conflict",
+                $"moveStep={stepId} {conflict} fen={adopted.CurrentFen()} pool={adopted.Pool.Serialize()}");
+            return conflict;
         }
 
         // ---- 4. Adopt atomically: game, tracker, baseline and pixel reference together ----

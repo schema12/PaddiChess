@@ -59,7 +59,7 @@ public partial class JieqiTakeoverView : UserControl
     public void SetNotice(string message)
     {
         _notice = message;
-        StatusText.Text = message;
+        RenderStatusLine();
     }
 
     /// <summary>
@@ -169,7 +169,10 @@ public partial class JieqiTakeoverView : UserControl
         _candidates = set;
         _confirmed.Clear();
         _activeCandidateCell = set.Cells.FirstOrDefault()?.Uci;
+        _model.HasCandidateCells = set.Cells.Count > 0;
         RenderCandidates();
+        // The pause line names the panel that just appeared.
+        RenderStatusLine();
     }
 
     public void HideCandidates()
@@ -177,7 +180,9 @@ public partial class JieqiTakeoverView : UserControl
         _candidates = JieqiCandidateSet.Empty;
         _confirmed.Clear();
         _activeCandidateCell = null;
+        _model.HasCandidateCells = false;
         RenderCandidates();
+        RenderStatusLine();
     }
 
     /// <summary>What the player has confirmed so far, keyed by UCI.</summary>
@@ -292,13 +297,13 @@ public partial class JieqiTakeoverView : UserControl
         RedPoolText.Text = "红 " + state.RedPoolText;
         BlackPoolText.Text = "黑 " + state.BlackPoolText;
         TargetText.Text = _model.TargetText;
-        // A connection notice (loading / error / review prompt) outranks the idle
-        // projection text; a live session's own status takes over once connected.
-        StatusText.Text = _notice is not null && !_model.IsConnected
-            ? _notice
-            : string.IsNullOrEmpty(_model.StatusText)
-                ? "连接后持续同步并准备着法；开始接管后才发送落子。"
-                : _model.StatusText;
+        // The bottom line must never contradict the badge and the Start button.
+        // A paused session is CONNECTED, so the old rule ("a connection notice outranks the
+        // idle projection once connected") fell through to the session's own Status — but the
+        // wording produced right after connecting ("已连接，可开始接管") is a NOTICE that was
+        // set once and never cleared. With Start disabled by the pause, the page said both
+        // "已暂停·需核对落子" and "已连接，可开始接管".
+        RenderStatusLine();
         StartButton.IsEnabled = _model.CanStart;
         StopButton.IsEnabled = _model.CanStop;
         // Connect is available only while no session exists; once connected the
@@ -325,8 +330,36 @@ public partial class JieqiTakeoverView : UserControl
         RefreshCalibrationState();
     }
 
-    private void Connect_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Connect);
+    /// <summary>
+    /// The one line a paused page shows. It names the pause, the reason the session recorded,
+    /// and the action that can actually resolve it. Start stays disabled while paused — that
+    /// safety rule is untouched; this only stops the page from advertising an action it has
+    /// just refused.
+    /// </summary>
+    private string PauseLine(JieqiTakeoverViewModel model)
+    {
+        var reason = string.IsNullOrWhiteSpace(model.StatusText) ? null : model.StatusText;
+        // A pause caused by an unnameable dark piece is answered by naming it in place; every
+        // other pause is answered by re-reading the board, which is what 重新定位 does. The
+        // candidate panel is the difference between the two.
+        var action = model.HasCandidateCells
+            ? "请在下方候选格确认身份；确认后会自动重新同步网页局面。"
+            : model.Phase == JieqiPhase.PausedAmbiguity
+                ? "请点击「重新定位」重新读取棋盘，或点「暂停并校正」直接核对。"
+                : "请点击「重新定位」重新读取棋盘后继续。";
+        return reason is null ? action : reason + "\n" + action;
+    }
 
+    private void RenderStatusLine()
+    {
+        var noticeLine = _notice is not null && !_model.IsConnected ? _notice : null;
+        var statusLine = string.IsNullOrEmpty(_model.StatusText)
+            ? "连接后持续同步并准备着法；开始接管后才发送落子。"
+            : _model.StatusText;
+        StatusText.Text = _model.NeedsAttention ? PauseLine(_model) : noticeLine ?? statusLine;
+    }
+
+    private void Connect_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Connect);
     private void BackToOrdinary_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.SwitchToOrdinary);
 
     private void RefreshWindows_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RefreshWindows);
