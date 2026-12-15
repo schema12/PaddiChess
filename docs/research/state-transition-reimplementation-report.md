@@ -10,8 +10,8 @@
 - 最终分支：`research/jieqi-auto-takeover-reliability`
 - 基线 HEAD：`5b109be`
 - 实施 commit：
-  - `feat(jieqi): simulate candidate lines from the authoritative game`
-  - `docs(jieqi): record the state-transition reimplementation`
+  - `7fcac7d feat(jieqi): simulate candidate lines from the authoritative game`（代码、测试与本报告）
+  - 报告链接更新提交见本节末尾
 - 工作区：提交后干净
 - 推送：已推送到 `origin/research/jieqi-auto-takeover-reliability`
 - 未合并 main，未改写远端历史。
@@ -105,7 +105,7 @@
 ## E. 构建结果
 
 - 本地 `dotnet build PaddiChess.slnx -c Release`：成功，0 错误；仅 2 条既有测试分析器警告。
-- GitHub Actions Windows x64 构建：由 `build-windows-artifact.yml` 手动触发（`workflow_dispatch`, `build_type=full`），Run 链接见交付说明。
+- GitHub Actions Windows x64 构建：[Run 49586481712](https://github.com/schema12/PaddiChess/actions/runs/49586481712) 成功（`build-windows-artifact.yml`, `build_type=full`, 提交 `7fcac7d`）。
 - 构建产物：`PaddiChess-Windows-x64-full`（含正式模型文件，模型 SHA256 未改变）。
 
 ## F. 未解决问题与人工验证项
