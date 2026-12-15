@@ -191,8 +191,10 @@ public sealed record JieqiCandidateCell(
     string Uci, string Label, IReadOnlyList<JieqiCandidateOption> Options,
     string OcrText, double OcrConfidence, string? Note);
 
-/// <summary>The candidate set shown beside the live board while a read is unresolved.</summary>
-public sealed record JieqiCandidateSet(IReadOnlyList<JieqiCandidateCell> Cells)
+/// <summary>The candidate set shown beside the live board while a read is unresolved.
+/// <see cref="Version"/> is the MoveStepId the set belongs to, so a state refresh of the
+/// SAME unresolved step keeps the player's picks instead of clearing them.</summary>
+public sealed record JieqiCandidateSet(IReadOnlyList<JieqiCandidateCell> Cells, int Version = 0)
 {
     public static JieqiCandidateSet Empty { get; } = new([]);
 }

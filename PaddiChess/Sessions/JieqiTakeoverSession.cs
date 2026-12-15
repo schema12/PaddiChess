@@ -196,7 +196,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         BoardObservation Observation, JieqiRead Read, JieqiRouteLock? Route,
         IReadOnlyList<UnresolvedCellEvidence> CellEvidence,
         string? PendingMove, string SourceFen, string SourcePool, bool SourceRedToMove,
-        int FrameId, int ReadId, int MoveStepId);
+        int FrameId, int ReadId, int MoveStepId, JieqiGame? SourceGame = null);
 
     /// <summary>What the two readers said about one unresolved cell, kept so the candidate
     /// panel can show the real OCR text instead of an empty placeholder.</summary>
@@ -230,6 +230,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public IReadOnlyList<JieqiSessionEvent> Events { get { lock (_gate) return _events.ToArray(); } }
     private readonly List<JieqiSessionEvent> _events = [];
     public JieqiGame Game => _game;
+    /// <summary>Whether this session's authoritative game started from a recorded line
+    /// (Original) or from a picture the user explicitly adopted as a new root (Rebuilt).
+    /// A rebuilt root's "unchanged" says nothing about the discarded game.</summary>
+    public string RootKind { get; private set; } = "Original";
+    /// <summary>Marks this session's position as rebuilt from a picture. Called only by the
+    /// explicit rebuild action; never by an automatic recovery path.</summary>
+    public void MarkRebuiltRoot() => RootKind = "Rebuilt";
     public bool ControllerRed => _controllerRed;
     public BoardCalibration? Calibration => _calibration;
     public ExternalWindow? Target => _target;
@@ -245,7 +252,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public JieqiLogicalBaseline LogicalBaseline() => new(
         _game.StartFen, _game.UciMoveList, _game.RedToMove, _game.Pool.Serialize(),
         _game.TotalPly, _game.CurrentFen(), _consumedMarker, _marker.CurrentMarker,
-        _lastCommittedOrigin);
+        _lastCommittedOrigin, RootKind);
 
     /// <summary>
     /// Whether the board on screen is a legal successor of this session's confirmed position.
@@ -1624,51 +1631,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private readonly Dictionary<Square, JieqiRevealApproval> _approvedIdentities = [];
     private readonly Dictionary<Square, long> _approvedGeneration = [];
 
-    /// <summary>
-    /// Identities established by a COMMITTED move, by square. This is the authoritative
-    /// record the visual reader is checked against, never the other way round: once f7f0 is
-    /// committed, f0 holds a black rook because that rook moved there, and no later frame
-    /// may re-open the question by scoring "black horse 58%".
-    /// <para>Kept across frames on purpose — it is state, not evidence about one frame — and
-    /// discarded when the game generation moves on, because a new game has new pieces. The
-    /// generation is stored beside the map rather than compared lazily: a map with no
-    /// generation is a map nobody can trust.</para>
-    /// </summary>
-    private readonly Dictionary<Square, char> _inherited = [];
-    private long _inheritedGeneration = -1;
-
-    /// <summary>The identity the trusted line says stands on this square, if any.</summary>
-    private char? InheritedIdentity(Square square)
-    {
-        if (_inheritedGeneration != _gameGeneration) return null;
-        return _inherited.TryGetValue(square, out var piece) ? piece : null;
-    }
-
-    /// <summary>Records the identity a committed move fixed on its arrival square.</summary>
-    private void RememberInherited(Square square, char piece)
-    {
-        if (_inheritedGeneration != _gameGeneration)
-        {
-            _inherited.Clear();
-            _inheritedGeneration = _gameGeneration;
-        }
-        _inherited[square] = piece;
-    }
-
-    /// <summary>
-    /// Compares what a frame claims about a square with the identity the committed line
-    /// already fixed there. Returns null when they agree, or a description of the conflict.
-    /// A conflict is REPORTED, never resolved by preferring either side.
-    /// </summary>
-    private string? CheckInheritedIdentity(Square square, char observed)
-    {
-        if (InheritedIdentity(square) is not { } trusted) return null;
-        if (observed == '\0' || JieqiGame.IsDark(observed)) return null;
-        if (observed == trusted) return null;
-        return $"{square.Uci} 的历史身份是 {trusted}（由已确认着法确定），" +
-               $"当前画面读成 {observed}";
-    }
-
     private void RememberApproval(Square cell, JieqiRevealApproval approval)
     {
         _approvedIdentities[cell] = approval;
@@ -2088,8 +2050,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             var evidence = open.CellEvidence.FirstOrDefault(e => e.Cell == cell);
             var parts = new List<string> { $"{cell.Uci}（第{cell.Rank + 1}行第{cell.File + 1}列）" };
-            if (evidence?.Inherited is { } inherited)
-                parts.Add($"历史身份 {inherited}（已确认着法确定，画面只能核对）");
             if (evidence?.Side is { } side) parts.Add($"阵营 {side.Describe}");
             if (evidence?.Ocr is { } ocr) parts.Add($"OCR {ocr.Describe}");
             else if (evidence?.Note is { Length: > 0 } noteOnly) parts.Add(noteOnly);
@@ -2413,28 +2373,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Square.TryParseUci(pending?[2..] ?? "", out var submitted);
         if (position.Recognized || cells.Count == 0) { _unresolved = null; return; }
 
-        // ---- a cell whose identity the committed line already fixed is NOT unresolved ----
-        // This is the 20261214 10:37 defect, and it is a lifecycle rule rather than a
-        // special case for f0: an unresolved set may only contain cells whose identity is
-        // still an open question. After f7f0 was committed, f0 held a black rook BY THE
-        // MOVE; asking the player to choose between "black horse 58%" and "black rook 32%"
-        // re-opened a question the position had already answered, and a wrong pick there
-        // would have rewritten a piece that never moved again.
-        //
-        // The same rule covers every arrival of every committed move, including our own
-        // reveals: a reveal approved at commit time is part of the line, not a per-frame
-        // guess. A cell that stays here would otherwise be re-asked on every frame, because
-        // nothing in the old code ever removed it from the set once the move was accepted.
-        var inherited = cells.Where(cell => InheritedIdentity(cell) is not null).ToArray();
-        if (inherited.Length > 0)
-        {
-            foreach (var cell in inherited)
-                Log("identity-inherited", $"{cell.Uci} 已由已确认着法确定为 {InheritedIdentity(cell)}，" +
-                    "不再作为待确认身份；当前画面只用于核对");
-            cells = cells.Where(cell => InheritedIdentity(cell) is null).ToArray();
-            if (cells.Count == 0) { _unresolved = null; return; }
-        }
-
         if (cells.Count > SecondOpinionLimit || pending is not null && cells.Any(cell => cell != submitted)) return;
         // A cell that is still unresolved has been so since it first was.
         var since = _unresolved is { } open && open.Cells.Any(cells.Contains) ? open.Since : _clock.Elapsed;
@@ -2451,7 +2389,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 : OcrAttempt.NotRun(_secondReader ?? "本次没有向单字识别提出该格");
             var note = attempt.Note;
             return new UnresolvedCellEvidence(cell, glyph.Text, glyph.Confidence, note,
-                attempt, MeasureSide(cell, read), InheritedIdentity(cell));
+                attempt, MeasureSide(cell, read), null);
         }).ToArray();
         // Increment once per new unresolved set: this is the identity of the move whose
         // reveal is being asked about, independent of how many frames later the player
@@ -2460,7 +2398,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = new Unresolved(cells, since, evidence ?? position.Message, observation, read,
             _route, cellEvidence, pending,
             _game.StartFen, _game.Pool.Serialize(), _game.RedToMove,
-            _frameId, _readId, _moveStepId);
+            _frameId, _readId, _moveStepId, JieqiLineSimulator.Clone(_game));
         _revealEvidence = BuildRevealEvidence(read, cellEvidence, pending);
     }
 
@@ -2786,50 +2724,35 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             return StepResult.Paused;
         }
         var external = _pendingBaseMove is null && game.RedToMove == _controllerRed;
+        // ---- atomic commit: build the complete next position on a private copy -----------
+        // The live _game is never mutated until every TryMove, the identity pool and the
+        // bookkeeping check have all passed. A failure here leaves the authoritative game,
+        // the pending decision and the ticket exactly as they were.
+        var next = JieqiLineSimulator.Clone(game);
         var shown = new List<string>();
         var tokens = new List<string>();
         foreach (var move in answer.Moves)
         {
-            var victim = game.Board[move.To.Rank, move.To.File];
-            // A jieqi move may reveal the mover and/or capture a face-down piece; both
-            // identities come from the recognition read, never from ordinary-chess rule
-            // validation. TryMove re-checks them against the jieqi pool.
-            if (!game.TryMove(move.From, move.To,
+            var victim = next.Board[move.To.Rank, move.To.File];
+            if (!next.TryMove(move.From, move.To,
                     move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
                     move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out var committed))
             {
-                for (var i = tokens.Count; i > 0; i--) game.Undo();
                 SetPhase(JieqiPhase.PausedVerification, $"合法变化提交失败：{move.Token}");
                 return StepResult.Paused;
             }
             tokens.Add(committed.Token);
             shown.Add(committed.Token + (victim == '\0' ? "" : JieqiGame.IsDark(victim) ? " 吃未知暗子" : $" 吃 {victim}"));
         }
-        var problem = game.ValidateIdentityBookkeeping();
+        var problem = next.ValidateIdentityBookkeeping();
         if (problem is not null)
         {
             SetPhase(JieqiPhase.PausedAmbiguity, $"揭棋身份池不一致：{problem}");
             return StepResult.Paused;
         }
-        _tracker!.Accept(observation, game);
+        _game = next;
+        _tracker!.Accept(observation, _game);
         _lastStable = observation;
-        // ---- identity follows the piece, not the frame ---------------------------------
-        // A move that was just committed defines the identity of every square it touched.
-        // The arriving piece IS the mover (a face-up mover) or the reveal that the commit
-        // already approved; nothing on the next frame can re-open that question.
-        // The 20261214 10:37 run shows what happens when it can: f7f0 was committed with
-        // f0 = black rook, and three seconds later the same square was put to the player as
-        // "black horse 58% / black rook 32%" — a question that had already been answered by
-        // the move itself. Every identity here is recorded so the next frame's read can be
-        // CHECKED against it instead of replacing it.
-        foreach (var move in answer.Moves)
-        {
-            var arriving = game.Board[move.To.Rank, move.To.File];
-            if (arriving == '\0' || JieqiGame.IsDark(arriving)) continue;
-            RememberInherited(move.To, arriving);
-            Log("identity-inherited", $"{move.To.Uci} = {arriving} 由已确认着法 {move.Token} 确定，" +
-                "后续画面只能核对该身份，不能重新猜");
-        }
         // The marker now on screen belongs to the move just committed, so it must not be
         // offered as the origin of the NEXT move. `_lastCommittedOrigin` covers the frames
         // until the marker settles; `_consumedMarker` covers it from then on, because the
@@ -2857,8 +2780,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 _inputTicket = confirmedTicket with
                 {
                     Status = JieqiInputTicketStatus.Confirmed,
-                    ExpectedFen = game.CurrentFen(),
-                    ConfirmationEvidence = $"board={game.CurrentFen()} line={string.Join(" ", tokens)} " +
+                    ExpectedFen = _game.CurrentFen(),
+                    ConfirmationEvidence = $"board={_game.CurrentFen()} line={string.Join(" ", tokens)} " +
                         $"frame={_frameId} read={_readId}",
                     LastObservationFrameId = _frameId
                 };
@@ -2894,8 +2817,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _budget.End();
         Log("turn-total", $"turn={_turnId} committed={string.Join(" ", tokens)} {turnCost}");
         Log("move-committed", string.Join(" ", tokens) + $" [stage=move-committed read={_readId} frame={_frameId} gameEpoch={_gameEpoch}] " +
-            $"| fen={game.CurrentFen()} | totalPly={game.TotalPly} | " +
-            $"startFen={game.StartFen} | history={game.UciMoveList}" + (external ? " | external=true" : ""));
+            $"| fen={_game.CurrentFen()} | totalPly={_game.TotalPly} | " +
+            $"startFen={_game.StartFen} | history={_game.UciMoveList}" + (external ? " | external=true" : ""));
         SetPhase(JieqiPhase.Observing, $"已确认 {string.Join("，", shown)}" +
             (external ? "（接管方轮次的外部落子，已按画面记录）" : ""));
         return StepResult.Progressed;
@@ -3007,7 +2930,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             cells.Add(new JieqiCandidateCell(cell.Uci, label, options,
                 evidence?.OcrText ?? "", evidence?.OcrConfidence ?? 0, evidence?.Note));
         }
-        return new JieqiCandidateSet(cells);
+        return new JieqiCandidateSet(cells, open.MoveStepId);
     }
 
     /// <summary>
@@ -3057,57 +2980,88 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public string? ApplyManualIdentities(IReadOnlyDictionary<string, char> confirmed)
     {
         if (_unresolved is not { } open) return "没有待确认的棋子，请先重新识别。";
-        // The stored observation must still be the frame this session is working on. If a
-        // new read, a re-locate or a new game happened in between, the stored cells describe
-        // a picture that is no longer current and must not be committed.
-        if (!ReferenceEquals(open.Observation, _readObservation) && !ReferenceEquals(open.Observation, _lastFrame))
-            return "待确认的识别结果已经过期，请重新识别当前局面后再确认。";
-        var read = open.Read;
-        var observation = open.Observation;
-        var route = open.Route;
+        var result = TrySimulateManual(open, confirmed, out var line, out var failure);
+        if (result is not null) return result;
+        var answer = new BoardMatch(true, line!.Select(m => m.Base.Uci).ToArray(), 0, "人工确认通过规则核验");
+        _identityAnswer = new IdentityAnswer(open.Observation, answer, line!, open.Route);
+        var change = new BoardChange(BoardChangeState.Confirmed, answer, Settled: true);
+        var step = Commit(change, open.Observation);
+        if (step != StepResult.Progressed) return $"人工确认后提交失败（{failure}）：{Status}";
+        Log("manual-identity", "人工确认 " + string.Join(" ", confirmed.Select(kv => $"{kv.Key}={kv.Value}")) +
+            (open.Route is null ? "" : $"（锁定路线 {open.Route.Move}）"));
+        return null;
+    }
 
-        var candidate = read;
+    /// <summary>
+    /// Re-simulates the complete candidate path from the FROZEN authoritative position that
+    /// produced the unresolved cells, with the player's identities written into the evidence
+    /// cells only. Never uses a pixel-spliced board and never mutates the live game.
+    /// </summary>
+    private string? TrySimulateManual(Unresolved open, IReadOnlyDictionary<string, char> confirmed,
+        out IReadOnlyList<JieqiMove>? line, out string failure)
+    {
+        line = null;
+        failure = "证据";
+        var missing = open.Cells.Where(c => !confirmed.ContainsKey(c.Uci)).ToArray();
+        if (missing.Length > 0)
+            return $"还有 {missing.Length} 格未确认：{JieqiBoardTracker.Describe(missing)}";
+        var source = open.SourceGame is { } frozen ? JieqiLineSimulator.Clone(frozen) : null;
+        if (source is null)
+        {
+            if (RebuildHistoricalPosition(open.SourceFen, _game.UciMoveList, open.SourcePool,
+                    open.SourceRedToMove, out var rebuilt, out var problem) is false)
+                return problem!;
+            source = rebuilt;
+        }
+        var candidate = open.Read;
         foreach (var cell in open.Cells)
         {
-            if (!confirmed.TryGetValue(cell.Uci, out var identity)) continue;
-            // "空格" is expressed as '\0' and simply clears the cell. A face-down mover's
-            // arrival can never be empty: the piece that moved is standing there.
-            if (identity == '\0' && route is { MoverWasDark: true } dark && dark.To == cell)
+            var identity = confirmed[cell.Uci];
+            if (identity == '\0' && open.Route is { MoverWasDark: true } dark && dark.To == cell)
                 return $"{cell.Uci} 是暗子的落点，翻开后不可能是空格。";
-            // The player is an independent source, and the approval records that: a manual
-            // pick is what lets a reveal whose glyph OCR failed enter the trusted position.
+            if (identity != '\0' && char.ToUpperInvariant(identity) != 'K' &&
+                source.Pool[JieqiGame.IsRed(identity), char.ToUpperInvariant(identity)] <= 0)
+            {
+                failure = "身份池";
+                return $"{cell.Uci} 的 {identity} 在{(JieqiGame.IsRed(identity) ? "红" : "黑")}方身份池中已无剩余";
+            }
             candidate = candidate.WithPiece(cell, identity, JieqiRevealApproval.Manual,
                 $"人工确认 {cell.Uci}={identity}");
         }
-
-        // The manual picks are written into THIS frame's read and the board is matched from
-        // scratch — no cached plan, no previous identity candidate, no old route.
-        BeginFrameEvidence(nextFrame: false);
-        var resolved = route is { } locked
-            ? _tracker!.MatchLockedRoute(candidate, _game, locked, observation)
-            : _tracker!.MatchRecognizedPosition(candidate, _game, observation, _pendingBaseMove);
+        var resolved = open.Route is { } route
+            ? _tracker!.MatchLockedRoute(candidate, source, route, open.Observation)
+            : _tracker!.MatchRecognizedPosition(candidate, source, open.Observation, open.PendingMove);
         if (!resolved.Recognized || resolved.Moves.Count == 0)
         {
-            // Name the exact constraint that rejected the pick instead of a generic message.
-            var conflict = confirmed.FirstOrDefault(kv =>
-                kv.Value != '\0' && char.ToUpperInvariant(kv.Value) != 'K' &&
-                _game.Pool[JieqiGame.IsRed(kv.Value), char.ToUpperInvariant(kv.Value)] <= 0);
-            var detail = conflict.Key is not null
-                ? $"；{conflict.Key} 的 {conflict.Value} 在{(JieqiGame.IsRed(conflict.Value) ? "红" : "黑")}方身份池中已无剩余"
-                : resolved.Failure != JieqiMatchFailure.None ? $"；失败类型 {resolved.Failure}" : "";
-            return $"人工确认后仍无法通过{(route is null ? "整盘" : "锁定路线")}核验：{resolved.Message}{detail}";
+            failure = resolved.Failure switch
+            {
+                JieqiMatchFailure.UnresolvedPieceIdentity => "证据",
+                JieqiMatchFailure.PiecePoolMismatch => "身份池",
+                JieqiMatchFailure.BoardReadInvalid => "棋盘读取",
+                _ => "规则模拟"
+            };
+            var why = resolved.Failure == JieqiMatchFailure.UnresolvedPieceIdentity
+                ? "仍有格缺少有效证据"
+                : resolved.Message;
+            return $"人工确认未通过规则核验（失败层：{failure}）：{why}";
         }
-        var answer = new BoardMatch(true, resolved.Moves.Select(m => m.Base.Uci).ToArray(),
-            resolved.Error, resolved.Message);
-        _readResult = candidate;
-        _readObservation = observation;
-        _identityAnswer = new IdentityAnswer(observation, answer, resolved.Moves, route);
-        var change = new BoardChange(BoardChangeState.Confirmed, answer, Settled: true);
-        var step = Commit(change, observation);
-        if (step == StepResult.Paused) return $"人工确认后提交失败：{Status}";
-        _unresolved = null;
-        Log("manual-identity", "人工确认 " + string.Join(" ", confirmed.Select(kv => $"{kv.Key}={kv.Value}")) +
-            (route is null ? "" : $"（锁定路线 {route.Move}）"));
+        var next = JieqiLineSimulator.Clone(source);
+        foreach (var move in resolved.Moves)
+        {
+            if (!next.TryMove(move.From, move.To,
+                    move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
+                    move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out _))
+            {
+                failure = "规则模拟";
+                return $"人工确认的着法 {move.Token} 无法通过揭棋规则或身份池校验";
+            }
+        }
+        if (next.ValidateIdentityBookkeeping() is { } book)
+        {
+            failure = "账本";
+            return $"人工确认后的身份账本不一致：{book}";
+        }
+        line = resolved.Moves;
         return null;
     }
 
@@ -3169,48 +3123,28 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         CancellationToken ct)
     {
         if (_unresolved is not { } open) return "没有待确认的棋子，请先重新识别。";
-        var read = open.Read;
-        var observation = open.Observation;
-        var route = open.Route;
         var pending = open.PendingMove;
-        var sourceFen = open.SourceFen;
-        var sourcePool = open.SourcePool;
-        var sourceRed = open.SourceRedToMove;
         var oldFrame = open.FrameId;
         var oldRead = open.ReadId;
         var stepId = open.MoveStepId;
 
         // ---- 1. Bind the identity to the HISTORICAL move, on a dedicated copy ----------
-        // The historical position is the STARTING position plus the moves already confirmed.
-        // It must NOT be rebuilt as "the starting board with the CURRENT pool": the current
-        // pool has already paid for every reveal since the start, so pairing it with the
-        // starting board claims the opposite of the truth — 15 face-down pieces and a pool
-        // that only has room for 7. That produced "身份池总数必须不少于该方面上的暗子数" from
-        // LoadFen before any identity was even looked at, which is why confirming a black
-        // advisor on a board that already had one was impossible: the rejection had nothing
-        // to do with the picked identity. The engine's own StartFen already carries the
-        // starting pool, so replaying the recorded line reproduces the exact historical
-        // position, its pool and its capture record.
-        if (RebuildHistoricalPosition(sourceFen, _game.UciMoveList, sourcePool, sourceRed,
-                out var historyGame, out var historyProblem) is false)
-            return historyProblem!;
-
-        var candidate = read;
-        foreach (var cell in open.Cells)
+        // The frozen SourceGame is the authoritative position the unresolved frame was read
+        // from. The player's identities are written into evidence cells only and the complete
+        // path is simulated through JieqiGame.TryMove; the live _game is not touched and the
+        // pending decision is not cleared until the whole sync has succeeded.
+        if (TrySimulateManual(open, confirmed, out var simulatedLine, out var failure) is { } refused)
         {
-            if (!confirmed.TryGetValue(cell.Uci, out var identity)) continue;
-            if (identity == '\0' && route is { MoverWasDark: true } dark && dark.To == cell)
-                return $"{cell.Uci} 是暗子的落点，翻开后不可能是空格。";
-            candidate = candidate.WithPiece(cell, identity, JieqiRevealApproval.Manual,
-                $"人工确认 {cell.Uci}={identity}");
+            Log("manual-identity-rejected",
+                $"moveStep={stepId} pending={pending} layer={failure} reason={refused} " +
+                $"picks={string.Join(",", confirmed.Select(kv => kv.Key + "=" + kv.Value))}");
+            SetPhase(JieqiPhase.PausedAmbiguity, refused);
+            return refused;
         }
-
-        // Verify the historical move on a board reconciled against the ORIGINAL observation.
-        // This is the only legitimate use of the old frame: proving what happened back then.
-        var historical = _tracker!.MatchRecognizedPosition(candidate, historyGame, observation, pending);
-        if (!historical.Recognized || historical.Moves.Count == 0)
-            return $"历史着法 {pending ?? "(未知)"} 的人工身份未通过规则核验：{historical.Message}";
-        foreach (var move in historical.Moves)
+        if (RebuildHistoricalPosition(open.SourceFen, _game.UciMoveList, open.SourcePool,
+                open.SourceRedToMove, out var historyGame, out var historyProblem) is false)
+            return historyProblem!;
+        foreach (var move in simulatedLine!)
             if (!historyGame.TryMove(move.From, move.To,
                     move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
                     move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out _))
@@ -3225,16 +3159,6 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (_target is null || _calibration is null || _reader is null)
             return "目标窗口或标定已失效，无法同步当前局面。";
         SetPhase(JieqiPhase.Thinking, "历史暗子身份已确认，正在同步网页当前局面…");
-        _unresolved = null;
-        _identityAnswer = null;
-        _readFrame = null; _readObservation = null; _readResult = null;
-        _diagnosis = null;
-        _pendingBaseMove = null;      // the move is now committed in historyGame; NEVER re-send
-        _pendingFrame = null;
-        _pendingSentAt = default;
-        _route = null;                // the old lock described the historical move
-        _consumedMarker = _marker.CurrentMarker;
-
         ExternalFrame freshFrame;
         BoardObservation freshObservation;
         CapturedPixels freshPixels;
@@ -3246,7 +3170,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            SetPhase(JieqiPhase.PausedVerification, $"历史身份已确认，但重新捕获当前网页失败：{ex.Message}");
+            SetPhase(JieqiPhase.PausedAmbiguity, $"历史身份已确认，但重新捕获当前网页失败：{ex.Message}；待确认格仍保留。");
             return $"历史身份已确认，但无法捕获当前网页：{ex.Message}";
         }
         BeginFrameEvidence(nextFrame: true);
@@ -3255,67 +3179,86 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Log("manual-fresh-capture", $"moveStep={stepId} oldFrame={oldFrame} newFrame={_frameId} " +
             $"oldRead={oldRead} newRead={_readId} tokens={historyGame.UciMoveList}");
 
-        // ---- 3. Prove (or rebuild) the relation between confirmed history and now --------
-        var continuity = JieqiContinuity.Check(historyGame, currentRead.ToBoard(), _marker.CurrentMarker);
-        JieqiGame adopted;
-        if (continuity.CanResume && continuity.Reached is not null)
+        // ---- 3. Prove the relation between confirmed history and now ---------------------
+        // Only a proven continuity is adopted. A failed proof keeps the authoritative game,
+        // its history, pool and ticket intact and pauses; it never silently creates a new
+        // root. A new root requires the explicit user rebuild action.
+        var continuity = JieqiLineSimulator.CheckContinuity(historyGame, currentRead,
+            _lastStable, freshObservation, _marker.CurrentMarker);
+        if (!continuity.CanResume || continuity.Reached is null)
         {
-            adopted = continuity.Reached;
-            Log("manual-continuity", $"moveStep={stepId} {continuity.Reason}");
+            SetPhase(JieqiPhase.PausedAmbiguity,
+                $"历史身份已确认并记入棋谱（{historyGame.CurrentFen()}），但当前网页画面无法由它唯一证明连续：{continuity.Reason}\n" +
+                "原棋谱、身份池与输入票据均已保留，未自动重建新根。\n" +
+                "请核对网页局面后点击「重新定位」，或明确选择「以当前画面重建新根」。");
+            Log("manual-continuity-failed",
+                $"moveStep={stepId} verdict={continuity.Verdict} reason={continuity.Reason} " +
+                $"tokens={historyGame.UciMoveList} read={currentRead.BoardFen}");
+            return $"历史身份已确认，但当前画面无法证明连续：{continuity.Reason}";
         }
-        else
-        {
-            // Cannot prove continuity: current frame is authoritative. Rebuild a clean
-            // mid-game root from the freshly recognized board and the known pool.
-            adopted = new JieqiGame();
-            var boardField = JieqiBoardClassifier.BoardFen(currentRead.ToBoard());
-            // The pool is carried from the history ONLY when it still DESCRIBES the board.
-            // Comparing total counts was the 20261213 18:22 defect: the history pool held
-            // 13 identities for 13 face-down pieces, so it looked sufficient, but it still
-            // claimed a red rook was available while the board already showed two — the
-            // load succeeded and the next reveal failed deep inside a move with
-            // "红方R的已揭示数量超过初始数减去身份池". "Enough pieces" is not "consistent":
-            // every revealed piece must also be gone from its side's pool.
-            var (pool, poolReason) = JieqiPoolReconciliation.Choose(currentRead.ToBoard(),
-                historyGame.Pool.Copy(),
-                JieqiCaptureReconciliation.CapturesBy(historyGame, true),
-                JieqiCaptureReconciliation.CapturesBy(historyGame, false));
-            adopted.LoadFen($"{boardField} {(historyGame.RedToMove ? 'w' : 'b')} {pool.Serialize()} 0 1");
-            Log("manual-rebuild", $"moveStep={stepId} 无法证明连续（{continuity.Reason}），" +
-                $"以当前帧重建：{adopted.CurrentFen()}；身份池：{poolReason}");
-        }
-
-        // ---- 3b. The rebuilt position must be internally consistent BEFORE it is adopted ---
-        // A rebuilt root becomes the baseline every later move is judged against. Adopting an
-        // inconsistent one does not fail here — it fails many frames later, inside an
-        // unrelated move, as a pool complaint that names a piece the player never touched.
-        // Refuse now and say WHICH relation broke, so the screen can be corrected instead of
-        // the ledger being patched downstream.
+        var adopted = continuity.Reached;
         if (adopted.ValidateIdentityBookkeeping() is { } rebuildProblem)
         {
-            var conflict = $"重建后的局面账本不一致：{rebuildProblem}";
-            SetPhase(JieqiPhase.PausedAmbiguity,
-                $"{conflict}\n局面：{adopted.CurrentFen()}\n身份池：{adopted.Pool.Serialize()}；" +
-                $"暗子 红{JieqiGame.CountDark(adopted.Board, true)}/黑{JieqiGame.CountDark(adopted.Board, false)}。\n" +
-                "未采用该局面，也未进入自动接管；请点击「暂停并校正」直接核对棋盘与双方吃子记录。");
-            Log("manual-rebuild-conflict",
-                $"moveStep={stepId} {conflict} fen={adopted.CurrentFen()} pool={adopted.Pool.Serialize()}");
+            var conflict = $"恢复后的局面账本不一致：{rebuildProblem}";
+            SetPhase(JieqiPhase.PausedAmbiguity, $"{conflict}\n未采用该局面；原棋谱与待确认状态已保留。");
+            Log("manual-rebuild-conflict", $"moveStep={stepId} {conflict} fen={adopted.CurrentFen()}");
             return conflict;
         }
 
         // ---- 4. Adopt atomically: game, tracker, baseline and pixel reference together ----
-        var adoptedResult = new JieqiContinuityResult(continuity.Verdict,
-            continuity.CanResume ? continuity.Reason : "当前帧重建", adopted,
-            continuity.Path, continuity.Explored, continuity.Failure);
+        var adoptedResult = new JieqiContinuityResult(continuity.Verdict, continuity.Reason,
+            adopted, continuity.Path, continuity.Explored, continuity.Failure);
         AdoptContinuity(adoptedResult, freshFrame, freshObservation, consumedMarker: _marker.CurrentMarker);
         _readResult = currentRead;
         _readObservation = freshObservation;
         _lastStable = freshObservation;
         _stability.Reset();
         _gameVersion++;
+        // The ticket this move belonged to is proven by the adopted history: confirm it only
+        // when the history really contains its move, never merely because a sync succeeded.
+        if (_inputTicket is { } ticket &&
+            historyGame.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Contains(ticket.Move) &&
+            ProvenByCommit(ticket, simulatedLine!.Select(m => m.Base.Uci).ToArray(),
+                ticket.BeforeFen, _gameGeneration))
+        {
+            _inputTicket = ticket with
+            {
+                Status = JieqiInputTicketStatus.Confirmed,
+                ExpectedFen = _game.CurrentFen(),
+                ConfirmationEvidence = $"manual history={historyGame.UciMoveList}",
+                LastObservationFrameId = _frameId
+            };
+            _ticketStore?.Save(_inputTicket);
+            Log("ticket-confirmed", $"{_inputTicket.Id} {ticket.Move} 已由人工确认后的棋谱确认");
+        }
+        else if (_inputTicket is { Status: JieqiInputTicketStatus.AwaitingConfirmation
+                     or JieqiInputTicketStatus.DispatchStarted } ended)
+        {
+            // The manual sync did not prove this ticket's own move. It may still be sitting
+            // on the page, so it is retired as uncertain with a reason — never left as if it
+            // were still waiting for a confirmation it can no longer receive.
+            _inputTicket = ended with
+            {
+                Status = JieqiInputTicketStatus.Uncertain,
+                UncertaintyReason = "人工确认后的同步未证明该着法，输入可能仍在网页上",
+                LastObservationFrameId = _frameId
+            };
+            _ticketStore?.Save(_inputTicket);
+            Log("ticket-uncertain", $"{_inputTicket.Id} {ended.Move} 人工同步未证明，保留为不确定");
+        }
+        _pendingBaseMove = null;
+        _pendingFrame = null;
+        _pendingSentAt = default;
+        _route = null;
+        _consumedMarker = _marker.CurrentMarker;
+        _identityAnswer = null;
+        _readFrame = null;
+        _diagnosis = null;
+        _unresolved = null;
         SetPhase(JieqiPhase.Observing,
-            $"历史身份已确认，网页局面已同步（{(continuity.CanResume ? "连续恢复" : "当前帧重建")}）。");
-        Log("manual-sync-done", $"moveStep={stepId} resume={continuity.CanResume} " +
+            $"历史身份已确认，网页局面已同步（{continuity.Reason}）。");
+        Log("manual-sync-done", $"moveStep={stepId} resume=true " +
             $"tokens={_game.UciMoveList} fen={_game.CurrentFen()}");
         return null;
     }
@@ -3377,7 +3320,8 @@ public sealed record JieqiSessionSnapshot(
 /// </summary>
 public sealed record JieqiLogicalBaseline(
     string StartFen, string MoveTokens, bool RedToMove, string Pool, int TotalPly,
-    string CurrentFen, Square? ConsumedMarker, Square? LastMarker, Square? LastCommittedOrigin)
+    string CurrentFen, Square? ConsumedMarker, Square? LastMarker, Square? LastCommittedOrigin,
+    string RootKind = "Original")
 {
     /// <summary>A game object rebuilt from the saved line, or null when the line no longer
     /// replays (a corrupted or mismatched save must not be trusted).</summary>

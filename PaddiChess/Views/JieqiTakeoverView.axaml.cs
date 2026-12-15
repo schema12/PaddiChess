@@ -34,6 +34,17 @@ public partial class JieqiTakeoverView : UserControl
     private JieqiCandidateSet _candidates = JieqiCandidateSet.Empty;
     private readonly Dictionary<string, char> _confirmed = new();
     private string? _activeCandidateCell;
+    // The MoveStepId the current confirmation belongs to: a refresh of the same step must
+    // keep the player's picks, a different step starts a fresh confirmation.
+    private int _candidateVersion;
+    // Set while the host is applying the confirmed identities, so a second click cannot
+    // submit the same confirmation twice.
+    private bool _applyBusy;
+    // The most recent operation result (success or failure layer) shown while paused.
+    private string? _operationFeedback;
+    // Rebuilding a root discards the recorded line, so it takes two clicks: the first asks,
+    // the second confirms. Any other action clears it.
+    private bool _rebuildArmed;
 
     /// <summary>Raised when the user asks to connect, refresh windows, start, stop,
     /// relocate or change side/turn.</summary>
@@ -166,9 +177,18 @@ public partial class JieqiTakeoverView : UserControl
     /// <summary>Host pushes the unresolved cells for manual confirmation.</summary>
     public void ShowCandidates(JieqiCandidateSet set)
     {
+        var sameStep = set.Cells.Count > 0 && set.Version == _candidateVersion &&
+                       _candidates.Cells.Select(c => c.Uci).SequenceEqual(set.Cells.Select(c => c.Uci));
         _candidates = set;
-        _confirmed.Clear();
-        _activeCandidateCell = set.Cells.FirstOrDefault()?.Uci;
+        if (!sameStep)
+        {
+            _confirmed.Clear();
+            _candidateVersion = set.Version;
+            _activeCandidateCell = set.Cells.FirstOrDefault()?.Uci;
+            _operationFeedback = null;
+        }
+        else if (_activeCandidateCell is null || set.Cells.All(c => c.Uci != _activeCandidateCell))
+            _activeCandidateCell = set.Cells.FirstOrDefault()?.Uci;
         _model.HasCandidateCells = set.Cells.Count > 0;
         RenderCandidates();
         // The pause line names the panel that just appeared.
@@ -179,9 +199,27 @@ public partial class JieqiTakeoverView : UserControl
     {
         _candidates = JieqiCandidateSet.Empty;
         _confirmed.Clear();
+        _candidateVersion = 0;
         _activeCandidateCell = null;
+        _applyBusy = false;
         _model.HasCandidateCells = false;
         RenderCandidates();
+        RenderStatusLine();
+    }
+
+    /// <summary>Host calls this when an apply starts/finishes so the button is disabled
+    /// and a second click cannot submit the same confirmation again.</summary>
+    public void SetApplyBusy(bool busy)
+    {
+        _applyBusy = busy;
+        RenderCandidates();
+    }
+
+    /// <summary>Result of the most recent manual apply, shown on the paused status line
+    /// even while the session's own pause reason is older.</summary>
+    public void SetOperationFeedback(string? feedback)
+    {
+        _operationFeedback = feedback;
         RenderStatusLine();
     }
 
@@ -253,9 +291,10 @@ public partial class JieqiTakeoverView : UserControl
         {
             var apply = new Button
             {
-                Content = _confirmed.Count == _candidates.Cells.Count ? "应用确认并继续" : "全部确认后可应用",
+                Content = _applyBusy ? "正在应用…"
+                    : _confirmed.Count == _candidates.Cells.Count ? "应用确认并继续" : "全部确认后可应用",
                 FontSize = 12, Padding = new Avalonia.Thickness(12, 5),
-                IsEnabled = _confirmed.Count == _candidates.Cells.Count
+                IsEnabled = !_applyBusy && _confirmed.Count == _candidates.Cells.Count
             };
             apply.Classes.Add("primary");
             apply.Click += (_, _) => Raise(JieqiViewCommand.ApplyCandidates);
@@ -386,6 +425,24 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Relocate_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Relocate);
 
+    private void RebuildRoot_Click(object? sender, RoutedEventArgs e)
+    {
+        if (!_rebuildArmed)
+        {
+            _rebuildArmed = true;
+            _operationFeedback = "重建新根会丢弃当前已确认棋谱，并以网页当前画面建立新的基准。\n" +
+                "请再点一次「确认丢弃原棋谱并重建」；点其他任何按钮可取消。";
+            RenderStatusLine();
+            return;
+        }
+        _rebuildArmed = false;
+        _operationFeedback = null;
+        Raise(JieqiViewCommand.RebuildRoot);
+    }
+
+    /// <summary>Any other command cancels an armed rebuild, so it can never fire by accident.</summary>
+    public void CancelArmedRebuild() => _rebuildArmed = false;
+
     private void Pause_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.PauseAndCalibrate);
 
     private void ApplyCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ApplyCalibration);
@@ -447,6 +504,7 @@ public partial class JieqiTakeoverView : UserControl
         // "重新识别" only makes sense against a live, bound session. An unbound page must
         // not offer a button that then reports "尚未连接" when clicked.
         RetryRecognitionButton.IsEnabled = !busy && IsBound && _model.IsConnected && !_model.IsRunning;
+        RebuildRootButton.IsEnabled = !busy && IsBound && _model.IsConnected && !_model.IsRunning;
         ConnectButton.IsEnabled = !busy && !_model.IsConnected && !_model.IsRunning;
         RelocateButton.IsEnabled = !busy && _model.IsConnected && !_model.IsRunning;
         SideBox.IsEnabled = !busy && (_model.CanCorrectTurn || !_model.IsConnected);
@@ -482,7 +540,11 @@ public partial class JieqiTakeoverView : UserControl
         IsBound = wasBound;
     }
 
-    private void Raise(JieqiViewCommand command) => CommandRequested?.Invoke(this, command);
+    private void Raise(JieqiViewCommand command)
+    {
+        if (command != JieqiViewCommand.RebuildRoot) _rebuildArmed = false;
+        CommandRequested?.Invoke(this, command);
+    }
 
     /// <summary>Test seam: raises a command as if the user had clicked the button.</summary>
     public void RaiseForTest(JieqiViewCommand command) => Raise(command);
@@ -506,5 +568,6 @@ public enum JieqiViewCommand
     CancelCalibration,
     RetryRecognition,
     ApplyCandidates,
-    NewGame
+    NewGame,
+    RebuildRoot
 }

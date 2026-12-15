@@ -25,7 +25,7 @@
                   Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
         </Grid>
         <!-- Target window + connect controls. -->
-        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
           <TextBlock Text="目标" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
           <local:SafeComboBox x:Name="WindowBox" Grid.Column="1" MinHeight="32" Height="32" FontSize="12"
                               PlaceholderText="选择棋盘所在窗口" HorizontalAlignment="Stretch"
@@ -39,6 +39,9 @@
           <Button x:Name="NewGameButton" Grid.Column="5" Content="新局" Click="NewGame_Click"
                   Padding="8,5" FontSize="11" Height="32"
                   ToolTip.Tip="按标准初始局面开始新局：接管方与先手取下方两个选择，不做全盘识别"/>
+          <Button x:Name="RebuildRootButton" Grid.Column="6" Content="以当前画面重建新根" Click="RebuildRoot_Click"
+                  Padding="8,5" FontSize="11" Height="32"
+                  ToolTip.Tip="丢弃当前已确认棋谱，以网页当前画面建立新基准（需点击两次确认）"/>
         </Grid>
         <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
           <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>

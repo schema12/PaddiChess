@@ -250,7 +250,8 @@ public class JieqiRevealIdentityGateTests
             if (condition()) return;
             await Task.Delay(40);
         }
-        throw new TimeoutException($"Timed out waiting for {what}. Phase={session.Phase} status={session.Status}");
+        throw new TimeoutException($"Timed out waiting for {what}. Phase={session.Phase} status={session.Status}\n" +
+            string.Join("\n", session.Events.Select(e => $"{e.Kind}: {e.Detail}")));
     }
 
     /// <summary>A target window showing one board. A move is applied exactly as the web client
