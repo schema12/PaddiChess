@@ -479,6 +479,140 @@ public class JieqiTargetedDefectTests
         Assert.True(loaded.MatchesPosition(saved.CurrentFen()));
     }
 
+    // A touched rule-fixed cell whose pixels DID change and whose occupancy conflicts with
+    // the simulation is never noise, even if the read names an old-looking piece.
+    [Fact]
+    public void AChangedPixelOccupancyConflictIsNeverNoise()
+    {
+        var game = Played(JieqiGame.InitialFen, "i3i4N", "a6a5p");
+        var after = Played(JieqiGame.InitialFen, "i3i4N", "a6a5p", "i4g5").Board;
+        var readBoard = (char[,])after.Clone();
+        readBoard[4, 6] = '\0';   // g5 is read empty although the face-up horse arrived there
+        var baseline = FrameOf(game.Board);
+        var moved = FrameOf(after);
+        var changed = JieqiLineSimulator.ChangedCells(baseline, moved);
+        var line = JieqiLineSimulator.SimulateRoute(JieqiLineSimulator.Clone(game),
+            [new ChessMove(new Square(8, 5), new Square(6, 4))], readBoard, changed, hasFrame: true,
+            read: null, requireRevealApproval: false);
+        Assert.NotNull(line);
+        Assert.True(line!.Rejected);
+        Assert.Contains(new Square(6, 4), line.OccupancyConflicts);
+    }
+
+    // An untouched cell whose pixels changed must match the confirmed board; a different
+    // piece there is a real contradiction, not noise.
+    [Fact]
+    public void AnUntouchedChangedCellWithADifferentPieceIsAConflict()
+    {
+        var game = Played(JieqiGame.InitialFen);
+        var after = Played(JieqiGame.InitialFen, "a3a4P").Board;
+        var readBoard = (char[,])after.Clone();
+        readBoard[8, 8] = 'R';   // i1 changed on screen and shows a rook that never moved there
+        var baseline = FrameOf(Parse(JieqiGame.InitialFen.Split(' ')[0]));
+        var moved = FrameOf(after);
+        var changed = JieqiLineSimulator.ChangedCells(baseline, moved);
+        changed.Add(8 * 9 + 8);
+        var line = JieqiLineSimulator.SimulateRoute(JieqiLineSimulator.Clone(game),
+            [new ChessMove(new Square(0, 6), new Square(0, 5))], readBoard, changed, hasFrame: true,
+            read: null, requireRevealApproval: false);
+        Assert.NotNull(line);
+        Assert.True(line!.Rejected);
+        Assert.Contains(new Square(8, 8), line.OccupancyConflicts);
+    }
+
+    // Clone refuses a source whose pool no longer matches the replayed history.
+    [Fact]
+    public void CloneFailsWhenTheSourcePoolDoesNotMatchTheReplayedHistory()
+    {
+        var game = Played(JieqiGame.InitialFen, "a3a4P", "a6a5p");
+        var positionsField = typeof(JieqiGame).GetField("_positions",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var positions = (System.Collections.IList)positionsField.GetValue(game)!;
+        // Position is a private record; rebuild it via reflection with a tampered pool.
+        var positionType = positions[positions.Count - 1]!.GetType();
+        var last = positions[positions.Count - 1]!;
+        var board = (char[,])positionType.GetProperty("Board")!.GetValue(last)!;
+        var redToMove = (bool)positionType.GetProperty("RedToMove")!.GetValue(last)!;
+        var pool = ((JieqiIdentityPool)positionType.GetProperty("Pool")!.GetValue(last)!).Copy();
+        Assert.True(pool.Deduct(true, 'R'));
+        var lastMove = positionType.GetProperty("LastMove")!.GetValue(last);
+        var tampered = Activator.CreateInstance(positionType,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic, null, [board, redToMove, pool, lastMove], null)!;
+        positions[positions.Count - 1] = tampered;
+        Assert.False(JieqiLineSimulator.TryClone(game, out _, out var problem));
+        Assert.Contains("身份池", problem);
+    }
+
+    // Clone refuses a source whose capture ledger no longer matches the replayed history.
+    [Fact]
+    public void CloneFailsWhenTheSourceCaptureLedgerDoesNotMatchTheReplayedHistory()
+    {
+        var game = Played(JieqiGame.InitialFen, "a3a4P", "a6a5p");
+        var capturesField = typeof(JieqiGame).GetField("_captures",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var captures = (System.Collections.IList)capturesField.GetValue(game)!;
+        // Replace the first capture entry with a different victim/known flag.
+        var entryType = captures[0]!.GetType();
+        var tampered = Activator.CreateInstance(entryType,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic, null, [(char?)'r', true], null)!;
+        captures[0] = tampered;
+        Assert.False(JieqiLineSimulator.TryClone(game, out _, out var problem));
+        Assert.Contains("吃子账本", problem);
+    }
+
+    // Manual confirmation failure must not confirm the pending ticket.
+    [Fact]
+    public async Task AFailedManualConfirmationLeavesTheTicketUnconfirmed()
+    {
+        var scene = new SceneTarget();
+        var reader = new SceneReader(scene);
+        reader.UncertainAt("a4");
+        var store = new JieqiInputTicketMemoryStore();
+        var session = new JieqiTakeoverSession(scene, new ScriptedEngine(), reader.ReadAsync,
+            glyphReader: reader.ReadGlyphAsync, ticketStore: store)
+        { RevealIdentityGrace = TimeSpan.FromMilliseconds(900) };
+        scene.OnMove = move => { scene.Play(move[..2], move[2..], 'P'); return Task.CompletedTask; };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await session.ConnectAsync(scene.Window, Geometry, controllerRed: true, redToMove: true,
+            JieqiIdentityPool.TryParse("R2A2C2P5N2B2r2a2c2p5n2b2")!, new EngineSettings(20, 1, 64, 1, 40)
+            { UseDepthLimit = false }, cts.Token, correctedFen: JieqiGame.InitialFen);
+        // The live session has an outstanding dispatched ticket for this move. Setting it
+        // after connect avoids the crash-recovery branch, which would wait on the ticket
+        // before the unresolved reveal is ever produced.
+        var ticket = new JieqiInputTicket("g1-s1-0001", 1, 1, "a3a4",
+            JieqiGame.InitialFen, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UnixEpoch, JieqiInputTicketStatus.AwaitingConfirmation, true, true, 5, null, null);
+        var ticketField = typeof(JieqiTakeoverSession).GetField("_inputTicket",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        ticketField.SetValue(session, ticket);
+        store.Save(ticket);
+        var run = session.RunAsync(cts.Token);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < deadline && session.Phase != JieqiPhase.PausedAmbiguity)
+            await Task.Delay(30);
+        Assert.Equal(JieqiPhase.PausedAmbiguity, session.Phase);
+        var before = store.Load()!.Status;
+        var wrong = await session.ApplyManualIdentitiesAsync(new Dictionary<string, char> { ["a4"] = 'b' }, cts.Token);
+        Assert.NotNull(wrong);
+        Assert.Equal(before, store.Load()!.Status);
+        Assert.NotEqual(JieqiInputTicketStatus.Confirmed, store.Load()!.Status);
+        Assert.Equal(0, session.Game.TotalPly);
+
+        // The correct identity commits and proves the ticket from the frozen source position.
+        reader.CertainAt("a4", 'P');
+        var ok = await session.ApplyManualIdentitiesAsync(new Dictionary<string, char> { ["a4"] = 'P' }, cts.Token);
+        Assert.Null(ok);
+        Assert.Equal(JieqiInputTicketStatus.Confirmed, store.Load()!.Status);
+        Assert.Equal("a3a4P", session.Game.UciMoveList);
+
+        cts.Cancel();
+        try { await run; } catch (OperationCanceledException) { }
+        await session.DisposeAsync();
+    }
+
     private static char[,] Parse(string field)
     {
         var board = new char[10, 9];

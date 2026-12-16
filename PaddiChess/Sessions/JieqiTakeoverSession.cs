@@ -3326,9 +3326,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _gameVersion++;
         // The ticket this move belonged to is proven by the adopted history: confirm it only
         // when the history really contains its move, never merely because a sync succeeded.
+        // ProvenByCommit itself proves the ticket's own move is the first ply applied to
+        // the frozen authoritative base. Comparing full history tokens with the ticket's
+        // four-character move would fail for every dark reveal token (a3a4 vs a3a4P) and
+        // wrongly downgrade a proven ticket to Uncertain.
         if (_inputTicket is { } ticket &&
-            historyGame.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Contains(ticket.Move) &&
             ProvenByCommit(ticket, simulatedLine!.Select(m => m.Base.Uci).ToArray(),
                 proofBaseFen, _gameGeneration))
         {
