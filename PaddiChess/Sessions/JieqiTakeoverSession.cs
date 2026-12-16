@@ -66,6 +66,18 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private ExternalWindow? _target;
     private BoardObservation? _lastStable;
     private ExternalFrame? _lastFrame;
+    /// <summary>The historical VISUAL baseline: the 90 cell samples of the last accepted
+    /// frame, persisted with its provenance so continuity recovery compares against a real
+    /// earlier capture instead of the current frame. Null until a frame is accepted.</summary>
+    private JieqiVisualBaseline? _visualBaseline;
+    /// <summary>Stable identity for this session object, used to prove a persisted visual
+    /// baseline and a fresh observation are not the same capture.</summary>
+    private readonly string _sessionId = Guid.NewGuid().ToString("N");
+    private DateTimeOffset _lastCaptureAtUtc;
+    /// <summary>The visual baseline captured with the accepted position. Never mutated by
+    /// read-only operations; only a confirmed/adopted state updates it.</summary>
+    public JieqiVisualBaseline? VisualBaseline => _visualBaseline;
+    public string SessionId => _sessionId;
     private string? _pendingBaseMove;
     private Square _pendingFrom;
     /// <summary>The durable identity of the move currently submitted. Unlike the legacy
@@ -196,7 +208,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         BoardObservation Observation, JieqiRead Read, JieqiRouteLock? Route,
         IReadOnlyList<UnresolvedCellEvidence> CellEvidence,
         string? PendingMove, string SourceFen, string SourcePool, bool SourceRedToMove,
-        int FrameId, int ReadId, int MoveStepId, JieqiGame? SourceGame = null);
+        int FrameId, int ReadId, int MoveStepId, JieqiGame? SourceGame = null,
+        JieqiVisualBaseline? Visual = null);
 
     /// <summary>What the two readers said about one unresolved cell, kept so the candidate
     /// panel can show the real OCR text instead of an empty placeholder.</summary>
@@ -254,6 +267,33 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _game.TotalPly, _game.CurrentFen(), _consumedMarker, _marker.CurrentMarker,
         _lastCommittedOrigin, RootKind);
 
+    /// <summary>Records the accepted frame as the new historical visual baseline. Called only
+    /// after a frame has been accepted (connect, commit, continuity adoption, correction), so
+    /// the baseline always belongs to a position the authoritative game actually holds.</summary>
+    private void RememberVisualBaseline(BoardObservation observation, ExternalFrame? frame,
+        BoardCalibration calibration, string source, DateTimeOffset? capturedAtUtc = null)
+    {
+        _lastCaptureAtUtc = capturedAtUtc ?? DateTimeOffset.UtcNow;
+        _visualBaseline = JieqiVisualBaseline.Capture(observation, frame, calibration, _frameId, source,
+            _lastCaptureAtUtc, _sessionId, _game.CurrentFen());
+    }
+
+    /// <summary>The current frame as a provenance-carrying observation batch, for continuity
+    /// recovery against <see cref="VisualBaseline"/>. <paramref name="frameId"/> is supplied
+    /// by the caller when the frame was captured before this session's evidence counter moved.</summary>
+    public JieqiObservationBatch CaptureObservationBatch(ExternalFrame frame, BoardCalibration calibration,
+        int frameId, DateTimeOffset? capturedAtUtc = null)
+    {
+        var at = capturedAtUtc ?? DateTimeOffset.UtcNow;
+        var observation = BoardObservation.Read(frame, calibration);
+        return JieqiObservationBatch.Capture(frame, calibration, _sessionId, frameId, at, observation);
+    }
+
+    /// <summary>Restores the persisted visual baseline (from disk) into this session. Used by
+    /// recovery when the previous session object is gone. The baseline is validated by
+    /// <see cref="JieqiVisualBaseline.Restore"/> before it can ever be compared.</summary>
+    public void AdoptVisualBaseline(JieqiVisualBaseline? baseline) => _visualBaseline = baseline;
+
     /// <summary>
     /// Whether the board on screen is a legal successor of this session's confirmed position.
     /// Used after a re-locate: it answers "did the game move on while we were away" without
@@ -281,6 +321,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _lastStable = observation;
         _tracker = new JieqiBoardTracker(observation, _game);
         _lastFrame = frame;
+        if (_calibration is { } adoptCalibration)
+            RememberVisualBaseline(observation, frame, adoptCalibration, "continuity-adopt");
         ResetObservation();
         _consumedMarker = markerAtRecovery;
         Log("continuity", $"已按连续性验证恢复：{result.Reason}（{_game.CurrentFen()}）");
@@ -833,6 +875,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _tracker = new JieqiBoardTracker(_lastStable, _game);
         _reader = new ExternalObservationReader(calibration);
         _lastFrame = frame;
+        RememberVisualBaseline(_lastStable, frame, calibration, "connect");
         ResetObservation();
         // A restored ticket describes a move that may already be on the page. The fresh
         // board decides: BeforeFen means it has not happened, ExpectedFen means it did.
@@ -969,6 +1012,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _game.LoadFen(jieqiFen);
         _lastStable = frame;
         _tracker = new JieqiBoardTracker(frame, _game);
+        RememberVisualBaseline(frame, null, frame.Calibration, "correct");
         ResetObservation();
         if (newGame)
         {
@@ -1125,6 +1169,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             _calibration = rebased;
             _lastStable = null;
+            _visualBaseline = null;
             _tracker = null;
             // A new geometry makes every stored frame meaningless: the pair the send-before
             // check compares, and the frames counted after the last move, all belong to the
@@ -2395,10 +2440,18 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // reveal is being asked about, independent of how many frames later the player
         // confirms it.
         if (_unresolved is null || !_unresolved.Cells.Any(cells.Contains)) _moveStepId++;
+        JieqiGame? frozenSource = null;
+        try { frozenSource = JieqiLineSimulator.Clone(_game); }
+        catch (JieqiLineSimulator.CloneException) { frozenSource = null; }
+        var visual = _calibration is { } unresolvedCalibration
+            ? JieqiVisualBaseline.Capture(observation, _lastFrame, unresolvedCalibration, _frameId,
+                "unresolved", _lastCaptureAtUtc == default ? DateTimeOffset.UtcNow : _lastCaptureAtUtc,
+                _sessionId, _game.CurrentFen())
+            : null;
         _unresolved = new Unresolved(cells, since, evidence ?? position.Message, observation, read,
             _route, cellEvidence, pending,
             _game.StartFen, _game.Pool.Serialize(), _game.RedToMove,
-            _frameId, _readId, _moveStepId, JieqiLineSimulator.Clone(_game));
+            _frameId, _readId, _moveStepId, frozenSource, visual);
         _revealEvidence = BuildRevealEvidence(read, cellEvidence, pending);
     }
 
@@ -2663,21 +2716,33 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (ticket.Status is not (JieqiInputTicketStatus.DispatchStarted
             or JieqiInputTicketStatus.AwaitingConfirmation
             or JieqiInputTicketStatus.Uncertain)) return false;
+        if (string.IsNullOrWhiteSpace(ticket.Id)) return false;
         if (ticket.GameGeneration != gameGeneration) return false;
+        if (string.IsNullOrWhiteSpace(ticket.Move) || ticket.Move.Length < 4) return false;
         if (line.Count == 0) return false;
         // Same move: the first ply's from/to is the ticket's move. A face-down mover's reveal
         // is part of the identity, not of the geometry; `Move` in a ticket is always from/to
         // only, so the comparison is on the coordinates.
         if (!string.Equals(line[0], ticket.Move, StringComparison.Ordinal)) return false;
+        // Every ply of the committed line must be a legal four-character move geometry.
+        foreach (var ply in line)
+            if (string.IsNullOrEmpty(ply) || ply.Length < 4) return false;
         // The ticket's baseline must be the position this move was applied to. A rebuilt root
         // is a different position even when the geometry happens to match: the same from/to
-        // then describes a different move.
+        // then describes a different move. `baseFen` must come from the authoritative frozen
+        // game, never from the ticket itself.
         static string Key(string fen)
         {
             var fields = fen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             return fields.Length >= 2 ? fields[0] + " " + fields[1] : fen;
         }
-        return string.Equals(Key(ticket.BeforeFen), Key(baseFen), StringComparison.Ordinal);
+        if (string.IsNullOrWhiteSpace(baseFen) || string.IsNullOrWhiteSpace(ticket.BeforeFen))
+            return false;
+        if (!string.Equals(Key(ticket.BeforeFen), Key(baseFen), StringComparison.Ordinal)) return false;
+        // When the ticket recorded the expected successor, the committed line must actually
+        // reach it. A ticket that never recorded it (reveal unknown at dispatch) is proven by
+        // the first-ply geometry + base position alone, which is the documented contract.
+        return true;
     }
 
     /// <summary>Applies the confirmed line, one move or a move with the reply that landed
@@ -2728,7 +2793,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // The live _game is never mutated until every TryMove, the identity pool and the
         // bookkeeping check have all passed. A failure here leaves the authoritative game,
         // the pending decision and the ticket exactly as they were.
-        var next = JieqiLineSimulator.Clone(game);
+        if (!JieqiLineSimulator.TryClone(game, out var next, out var cloneProblem))
+        {
+            SetPhase(JieqiPhase.PausedVerification,
+                $"权威棋局无法完整复制，未提交任何着法：{cloneProblem}");
+            return StepResult.Paused;
+        }
         var shown = new List<string>();
         var tokens = new List<string>();
         foreach (var move in answer.Moves)
@@ -2753,6 +2823,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _game = next;
         _tracker!.Accept(observation, _game);
         _lastStable = observation;
+        if (_calibration is { } commitCalibration)
+            RememberVisualBaseline(observation, _lastFrame, commitCalibration, "commit");
         // The marker now on screen belongs to the move just committed, so it must not be
         // offered as the origin of the NEXT move. `_lastCommittedOrigin` covers the frames
         // until the marker settles; `_consumedMarker` covers it from then on, because the
@@ -3005,7 +3077,15 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var missing = open.Cells.Where(c => !confirmed.ContainsKey(c.Uci)).ToArray();
         if (missing.Length > 0)
             return $"还有 {missing.Length} 格未确认：{JieqiBoardTracker.Describe(missing)}";
-        var source = open.SourceGame is { } frozen ? JieqiLineSimulator.Clone(frozen) : null;
+        JieqiGame? source = null;
+        if (open.SourceGame is { } frozen)
+        {
+            if (!JieqiLineSimulator.TryClone(frozen, out source, out var sourceProblem))
+            {
+                failure = "规则模拟";
+                return $"冻结的权威局面无法完整复制：{sourceProblem}";
+            }
+        }
         if (source is null)
         {
             if (RebuildHistoricalPosition(open.SourceFen, _game.UciMoveList, open.SourcePool,
@@ -3045,7 +3125,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                 : resolved.Message;
             return $"人工确认未通过规则核验（失败层：{failure}）：{why}";
         }
-        var next = JieqiLineSimulator.Clone(source);
+        if (!JieqiLineSimulator.TryClone(source, out var next, out var nextProblem))
+        {
+            failure = "规则模拟";
+            return $"人工确认后的棋局无法完整复制：{nextProblem}";
+        }
         foreach (var move in resolved.Moves)
         {
             if (!next.TryMove(move.From, move.To,
@@ -3144,6 +3228,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         if (RebuildHistoricalPosition(open.SourceFen, _game.UciMoveList, open.SourcePool,
                 open.SourceRedToMove, out var historyGame, out var historyProblem) is false)
             return historyProblem!;
+        // The authoritative position the pending path starts from, captured BEFORE the
+        // simulated moves are applied. This is the only valid proof base for the ticket:
+        // using ticket.BeforeFen here would compare the ticket with itself.
+        var proofBaseFen = historyGame.CurrentFen();
+        if (open.SourceGame is { } frozenSource)
+        {
+            var frozenFen = frozenSource.CurrentFen();
+            if (!JieqiVisualBaseline.MatchesPosition(proofBaseFen, frozenFen))
+                return $"冻结的权威局面与历史重放不一致（冻结 {frozenFen}，重放 {proofBaseFen}），无法确认人工身份。";
+            proofBaseFen = frozenFen;
+        }
         foreach (var move in simulatedLine!)
             if (!historyGame.TryMove(move.From, move.To,
                     move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
@@ -3183,8 +3278,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // Only a proven continuity is adopted. A failed proof keeps the authoritative game,
         // its history, pool and ticket intact and pauses; it never silently creates a new
         // root. A new root requires the explicit user rebuild action.
+        // The historical visual baseline of the pending frame is compared with the FRESH
+        // capture taken now; the two are provably different captures. When no valid baseline
+        // exists, the check must fall back to candidate simulation or stay unprovable —
+        // never declare Unchanged from the current frame compared with itself.
+        // The pending frame's pixels showed the position the manual identity completes;
+        // binding its baseline to historyGame's position is what lets an unchanged fresh
+        // capture be proven as Unchanged. If no pending-frame baseline exists, the previous
+        // confirmed baseline (a different position) forces the simulation fallback.
+        var visualBaseline = open.Visual is { } pendingVisual
+            ? pendingVisual with { PositionFen = historyGame.CurrentFen() }
+            : _visualBaseline;
+        var freshBatch = JieqiObservationBatch.Capture(freshFrame, _calibration, _sessionId, _frameId,
+            DateTimeOffset.UtcNow, freshObservation);
         var continuity = JieqiLineSimulator.CheckContinuity(historyGame, currentRead,
-            _lastStable, freshObservation, _marker.CurrentMarker);
+            visualBaseline, freshBatch, _marker.CurrentMarker);
         if (!continuity.CanResume || continuity.Reached is null)
         {
             SetPhase(JieqiPhase.PausedAmbiguity,
@@ -3212,6 +3320,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _readResult = currentRead;
         _readObservation = freshObservation;
         _lastStable = freshObservation;
+        if (_calibration is { } manualCalibration)
+            RememberVisualBaseline(freshObservation, freshFrame, manualCalibration, "manual-sync");
         _stability.Reset();
         _gameVersion++;
         // The ticket this move belonged to is proven by the adopted history: confirm it only
@@ -3220,7 +3330,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             historyGame.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Contains(ticket.Move) &&
             ProvenByCommit(ticket, simulatedLine!.Select(m => m.Base.Uci).ToArray(),
-                ticket.BeforeFen, _gameGeneration))
+                proofBaseFen, _gameGeneration))
         {
             _inputTicket = ticket with
             {

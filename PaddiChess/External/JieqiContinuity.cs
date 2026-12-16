@@ -30,7 +30,10 @@ public enum JieqiContinuityFailure
     UnexpectedCellChange,
     IllegalMove,
     BoardReadInvalid,
-    BudgetExhausted
+    BudgetExhausted,
+    /// <summary>No valid historical visual baseline was available to prove the screen
+    /// did not change, so continuity cannot be proven by pixels.</summary>
+    NoVisualBaseline
 }
 
 /// <summary>The outcome of one continuity check, with the position it validated.</summary>
@@ -179,14 +182,7 @@ public static class JieqiContinuity
         return true;
     }
 
-    private static JieqiGame Clone(JieqiGame source)
-    {
-        var copy = new JieqiGame();
-        copy.LoadFen(source.StartFen);
-        foreach (var token in source.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            if (!copy.TryMoveToken(token, out _)) return copy;
-        return copy;
-    }
+    private static JieqiGame Clone(JieqiGame source) => JieqiLineSimulator.Clone(source);
 
     private static bool SameBoard(char[,] a, char[,] b)
     {

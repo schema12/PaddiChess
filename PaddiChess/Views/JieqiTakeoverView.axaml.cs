@@ -384,22 +384,35 @@ public partial class JieqiTakeoverView : UserControl
     /// safety rule is untouched; this only stops the page from advertising an action it has
     /// just refused.
     /// </summary>
+    private static string PauseAction(JieqiTakeoverViewModel model) =>
+        model.HasCandidateCells
+            ? "请在下方候选格确认身份；确认后会自动重新同步网页局面。"
+            : model.Phase == JieqiPhase.PausedAmbiguity
+                ? "请点击「重新定位」重新读取棋盘，或点「暂停并校正」直接核对。"
+                : "请点击「重新定位」重新读取棋盘后继续。";
+
     private string PauseLine(JieqiTakeoverViewModel model)
     {
         var reason = string.IsNullOrWhiteSpace(model.StatusText) ? null : model.StatusText;
         // A pause caused by an unnameable dark piece is answered by naming it in place; every
         // other pause is answered by re-reading the board, which is what 重新定位 does. The
         // candidate panel is the difference between the two.
-        var action = model.HasCandidateCells
-            ? "请在下方候选格确认身份；确认后会自动重新同步网页局面。"
-            : model.Phase == JieqiPhase.PausedAmbiguity
-                ? "请点击「重新定位」重新读取棋盘，或点「暂停并校正」直接核对。"
-                : "请点击「重新定位」重新读取棋盘后继续。";
+        var action = PauseAction(model);
         return reason is null ? action : reason + "\n" + action;
     }
 
     private void RenderStatusLine()
     {
+        // Priority: the most recent operation result (success/failure layer, rebuild
+        // confirmation warning) is what the player just caused and must stay visible; a
+        // paused session's own reason comes next; a connect notice only applies while no
+        // session is bound.
+        if (_operationFeedback is not null)
+        {
+            var guidance = _model.NeedsAttention ? "\n" + PauseAction(_model) : "";
+            StatusText.Text = _operationFeedback + guidance;
+            return;
+        }
         var noticeLine = _notice is not null && !_model.IsConnected ? _notice : null;
         var statusLine = string.IsNullOrEmpty(_model.StatusText)
             ? "连接后持续同步并准备着法；开始接管后才发送落子。"
@@ -542,7 +555,17 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Raise(JieqiViewCommand command)
     {
-        if (command != JieqiViewCommand.RebuildRoot) _rebuildArmed = false;
+        if (command != JieqiViewCommand.RebuildRoot)
+        {
+            _rebuildArmed = false;
+            // Starting any other action retires the previous operation's feedback; the new
+            // action sets its own result when it completes.
+            if (_operationFeedback is not null)
+            {
+                _operationFeedback = null;
+                RenderStatusLine();
+            }
+        }
         CommandRequested?.Invoke(this, command);
     }
 

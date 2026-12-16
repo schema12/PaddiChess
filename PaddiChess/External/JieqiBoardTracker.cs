@@ -180,14 +180,7 @@ public sealed class JieqiBoardTracker
     /// briefly changes the recorded history of a position nothing has been confirmed for.
     /// Like the ordinary tracker, the pair candidates are built on a copy instead.
     /// </summary>
-    private static JieqiGame ReplayOf(JieqiGame game)
-    {
-        var replay = new JieqiGame();
-        replay.LoadFen(game.StartFen);
-        foreach (var token in game.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            replay.TryMoveToken(token, out _);
-        return replay;
-    }
+    private static JieqiGame ReplayOf(JieqiGame game) => JieqiLineSimulator.Clone(game);
 
     /// <summary>Opponent replies after one of our moves, unioned over every possible
     /// reveal of a face-down mover (deduplicated by UCI). Runs on <paramref name="game"/>,

@@ -79,6 +79,49 @@ public partial class MainWindow
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
+
+    /// <summary>The VISUAL baseline file stores the accepted frame's 90 cell patches with
+    /// provenance (capture time, frame sequence, hashes, session/frame id and the position
+    /// it was captured at). Continuity recovery compares a fresh observation against this
+    /// historical baseline; it must never be built from the frame being tested.</summary>
+    private static string VisualBaselinePath(long windowId) =>
+        Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-visual-{windowId}.json");
+
+    private static void SaveJieqiVisualBaseline(long windowId, JieqiVisualBaseline? baseline)
+    {
+        if (baseline is null) return;
+        try
+        {
+            File.WriteAllText(VisualBaselinePath(windowId),
+                System.Text.Json.JsonSerializer.Serialize(baseline));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static JieqiVisualBaseline? LoadJieqiVisualBaseline(long windowId)
+    {
+        if (windowId == 0) return null;
+        try
+        {
+            var path = VisualBaselinePath(windowId);
+            if (!File.Exists(path)) return null;
+            var baseline = System.Text.Json.JsonSerializer.Deserialize<JieqiVisualBaseline>(
+                File.ReadAllText(path));
+            return baseline?.Restore(out _) is null ? null : baseline;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void ClearJieqiVisualBaseline(long windowId)
+    {
+        try { File.Delete(VisualBaselinePath(windowId)); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
     private static void ClearJieqiPersistence(long windowId)
     {
         try { File.Delete(PersistencePath(windowId)); }
@@ -248,6 +291,7 @@ public partial class MainWindow
         _jieqiSession = null;
         JieqiPage.LoadFixture(JieqiTakeoverState.Idle);
         JieqiPage.HideCandidates();
+        JieqiPage.SetOperationFeedback(null);
         JieqiPage.EndCalibration();
     }
 
@@ -597,7 +641,11 @@ public partial class MainWindow
         _jieqiHistory = null;
         // The logical baseline belongs to the game being ended. Leaving it on disk would
         // let the NEXT connect try to prove continuity against a position from another game.
-        if (session?.Target is { } ended) ClearJieqiBaseline(ended.Id);
+        if (session?.Target is { } ended)
+        {
+            ClearJieqiBaseline(ended.Id);
+            ClearJieqiVisualBaseline(ended.Id);
+        }
         _jieqiLastSetup = null;
         _jieqiOrientation = null;
         _jieqiPageSelectionTouched = false;
@@ -1154,11 +1202,18 @@ public partial class MainWindow
                 }
                 else
                 {
-                    // Simulation-aware: a model misread on a square the rules already fix
-                    // does not make a unique legal successor look unreachable.
-                    var baselineObservation = BoardObservation.Read(frame, geometry);
+                    // The current frame is a FRESH observation with its own provenance; the
+                    // baseline is the previously accepted frame loaded from disk (or the
+                    // live session). They are never the same object, so Unchanged can only
+                    // be returned when a real historical baseline shows no pixel change.
+                    // Without one, the candidate simulation must prove the successor or the
+                    // result is Unprovable (ManualResyncRequired).
+                    var visualBaseline = _jieqiSession?.VisualBaseline
+                        ?? LoadJieqiVisualBaseline(target.Id);
+                    var fresh = JieqiObservationBatch.Capture(frame, geometry,
+                        "connect-" + Guid.NewGuid().ToString("N"), 0, DateTimeOffset.UtcNow);
                     continuity = JieqiLineSimulator.CheckContinuity(saved, read,
-                        baselineObservation, baselineObservation,
+                        visualBaseline, fresh,
                         baseline.LastMarker ?? baseline.LastCommittedOrigin);
                 }
                 _jieqiHistory?.AppendAsync(new JieqiHistoryEvent(DateTimeOffset.Now, "continuity",
@@ -1209,6 +1264,7 @@ public partial class MainWindow
                 livePool = null;
                 carriedPool = null;
                 baseline = null;
+                ClearJieqiVisualBaseline(target.Id);
                 redCaptures = null;
                 blackCaptures = null;
                 _jieqiLastSetup = null;
@@ -1395,9 +1451,12 @@ public partial class MainWindow
             // for proof that the discarded game continued.
             session.MarkRebuiltRoot();
             ClearJieqiBaseline(target.Id);
+            ClearJieqiVisualBaseline(target.Id);
             ClearJieqiPersistence(target.Id);
         }
         SaveJieqiPersistence(target.Id, target.Title, result, session.Game);
+        SaveJieqiBaseline(target.Id, session.LogicalBaseline());
+        SaveJieqiVisualBaseline(target.Id, session.VisualBaseline);
         session.StateChanged += () => Dispatcher.UIThread.Post(() =>
         {
             // Always use the setup result of the CURRENT session, captured in a
@@ -1405,9 +1464,11 @@ public partial class MainWindow
             if (_jieqiSession is { } live && live.Target is { } liveTarget && _jieqiLastSetup is { } setup)
             {
                 SaveJieqiPersistence(liveTarget.Id, liveTarget.Title, setup, live.Game);
-                // The logical baseline is written on every state change, so an interruption
-                // at any moment leaves a position that can be checked for continuity.
+                // The logical and visual baselines are written on every state change, so an
+                // interruption at any moment leaves a position that can be checked for
+                // continuity, with the accepted frame's pixels as the historical reference.
                 SaveJieqiBaseline(liveTarget.Id, live.LogicalBaseline());
+                SaveJieqiVisualBaseline(liveTarget.Id, live.VisualBaseline);
             }
             RefreshJieqiPage();
         });
@@ -1483,6 +1544,7 @@ public partial class MainWindow
             calibration.RedAtTop);
         SaveJieqiPersistence(target.Id, target.Title, _jieqiLastSetup, session.Game);
         SaveJieqiBaseline(target.Id, session.LogicalBaseline());
+        SaveJieqiVisualBaseline(target.Id, session.VisualBaseline);
         session.StateChanged += () => Dispatcher.UIThread.Post(RefreshJieqiPage);
         JieqiPage.Bind(session);
         JieqiNotice($"[揭棋] 已恢复接管：{continuity.Reason}。当前轮到" +

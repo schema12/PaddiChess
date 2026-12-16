@@ -2,8 +2,11 @@ using PaddiXiangqi.Core;
 
 namespace PaddiXiangqi.External;
 
-/// <summary>One model read that disagreed with a rule-fixed square. Kept for diagnostics only.</summary>
-public sealed record JieqiModelNoise(Square Cell, char Observed, char Expected);
+/// <summary>One model read that disagreed with a rule-fixed square. Kept for diagnostics only.
+/// <see cref="Step"/> and <see cref="PreState"/> record which ply touched the cell and what
+/// the authoritative board held there before that ply, so a stale-read exemption is auditable.</summary>
+public sealed record JieqiModelNoise(Square Cell, char Observed, char Expected,
+    int Step = 0, char PreState = '\0');
 
 /// <summary>
 /// One fully simulated candidate line. The final board is produced by executing the real
@@ -48,13 +51,89 @@ public sealed record JieqiSimulationResult(
 /// </summary>
 public static class JieqiLineSimulator
 {
+    /// <summary>Raised when a game cannot be cloned without losing history, pool or ledger state.</summary>
+    public sealed class CloneException(string message) : InvalidOperationException(message);
+
+    /// <summary>
+    /// Copies a game by replaying its own root FEN and every applied move. A partial replay is
+    /// never returned: the root, the full history, board, side to move, identity pool and capture
+    /// ledger are verified before the copy is handed out. A rebuilt mid-game root is preserved
+    /// because the start position used is <see cref="JieqiGame.StartFen"/>, never a standard FEN.
+    /// </summary>
     public static JieqiGame Clone(JieqiGame source)
     {
-        var copy = new JieqiGame();
-        copy.LoadFen(source.StartFen);
-        foreach (var token in source.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            if (!copy.TryMoveToken(token, out _)) break;
+        if (!TryClone(source, out var copy, out var problem))
+            throw new CloneException(problem ?? "棋局无法完整复制");
         return copy;
+    }
+
+    public static bool TryClone(JieqiGame source, out JieqiGame copy, out string? problem)
+    {
+        copy = new JieqiGame();
+        problem = null;
+        if (source is null) { problem = "源棋局为空"; return false; }
+        if (source.CanRedo)
+        {
+            problem = "源棋局存在尚未应用的重做尾，无法完整复制";
+            return false;
+        }
+        try { copy.LoadFen(source.StartFen); }
+        catch (FormatException ex) { problem = $"根局面无法加载：{ex.Message}"; return false; }
+        if (!string.Equals(copy.StartFen, source.StartFen, StringComparison.Ordinal))
+        {
+            problem = $"根局面不一致：{copy.StartFen} != {source.StartFen}";
+            return false;
+        }
+        var tokens = source.UciMoveList.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            if (copy.TryMoveToken(tokens[i], out _)) continue;
+            problem = $"第 {i + 1} 手 {tokens[i]} 无法重放，拒绝返回部分棋局";
+            return false;
+        }
+        if (copy.TotalPly != source.TotalPly)
+        {
+            problem = $"历史长度不一致：{copy.TotalPly} != {source.TotalPly}";
+            return false;
+        }
+        if (!string.Equals(copy.UciMoveList, source.UciMoveList, StringComparison.Ordinal))
+        {
+            problem = "历史内容不一致";
+            return false;
+        }
+        if (!SameBoard(copy.Board, source.Board))
+        {
+            problem = "最终棋盘不一致";
+            return false;
+        }
+        if (copy.RedToMove != source.RedToMove)
+        {
+            problem = "最终行棋方不一致";
+            return false;
+        }
+        if (!string.Equals(copy.Pool.Serialize(), source.Pool.Serialize(), StringComparison.Ordinal))
+        {
+            problem = "最终身份池不一致";
+            return false;
+        }
+        if (!SameCaptures(copy, source))
+        {
+            problem = "吃子账本不一致";
+            return false;
+        }
+        return true;
+    }
+
+    private static bool SameCaptures(JieqiGame a, JieqiGame b)
+    {
+        foreach (var red in new[] { true, false })
+        {
+            var left = a.CapturedBy(red);
+            var right = b.CapturedBy(red);
+            if (left.UnknownCount != right.UnknownCount) return false;
+            if (!left.Known.SequenceEqual(right.Known)) return false;
+        }
+        return true;
     }
 
     /// <summary>Indices of cells whose pixels differ between the confirmed baseline and this frame.</summary>
@@ -96,7 +175,9 @@ public static class JieqiLineSimulator
 
         var geometry = new List<JieqiSimulatedLine>();
         var ready = new List<JieqiSimulatedLine>();
-        var replay = Clone(game);
+        if (!TryClone(game, out var replay, out var cloneProblem))
+            return new([], [], false, changed.Count, "clone-failed",
+                $"权威棋局无法完整复制：{cloneProblem}", JieqiMatchFailure.BoardReadInvalid, [], []);
         var noiseAll = new List<JieqiModelNoise>();
 
         void RunPass(bool requireTouched)
@@ -219,13 +300,21 @@ public static class JieqiLineSimulator
     /// <summary>
     /// Simulates one route from <paramref name="replay"/>. The replay is restored to its
     /// starting position before returning. Returns null when the route is illegal.
+    /// <para>
+    /// Every step keeps its own pre-move board. A model read that disagrees with the
+    /// simulated final board is only exempted as stale noise when it is explained by the
+    /// authoritative state BEFORE the step that last touched that cell: the pixels did not
+    /// change, the observed occupancy matches that pre-move occupancy, and the observed
+    /// identity is equivalent to the pre-move identity. A new piece or an unexplained
+    /// occupancy change on an unchanged pixel is a conflict, never silently ignored.
+    /// </para>
     /// </summary>
     public static JieqiSimulatedLine? SimulateRoute(JieqiGame replay, ChessMove[] route, char[,] observed,
         HashSet<int>? changed = null, bool hasFrame = false, JieqiRead? read = null,
         bool requireRevealApproval = true, bool allowUnknownReveal = true, bool planning = false)
     {
         var startPly = replay.Ply;
-        var preMove = (char[,])replay.Board.Clone();
+        var startBoard = (char[,])replay.Board.Clone();
         try
         {
             var moves = new List<JieqiMove>();
@@ -238,12 +327,20 @@ public static class JieqiLineSimulator
             var missing = false;
             var firstWasDark = false;
             var firstTo = default(Square);
-            var touched = new HashSet<int>();
+            // Per-step authoritative snapshots: preBoards[i] is the complete board BEFORE
+            // step i runs. A two-ply route therefore judges its second ply against the
+            // first ply's result, not the route's starting board.
+            var preBoards = new List<char[,]>(route.Length);
+            // Last step that touched each cell, so a stale read is compared with the state
+            // that existed immediately before that step.
+            var lastStep = new int[90];
+            Array.Fill(lastStep, -1);
 
             for (var step = 0; step < route.Length; step++)
             {
                 var move = route[step];
                 if (!move.From.IsValid || !move.To.IsValid) { rejected = true; reason = "走法坐标无效"; break; }
+                var pre = (char[,])replay.Board.Clone();
                 var mover = replay.Board[move.From.Rank, move.From.File];
                 if (mover == '\0') { rejected = true; reason = "起点没有棋子"; break; }
                 var dark = JieqiGame.IsDark(mover);
@@ -291,8 +388,9 @@ public static class JieqiLineSimulator
                 }
                 moves.Add(new JieqiMove(move.From, move.To,
                     dark ? observedReveal : '\0', '\0'));
-                touched.Add(move.From.Rank * 9 + move.From.File);
-                touched.Add(move.To.Rank * 9 + move.To.File);
+                preBoards.Add(pre);
+                lastStep[move.From.Rank * 9 + move.From.File] = step;
+                lastStep[move.To.Rank * 9 + move.To.File] = step;
                 if (step == 0) { firstWasDark = dark; firstTo = move.To; }
             }
             if (rejected)
@@ -311,39 +409,52 @@ public static class JieqiLineSimulator
                 var expected = final[r, f];
                 var actual = observed[r, f];
                 if (actual == expected) { ruleFixed[index] = expected; continue; }
+                var square = new Square(f, r);
+                var step = lastStep[index];
+                // The authoritative state immediately before the step that last touched this
+                // cell, or the route's starting state when the route never touched it.
+                var preState = step >= 0 ? preBoards[step][r, f]
+                    : preBoards.Count > 0 ? preBoards[0][r, f] : startBoard[r, f];
+                var pixelUnchanged = hasFrame && changed is not null && !changed.Contains(index);
+                // A cell the route touched and whose pixels did not change can only be a stale
+                // read when the observation still shows exactly the pre-move state (or an
+                // equivalent face-down unknown of the same side).
+                var staleOfPreMove = pixelUnchanged && EquivalentIdentity(actual, preState);
+                // A cell the route NEVER touched whose pixels did not change is a static
+                // square: whatever the model says there cannot be evidence of a move, and a
+                // model misread on a static square (Web16 reading a king as empty) is noise.
+                var staticUntouched = pixelUnchanged && step < 0;
                 var expectedEmpty = expected == '\0';
                 var actualEmpty = actual == '\0';
                 if (expectedEmpty != actualEmpty)
                 {
-                    // Occupancy changed. On pixels that did not change since the confirmed
-                    // frame and where the model still shows the pre-move content, this is a
-                    // stale model read (the 162735 e3=X case); anywhere else it is a
-                    // geometric contradiction and the line is rejected (the locked-route
-                    // "different move" case). The pre-move check is needed because a model
-                    // may also read a genuinely occupied square as empty; that is a real
-                    // contradiction on a cell whose pixels did change.
-                    if (hasFrame && changed is not null && !changed.Contains(index))
+                    // Occupancy conflict: the simulated board and the read disagree about
+                    // whether a piece is there. On a touched cell only an unchanged pixel
+                    // showing the pre-move state of that step is a stale read (162735
+                    // e3=X); a different piece, or a changed pixel, is a real geometric
+                    // contradiction and the line is rejected. An untouched static square is
+                    // model noise, never a move.
+                    if (staleOfPreMove || staticUntouched)
                     {
-                        noise.Add(new JieqiModelNoise(new Square(f, r), actual, expected));
+                        noise.Add(new JieqiModelNoise(square, actual, expected, step, preState));
                         ruleFixed[index] = expected;
                         continue;
                     }
-                    conflicts.Add(new Square(f, r));
+                    conflicts.Add(square);
                     continue;
                 }
                 // Same occupancy, different identity. A cell the line itself touched is
-                // rule-fixed (a face-up arrival or a vacated source), so a wrong read there
-                // is noise. An untouched cell must match exactly unless its pixels did not
-                // change since the confirmed frame and the model still reports the old
-                // content (a stale read, not a contradiction).
-                if (touched.Contains(index) ||
-                    (hasFrame && changed is not null && !changed.Contains(index)))
+                // rule-fixed by that step (a face-up arrival, a captured victim, a vacated
+                // source): a wrong read there is model noise and keeps full diagnostics. An
+                // untouched cell whose pixels did not change is a static misread (model
+                // noise); an untouched cell whose pixels changed must match exactly.
+                if (step >= 0 || staticUntouched)
                 {
-                    noise.Add(new JieqiModelNoise(new Square(f, r), actual, expected));
+                    noise.Add(new JieqiModelNoise(square, actual, expected, step, preState));
                     ruleFixed[index] = expected;
                     continue;
                 }
-                conflicts.Add(new Square(f, r));
+                conflicts.Add(square);
             }
 
             if (conflicts.Count > 0)
@@ -364,49 +475,165 @@ public static class JieqiLineSimulator
         }
     }
 
+    /// <summary>Whether two cell contents describe the same authoritative state. Face-down
+    /// pieces of the same colour are equivalent unknown representations of that side's
+    /// piece; revealed pieces must match exactly; empty only matches empty.</summary>
+    private static bool EquivalentIdentity(char observed, char expected)
+    {
+        if (observed == expected) return true;
+        if (observed == '\0' || expected == '\0') return false;
+        return JieqiGame.IsDark(observed) && JieqiGame.IsDark(expected) &&
+               JieqiGame.IsRed(observed) == JieqiGame.IsRed(expected);
+    }
+
     /// <summary>
-    /// Finds a continuity successor when the exact board comparison fails only because of
-    /// model noise on rule-fixed cells. Tries the existing exact <see cref="JieqiContinuity.Check"/>
-    /// first, then the same 1-2 ply simulation with rule-fixed identity noise ignored.
+    /// Decides whether a freshly captured observation continues <paramref name="saved"/>.
+    /// Three results are strictly separated:
+    /// <list type="bullet">
+    /// <item><b>Unchanged</b> is returned ONLY when a valid HISTORICAL visual baseline
+    /// exists, is provably a different capture from the current observation, and shows no
+    /// pixel change; a model misread on an unchanged square is then noise, not a move.</item>
+    /// <item><b>SinglePly / MultiPlyUnique</b> is returned only when the full candidate
+    /// simulation proves exactly one legal successor, including identity evidence, pool
+    /// and bookkeeping. The simulation fallback is always entered when the baseline is
+    /// missing or differs.</item>
+    /// <item><b>ManualResyncRequired</b> is returned when there is no valid baseline, the
+    /// observations cannot be compared, the candidates are ambiguous, or the rules cannot
+    /// prove the relation. Unprovable is never disguised as Unchanged.</item>
+    /// </list>
     /// </summary>
     public static JieqiContinuityResult CheckContinuity(JieqiGame saved, JieqiRead read,
-        BoardObservation? baseline = null, BoardObservation? frame = null, Square? lastMoveOrigin = null,
-        IReadOnlyList<ChessMove[]>? candidates = null)
+        JieqiVisualBaseline? visualBaseline, JieqiObservationBatch observation,
+        Square? lastMoveOrigin = null, IReadOnlyList<ChessMove[]>? candidates = null)
     {
-        var exact = JieqiContinuity.Check(saved, read.ToBoard(), lastMoveOrigin);
-        if (exact.CanResume) return exact;
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(observation);
+        var observed = observation.Observation;
+        string? baselineProblem = null;
+        var baselineObservation = visualBaseline?.Restore(out baselineProblem);
+        string? baselineIssue = null;
+        if (visualBaseline is null) baselineIssue = "缺少历史视觉基线，无法以像素证明画面未变化";
+        else if (baselineObservation is null) baselineIssue = $"历史视觉基线无效：{baselineProblem}";
+        else if (baselineObservation.Width != observed.Width || baselineObservation.Height != observed.Height ||
+                 baselineObservation.Calibration != observed.Calibration)
+            baselineIssue = "历史视觉基线与当前画面尺寸或标定不一致，无法比较";
+        else if (string.IsNullOrEmpty(visualBaseline.FrameSha256) && visualBaseline.FrameSequence == 0 &&
+                 string.IsNullOrEmpty(visualBaseline.SessionId))
+            baselineIssue = "历史视觉基线缺少捕获来源信息，无法证明来自先前接受的画面";
+        else if (visualBaseline.FrameSequence != 0 && observation.FrameSequence != 0 &&
+                 visualBaseline.FrameSequence == observation.FrameSequence &&
+                 !string.IsNullOrEmpty(visualBaseline.FrameSha256) &&
+                 visualBaseline.FrameSha256 == observation.FrameSha256)
+            baselineIssue = "历史视觉基线与当前观察来自同一个捕获帧序号";
+        else if (visualBaseline.SessionId.Length > 0 && observation.SessionId.Length > 0 &&
+                 visualBaseline.SessionId == observation.SessionId &&
+                 visualBaseline.FrameId == observation.FrameId && visualBaseline.FrameId != 0)
+            baselineIssue = "历史视觉基线与当前观察属于同一会话的同一帧编号";
+        else if (visualBaseline.CapturedAtUtc == observation.CapturedAtUtc &&
+                 !string.IsNullOrEmpty(visualBaseline.FrameSha256) &&
+                 visualBaseline.FrameSha256 == observation.FrameSha256)
+            baselineIssue = "历史视觉基线与当前观察具有相同的捕获时间和帧摘要，不是两次独立捕获";
+        else if (!visualBaseline.MatchesPosition(saved.CurrentFen()))
+            baselineIssue = "历史视觉基线不属于当前待证明的权威局面，不能以像素未变化证明同一局面";
 
-        var routes = candidates ?? EnumerateContinuityCandidates(saved);
-        // Identical pixels prove the position did not change; a model misread on an
-        // unchanged square is noise, not a move.
-        if (baseline is not null && frame is not null &&
-            baseline.Width == frame.Width && baseline.Height == frame.Height &&
-            ChangedCells(baseline, frame).Count == 0)
+        JieqiContinuityResult exact;
+        try { exact = JieqiContinuity.Check(saved, read.ToBoard(), lastMoveOrigin); }
+        catch (CloneException ex)
+        {
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                $"保存的棋局无法完整复制：{ex.Message}",
+                Failure: JieqiContinuityFailure.IllegalMove);
+        }
+        if (exact.Verdict is JieqiContinuityVerdict.SinglePly or JieqiContinuityVerdict.MultiPlyUnique &&
+            exact.Reached is { } exactReached)
+        {
+            if (exactReached.ValidateIdentityBookkeeping() is not { } exactBook)
+                return exact;
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                $"连续性路径的身份账本不一致：{exactBook}", Explored: exact.Explored,
+                Failure: JieqiContinuityFailure.PiecePoolMismatch);
+        }
+        // Unchanged requires a real, valid, comparable historical visual baseline. Without
+        // one, equality of the model read is not proof the screen did not change; the
+        // candidate simulation must still be given its chance to prove a successor.
+        if (exact.Verdict == JieqiContinuityVerdict.Unchanged && baselineIssue is null)
+            return exact;
+
+        IReadOnlyList<ChessMove[]> routes;
+        try { routes = candidates ?? EnumerateContinuityCandidates(saved); }
+        catch (CloneException ex)
+        {
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                $"保存的棋局无法完整复制：{ex.Message}",
+                Failure: JieqiContinuityFailure.IllegalMove);
+        }
+        // The simulation fallback is entered whenever a valid historical baseline exists
+        // and differs, OR when no baseline can prove the screen unchanged. It is never
+        // short-circuited by treating the current frame as its own baseline.
+        if (baselineIssue is null && baselineObservation is not null &&
+            ChangedCells(baselineObservation, observed).Count == 0)
             return new JieqiContinuityResult(JieqiContinuityVerdict.Unchanged,
-                "当前画面与上一已确认局面完全相同（像素未变化）", saved, []);
-        var simulation = Simulate(saved, routes, read.ToBoard(), baseline, frame,
+                "当前画面与历史已确认视觉基线完全相同（像素未变化）", saved, []);
+        // A baseline from a DIFFERENT authoritative position still gives the simulator its
+        // pixel-change facts (a manual confirmation's pre-move baseline proves the screen
+        // moved on), but Unchanged can never be claimed from it.
+
+        var simulation = Simulate(saved, routes, read.ToBoard(), baselineObservation, observed,
             requireRevealApproval: false, read: read, allowUnknownReveal: false, allowPairs: true);
+        if (simulation.Unchanged && baselineIssue is not null)
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                $"当前读数与已确认局面一致，但无法证明画面未变化：{baselineIssue}",
+                Explored: routes.Count, Failure: JieqiContinuityFailure.NoVisualBaseline);
         if (simulation.Unchanged)
             return new JieqiContinuityResult(JieqiContinuityVerdict.Unchanged,
-                "当前画面与上一已确认局面完全相同（规则固定格差异已忽略）", saved, []);
+                "当前画面与已确认局面一致", saved, []);
         if (simulation.GeometryLines.Count > 1)
             return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
                 "多个合法着法序列对应同一局面", Explored: routes.Count,
                 Failure: JieqiContinuityFailure.MultiPlyAmbiguous);
         if (simulation.GeometryLines.Count == 0 || simulation.ReadyLines.Count != 1)
-            return exact;
+        {
+            if (baselineIssue is not null)
+                return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                    $"{simulation.Message}；{baselineIssue}", Explored: routes.Count,
+                    Failure: JieqiContinuityFailure.NoVisualBaseline);
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                simulation.Message, Explored: routes.Count,
+                Failure: simulation.Failure == JieqiMatchFailure.None
+                    ? JieqiContinuityFailure.SinglePlyMismatch
+                    : simulation.Failure switch
+                    {
+                        JieqiMatchFailure.MultiPlyAmbiguous => JieqiContinuityFailure.MultiPlyAmbiguous,
+                        JieqiMatchFailure.UnresolvedPieceIdentity => JieqiContinuityFailure.UnresolvedPieceIdentity,
+                        JieqiMatchFailure.PiecePoolMismatch => JieqiContinuityFailure.PiecePoolMismatch,
+                        JieqiMatchFailure.StaleAnchor => JieqiContinuityFailure.StaleAnchor,
+                        JieqiMatchFailure.BoardReadInvalid => JieqiContinuityFailure.BoardReadInvalid,
+                        _ => JieqiContinuityFailure.SinglePlyMismatch
+                    });
+        }
 
         var line = simulation.ReadyLines[0];
         if (lastMoveOrigin is { } origin && line.Moves[^1].From != origin)
-            return exact;
-        var reached = Clone(saved);
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                "唯一合法路径的末手起点与最后落子标记不一致", Explored: routes.Count,
+                Failure: JieqiContinuityFailure.SinglePlyMismatch);
+        if (!TryClone(saved, out var reached, out var cloneProblem))
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                $"保存的棋局无法完整复制：{cloneProblem}", Explored: routes.Count,
+                Failure: JieqiContinuityFailure.IllegalMove);
         foreach (var move in line.Moves)
         {
             if (!reached.TryMove(move.From, move.To,
                     move.RevealedIdentity == '\0' ? null : move.RevealedIdentity,
                     move.CapturedIdentity == '\0' ? null : move.CapturedIdentity, out _))
-                return exact;
+                return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                    "候选路径无法提交到完整副本", Explored: routes.Count,
+                    Failure: JieqiContinuityFailure.IllegalMove);
         }
+        if (reached.ValidateIdentityBookkeeping() is { } bookkeeping)
+            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                $"恢复后的身份账本不一致：{bookkeeping}", Explored: routes.Count,
+                Failure: JieqiContinuityFailure.PiecePoolMismatch);
         var path = line.Moves.Select(m => m.Token).ToArray();
         var verdict = path.Length == 1 ? JieqiContinuityVerdict.SinglePly : JieqiContinuityVerdict.MultiPlyUnique;
         return new JieqiContinuityResult(verdict,
@@ -438,6 +665,14 @@ public static class JieqiLineSimulator
             }
         }
         return list;
+    }
+
+    private static bool SameBoard(char[,] a, char[,] b)
+    {
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (a[r, f] != b[r, f]) return false;
+        return true;
     }
 
     private static bool SameOccupancy(char[,] a, char[,] b)

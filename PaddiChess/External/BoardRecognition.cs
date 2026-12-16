@@ -37,8 +37,20 @@ public sealed class BoardObservation
     }
     public int Width { get; }
     public int Height { get; }
+    public BoardCalibration Calibration => _calibration;
     private BoardObservation(float[][] cells, byte[]? png, BoardCalibration calibration, int width, int height, CapturedPixels? pixels = null)
     { Cells = cells; _png = png; _pixels = pixels; _calibration = calibration; Width = width; Height = height; }
+
+    /// <summary>Rebuilds an observation from already sampled cell patches (for a persisted
+    /// visual baseline). The samples are the same 24×24×3 patches <see cref="Read"/> produces.</summary>
+    public static BoardObservation FromSamples(float[][] cells, BoardCalibration calibration, int width, int height)
+    {
+        ArgumentNullException.ThrowIfNull(cells);
+        if (cells.Length != 90) throw new ArgumentException("棋盘观察必须包含 90 格样本", nameof(cells));
+        if (cells.Any(cell => cell is null || cell.Length == 0))
+            throw new ArgumentException("棋盘观察的格样本不能为空", nameof(cells));
+        return new(cells, null, calibration, width, height);
+    }
     public static BoardObservation Read(ExternalFrame frame, BoardCalibration calibration, BoardObservation? previous = null)
     {
         if (frame.Pixels is not { } pixels) return Read(frame.Png, calibration, previous);
