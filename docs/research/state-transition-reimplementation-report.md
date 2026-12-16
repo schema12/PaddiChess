@@ -115,3 +115,74 @@
 3. 自动恢复循环遇到连续性失败现在会暂停并保留原局；连续多次“重新定位”不会自动重建，需人工选择“以当前画面重建新根”。
 4. 诊断包新增字段（模拟棋盘、RuleFixed、NoiseIgnored、RootKind）需在下一轮实战日志中确认落盘。
 5. `AnUnreadableReveal…` 与 `ABoardThatNeverSettles…` 两项历史夹具的具体超时原因未在本轮修复范围内；未改断言。
+
+---
+
+## 定向缺陷修复（承接复核意见）
+
+本轮起点 HEAD `faefa7a`，同一研究分支 `research/jieqi-auto-takeover-reliability`。仅揭棋模式；普通象棋、Web16 模型、阈值、30 秒预算常量未改。
+
+### 1. 连续性基线错误（P0）
+
+- 根因：`ConnectJieqiExternalAsync` 曾把当前帧 `BoardObservation.Read(frame, geometry)` 同时作为 `baseline` 与 `frame` 传入 `CheckContinuity`，`ChangedCells(baseline, frame)` 恒为 0，导致 `Unchanged` 提前短路候选模拟。
+- 修复：
+  - 新增 `PaddiChess/External/JieqiVisualBaseline.cs`：保存已接受帧的 90 格样本 + 来源证明（`FrameSequence`、`FrameSha256`、`CapturedAtUtc`、`SampleSha256`、`FrameId`、`SessionId`、`PositionFen`），JSON 持久化；`Restore()` 逐项校验长度、样本哈希、捕获时间，伪造/损坏返回 null。`JieqiObservationBatch` 表示当前新捕获帧及其来源。
+  - `JieqiLineSimulator.CheckContinuity(saved, read, visualBaseline, observation, ...)` 重写：
+    - `Unchanged` 只在存在有效历史视觉基线、且与当前观察不是同一次捕获（校验 `FrameSequence`+`FrameSha256`、`SessionId`+`FrameId`、`CapturedAtUtc`+`FrameSha256`）、基线位置等于待证明权威局面、且像素差分为 0 时返回；
+    - 缺少/无效基线或基线属于不同局面时，进入候选模拟回退；模拟证明唯一合法路径（含身份证据、身份池、账本校验）才返回 `SinglePly/MultiPlyUnique`；
+    - 无法证明时返回 `ManualResyncRequired`（新增 `JieqiContinuityFailure.NoVisualBaseline`），绝不伪装成 `Unchanged`。
+  - `JieqiTakeoverSession` 记录 `VisualBaseline`（connect / commit / continuity-adopt / manual-sync / correct），`MainWindow.ExternalJieqi` 将其写入 `jieqi-visual-<windowId>.json`，重定位时读取历史基线并与新帧 batch 比较；`RebuildRoot` 与 `EndJieqiGameAsync` 清理视觉基线。
+  - 人工确认：`Unresolved` 冻结待确认帧的视觉基线，`ApplyManualIdentitiesAsync` 将其 `PositionFen` 绑定到补全后的 `historyGame` 局面，再与新捕获帧 batch 比较，保证“同画面未变化”有历史依据而非自证。
+- 验证测试（`PaddiChess.Tests/JieqiTargetedDefectTests.cs`）：
+  `AMissingVisualBaselineIsUnprovableNotUnchanged`、`TheSameObservationCannotProveItselfUnchanged`、`ARealHistoricalBaselineEntersTheSimulationFallbackAndProvesAUniqueSuccessor`、`AnIdenticalFreshCaptureAgainstARealBaselineIsUnchanged`、`ATamperedVisualBaselineIsRejected`、`AVisualBaselineRoundTripsThroughJsonAndStillValidates`、`ManualConfirmationComparesTheFreshCaptureWithThePendingFramesBaseline`（真实会话调用链）。
+- 既有连续性/恢复测试保持通过：`JieqiContinuityTests`、`JieqiRecoverySyncTests`、`JieqiFieldContinuityRegressionTests`、`JieqiFieldReplayTests`、`JieqiManualCatchUpTests`。
+
+### 2. NoiseIgnored 豁免条件过宽（P0）
+
+- 根因：`SimulateRoute` 只按“像素未变化”就忽略占位冲突，未与走子前状态核验，且只保留第一手前的 `preMove`。
+- 修复（`JieqiLineSimulator.SimulateRoute`）：
+  - 每一步都保存独立的 `preBoards[step]`（第二手使用第一手完成后的棋盘）并记录每格 `lastStep`；
+  - `JieqiModelNoise` 增加 `Step` 与 `PreState` 诊断字段；
+  - 允许记为噪声的条件收紧为：
+    1. 路径触碰过的格：像素未变化且观察与“该格最后触碰步之前”的权威状态等价（`EquivalentIdentity`：相同或同色暗子等价）；或同占位仅身份不同（规则固定）；
+    2. 路径从未触碰的静态格（像素未变化）：模型误读记为噪声，不构成移动；
+    3. 像素发生变化且占位/身份不符 → `OccupancyConflicts`，整条路径拒绝。
+  - 未降低 `ChangedCellDistance`、未放宽棋子身份池/16 子限制/棋盘合法性。
+- 测试：`AStalePreMoveReadOnAnUnchangedPixelIsNoise`、`ADifferentNewPieceOnAnUnchangedPixelIsAConflict`、`AnOccupancyConflictOnAChangedPixelIsAConflict`、`AChangedPixelOccupancyConflictIsNeverNoise`、`AnUntouchedChangedCellWithADifferentPieceIsAConflict`、`ARuleFixedIdentityMisreadIsNoise`、`ATwoPlyRouteUsesTheFirstPlysResultAsTheSecondPlyPreMove`；162735、163246 回归仍通过。
+
+### 3. ProvenByCommit 基准局面证明（P0）
+
+- 根因：人工确认路径曾把 `ticket.BeforeFen` 作为 `baseFen` 传入，比较恒真；且用完整 token 与四字符票据着法做 `Contains`，暗子翻开 token（`a3a4P`）会误判失败。
+- 修复（`JieqiTakeoverSession`）：
+  - `ProvenByCommit` 增加 TicketId 非空、Move 长度、每步路径格式、BeforeFen/baseFen 非空校验，保留状态（Prepared/终态拒绝）、GameGeneration、首手 from/to 相等、位置键（忽略计数）相等；
+  - 人工确认路径在应用模拟着法前从历史重放捕获 `proofBaseFen`，若冻结 `SourceGame` 存在则核验冻结局面与历史重放一致（`JieqiVisualBaseline.MatchesPosition`）并以其 `CurrentFen()` 作为证明基准，绝不再使用 `ticket.BeforeFen` 自证；
+  - 票据确认只由 `ProvenByCommit` 决定；失败时保留/转为 `Uncertain`，不确认为成功。
+- 测试：`AProvenTicketPassesAndEveryBrokenLinkFails`、`AFailedManualConfirmationLeavesTheTicketUnconfirmed`（失败不确认票据、正确身份以冻结基准证明并确认），既有 `JieqiTicketCommitProofTests` 10 项、`JieqiInputTicketTests`、`JieqiTicketCrashRecoveryTests` 保持通过。
+
+### 4. UI 操作反馈未渲染（P1）
+
+- 修复（`PaddiChess/Views/JieqiTakeoverView.axaml.cs`）：
+  - `RenderStatusLine` 真正读取 `_operationFeedback`，优先级：当前操作反馈 > 暂停原因/动作 > 未连接提示/普通状态；
+  - 同一 `MoveStepId` 刷新 `ShowCandidates` 保留反馈与已选；新步骤清除反馈；
+  - `Raise` 非重建命令清除旧反馈；`UnbindJieqiSession` 清除反馈；
+  - 新根二次确认第一次点击写入警告并立即渲染。
+- 测试：`OperationFeedbackIsRenderedAndSurvivesSameStepRefresh`、`RebuildRootFirstClickShowsTheWarning`，既有 `JieqiPauseNoticeTests`、`JieqiManualConfirmationTests`、`JieqiDiagnosticCoordinateTests`、`JieqiDisplayAndCandidateTests` 通过。
+
+### 5. Clone / ReplayOf 部分重放（P1）
+
+- 修复：
+  - `JieqiLineSimulator.Clone/TryClone`：拒绝重做尾；从 `source.StartFen`（保留中局重建根）完整重放 `UciMoveList`；任一步失败返回失败/抛出 `CloneException`，不返回部分棋局；重放后逐项核验根、历史长度/内容、棋盘、行棋方、身份池、吃子账本、`CurrentFen`（含计数）；
+  - `JieqiBoardTracker.ReplayOf` 与 `JieqiContinuity.Clone` 改为委托 `JieqiLineSimulator.Clone`，消除不一致实现；
+  - `Simulate`、`CheckContinuity`、`Commit`、`TrySimulateManual` 对 Clone 失败安全处理（返回冲突/暂停，不修改调用方棋局）。
+- 测试：`ClonePreservesFullHistoryAndARebuiltMidgameRoot`、`CloneFailsFastWhenAReplayTokenIsInvalidAndLeavesTheSourceUntouched`、`CloneRefusesAGameWithARedoTail`、`ReplayOfUsesTheSameFailFastClone`、`CloneFailsWhenTheSourcePoolDoesNotMatchTheReplayedHistory`、`CloneFailsWhenTheSourceCaptureLedgerDoesNotMatchTheReplayedHistory`。
+
+### 本轮测试与构建结果
+
+- 新增定向测试：`PaddiChess.Tests/JieqiTargetedDefectTests.cs` 24 项（含 162735/163246 回归仍在 `JieqiSimulationArchitectureTests` 9 项内）。
+- 非连续揭棋套件：382 通过 / 3 跳过（平台条件跳过，既有）/ 0 失败。
+- `JieqiTurnBudgetTests`：16 / 16。
+- 连续接管套件：24 / 28，与 `7d28fd2` 基线一致，4 项历史失败未改断言：
+  `AnUnreadableRevealIsNeverGuessedAndACorrectionContinuesTheLine`、`ABoardThatNeverSettlesBeforeTheSendIsReportedAndStoppedNotWaitedOn`、`SixPliesContinueWithoutInterventionThroughEveryKindOfMove`、`AnUnreliableArrivalGlyphIsNeverGuessedEvenWithARuleExplainedSource`。
+- 本地 `dotnet build PaddiChess.slnx -c Release`：成功，0 错误，2 条既有测试分析器警告。
+- GitHub Actions Windows x64 构建：Run `49737569244`（`build-windows-artifact.yml`，`build_type=full`，分支 `research/jieqi-auto-takeover-reliability`，提交 `6e0d810`）。
+
