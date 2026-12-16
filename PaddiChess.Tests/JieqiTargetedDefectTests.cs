@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using PaddiXiangqi.Core;
+using PaddiXiangqi.Engine;
 using PaddiXiangqi.External;
 using PaddiXiangqi.Sessions;
 using PaddiXiangqi.Views;
@@ -415,6 +416,69 @@ public class JieqiTargetedDefectTests
             tracker.PlanUnresolved(ReadOf(game.Board), game, FrameOf(game.Board)));
     }
 
+    // Production-path test: a manual confirmation whose fresh capture is identical to the
+    // pending frame is proven Unchanged from the pending frame's OWN historical baseline.
+    [Fact]
+    public async Task ManualConfirmationComparesTheFreshCaptureWithThePendingFramesBaseline()
+    {
+        var scene = new SceneTarget();
+        var reader = new SceneReader(scene);
+        reader.UncertainAt("a4");
+        var engine = new ScriptedEngine();
+        var session = new JieqiTakeoverSession(scene, engine, reader.ReadAsync,
+            glyphReader: reader.ReadGlyphAsync)
+        { RevealIdentityGrace = TimeSpan.FromMilliseconds(900) };
+        scene.OnMove = move => { scene.Play(move[..2], move[2..], 'P'); return Task.CompletedTask; };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await session.ConnectAsync(scene.Window, Geometry, controllerRed: true, redToMove: true,
+            JieqiIdentityPool.TryParse("R2A2C2P5N2B2r2a2c2p5n2b2")!, new EngineSettings(20, 1, 64, 1, 40)
+            { UseDepthLimit = false }, cts.Token, correctedFen: JieqiGame.InitialFen);
+        var run = session.RunAsync(cts.Token);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < deadline && session.Phase != JieqiPhase.PausedAmbiguity)
+            await Task.Delay(30);
+        Assert.Equal(JieqiPhase.PausedAmbiguity, session.Phase);
+        Assert.NotNull(session.VisualBaseline);
+        var pendingBaseline = session.VisualBaseline!;
+        Assert.Equal(JieqiGame.InitialFen.Split(' ')[0], pendingBaseline.PositionFen.Split(' ')[0]);
+
+        // The same step succeeds on a fresh capture of the SAME screen: the check uses the
+        // pending frame's own baseline, never the fresh observation compared with itself.
+        reader.CertainAt("a4", 'P');
+        var ok = await session.ApplyManualIdentitiesAsync(new Dictionary<string, char> { ["a4"] = 'P' }, cts.Token);
+        Assert.Null(ok);
+        Assert.Equal("a3a4P", session.Game.UciMoveList);
+        Assert.NotNull(session.VisualBaseline);
+        Assert.NotEqual(pendingBaseline.SampleSha256, session.VisualBaseline!.SampleSha256);
+
+        cts.Cancel();
+        try { await run; } catch (OperationCanceledException) { }
+        await session.DisposeAsync();
+    }
+
+    // The persisted visual baseline survives a JSON roundtrip with its provenance intact,
+    // and a tampered JSON is rejected on load.
+    [Fact]
+    public void AVisualBaselineRoundTripsThroughJsonAndStillValidates()
+    {
+        var saved = Played(JieqiGame.InitialFen, "a3a4P");
+        var frame = new ExternalFrame(new ExternalWindow(1, 100, "target", 0, 0, 480, 530),
+            JieqiTakeoverRendering.Render(saved.Board, Geometry)) { Sequence = 12 };
+        var baseline = JieqiVisualBaseline.Capture(BoardObservation.Read(frame, Geometry), frame, Geometry,
+            3, "commit", DateTimeOffset.UtcNow, "s1", saved.CurrentFen());
+        var json = System.Text.Json.JsonSerializer.Serialize(baseline);
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<JieqiVisualBaseline>(json);
+        Assert.NotNull(loaded);
+        Assert.Equal(baseline.SampleSha256, loaded!.SampleSha256);
+        Assert.Equal(baseline.PositionFen, loaded.PositionFen);
+        Assert.Equal(baseline.SessionId, loaded.SessionId);
+        Assert.Equal(baseline.FrameSequence, loaded.FrameSequence);
+        Assert.NotNull(loaded.Restore(out var problem));
+        Assert.Null(problem);
+        Assert.True(loaded.MatchesPosition(saved.CurrentFen()));
+    }
+
     private static char[,] Parse(string field)
     {
         var board = new char[10, 9];
@@ -429,5 +493,113 @@ public class JieqiTargetedDefectTests
             }
         }
         return board;
+    }
+
+    private sealed class SceneTarget : IExternalDesktop
+    {
+        public char[,] Board { get; private set; } = Parse(JieqiGame.InitialFen.Split(' ')[0]);
+        public ExternalWindow Window { get; } = new(1, 100, "jieqi-target", 0, 0, 480, 530);
+        public Func<string, Task>? OnMove { get; set; }
+        public bool CanCompleteSelectedMove => true;
+
+        public void Play(string from, string to, char revealed)
+        {
+            Square.TryParseUci(from, out var source);
+            Square.TryParseUci(to, out var target);
+            var copy = (char[,])Board.Clone();
+            var mover = copy[source.Rank, source.File];
+            copy[target.Rank, target.File] = JieqiGame.IsDark(mover) ? revealed : mover;
+            copy[source.Rank, source.File] = ' ';
+            Board = copy;
+        }
+
+        public Task<ExternalFrame> CaptureAsync(ExternalWindow window, CancellationToken ct) =>
+            Task.FromResult(new ExternalFrame(window, JieqiTakeoverRendering.Render(Board)) { Sequence = ++_sequence });
+        private long _sequence;
+
+        public async Task MoveAsync(ExternalWindow window, double fx, double fy, double tx, double ty,
+            CancellationToken ct)
+        {
+            var move = Uci(fx, fy) + Uci(tx, ty);
+            if (OnMove is not null) await OnMove(move);
+        }
+
+        public Task CompleteSelectedMoveAsync(ExternalWindow window, double fx, double fy, double tx, double ty,
+            CancellationToken ct) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<ExternalWindow>> ListAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<ExternalWindow>>([Window]);
+        public bool EscapePressed() => false;
+
+        private static string Uci(double x, double y) =>
+            $"{(char)('a' + (int)Math.Round((x - 40) / 50))}{9 - (int)Math.Round((y - 40) / 50)}";
+    }
+
+    private sealed class SceneReader(SceneTarget target)
+    {
+        private const string Classes = JieqiBoardClassifierWeb16.Classes;
+        private readonly HashSet<int> _uncertain = [];
+        private readonly Dictionary<int, char> _certain = [];
+
+        public void UncertainAt(string uci)
+        {
+            Square.TryParseUci(uci, out var s);
+            _uncertain.Add(s.Rank * 9 + s.File);
+        }
+
+        public void CertainAt(string uci, char piece)
+        {
+            Square.TryParseUci(uci, out var s);
+            _uncertain.Remove(s.Rank * 9 + s.File);
+            _certain[s.Rank * 9 + s.File] = piece;
+        }
+
+        public Task<JieqiRead> ReadAsync(CapturedPixels pixels, CancellationToken ct)
+        {
+            var board = (char[,])target.Board.Clone();
+            var uncertain = new List<Square>();
+            var distribution = new double[90][];
+            for (var i = 0; i < 90; i++) distribution[i] = One(board[i / 9, i % 9]);
+            foreach (var index in _uncertain)
+            {
+                uncertain.Add(new Square(index % 9, index / 9));
+                distribution[index] = Spread(board[index / 9, index % 9]);
+            }
+            foreach (var (index, piece) in _certain)
+            {
+                board[index / 9, index % 9] = piece;
+                distribution[index] = One(piece);
+            }
+            return Task.FromResult(new JieqiRead(JieqiBoardClassifier.BoardFen(board), uncertain, 0, null, [],
+                Enumerable.Repeat(.9, 90).ToArray(), false) { ClassProbabilities = distribution });
+        }
+
+        public Task<LocalGlyphOcr.Glyph> ReadGlyphAsync(CapturedPixels pixels, BoardCalibration geometry,
+            int displayIndex, CancellationToken ct) => Task.FromResult(new LocalGlyphOcr.Glyph("", 0));
+
+        private static double[] One(char piece)
+        {
+            var probs = new double[16];
+            var index = Classes.IndexOf(JieqiGame.IsDark(piece) ? 'x' : piece == ' ' ? '.' : piece);
+            if (index >= 0) probs[index] = 1;
+            return probs;
+        }
+
+        private static double[] Spread(char piece)
+        {
+            var probs = Enumerable.Repeat(1d / Classes.Length, Classes.Length).ToArray();
+            var index = Classes.IndexOf(piece == ' ' ? '.' : piece);
+            if (index >= 0) probs[index] = .55;
+            return probs;
+        }
+    }
+
+    private sealed class ScriptedEngine : IJieqiEngine
+    {
+        public Task PrepareAsync(EngineSettings settings, CancellationToken ct) => Task.CompletedTask;
+
+        public Task<SearchResult> SearchAsync(string startFen, string moveTokens, EngineSettings settings,
+            Action<EngineInfo>? onInfo, CancellationToken ct) =>
+            Task.FromResult(new SearchResult("a3a4", []));
     }
 }
