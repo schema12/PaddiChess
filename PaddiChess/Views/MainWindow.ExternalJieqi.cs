@@ -43,13 +43,19 @@ public partial class MainWindow
 
     private static void SaveJieqiBaseline(long windowId, JieqiLogicalBaseline baseline)
     {
+        // Atomic write: crash mid-save leaves either the old committed baseline or the new
+        // one, never a truncated file that could be mixed with another root generation.
+        var path = BaselinePath(windowId);
+        var temporary = path + ".tmp";
         try
         {
-            File.WriteAllText(BaselinePath(windowId),
-                System.Text.Json.JsonSerializer.Serialize(baseline));
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            File.WriteAllText(temporary, System.Text.Json.JsonSerializer.Serialize(baseline));
+            File.Move(temporary, path, overwrite: true);
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { try { File.Delete(temporary); } catch { } }
+        catch (UnauthorizedAccessException) { try { File.Delete(temporary); } catch { } }
     }
 
     private static JieqiLogicalBaseline? LoadJieqiBaseline(long windowId)
@@ -271,11 +277,11 @@ public partial class MainWindow
     {
         var target = JieqiPage.SelectedWindow ?? _jieqiSession?.Target;
         if (target is null) { JieqiNotice("先选择要接管的窗口。"); return; }
-        if (_jieqiRunning)
-        {
-            JieqiNotice("[揭棋] 接管运行中，请先停止再重建新根。");
-            return;
-        }
+        // A stale _jieqiRunning from a phase-only pause must not block the one action that
+        // can actually recover. Cancelling and awaiting the old loop is safe: its generation
+        // is invalidated by the new root and its stale results can never commit. Never refuse
+        // a rebuild just because a boolean was left true by a pause that did not clear it.
+        if (_jieqiRunning) await StopJieqiAsync().ConfigureAwait(true);
         JieqiNotice("[揭棋] 正在以当前画面重建新根：将丢弃原棋谱…");
         // The old ticket describes a move on the discarded position. It is retired explicitly
         // (with a reason) so a later connect cannot resurrect it as an old pending input.
@@ -324,7 +330,9 @@ public partial class MainWindow
     {
         var session = _jieqiSession;
         if (session is null) { JieqiNotice("尚未连接，无法重新识别。"); return; }
-        if (_jieqiRunning) { JieqiNotice("接管正在运行，请先暂停再重新识别。"); return; }
+        // A stale running flag from a pause must not block a fresh recognition: cancel and
+        // await the old loop first. RetryRecognition then binds to the CURRENT frame.
+        if (_jieqiRunning) await StopJieqiAsync().ConfigureAwait(true);
         try
         {
             JieqiNotice("正在重新截图并完整识别当前局面…");
@@ -485,11 +493,10 @@ public partial class MainWindow
             }
             JieqiPage.EndCalibration();
         }
-        if (_jieqiRunning)
-        {
-            JieqiNotice("[揭棋] 接管已在运行。");
-            return;
-        }
+        // A stale _jieqiRunning from a phase-only pause must not strand the player with no
+        // working resume path. Cancel and await it; the resume flow then decides the safe path
+        // from the ACTUAL current page (direct / continuity / current-board resync).
+        if (_jieqiRunning) await StopJieqiAsync().ConfigureAwait(true);
         // Clear the user pause first: the session must be allowed to run again. The turn
         // clock resumes from where it was frozen (a pause does not consume move time).
         session.Resume();
@@ -1406,6 +1413,11 @@ public partial class MainWindow
         JieqiRead? knownRead = null, JieqiGame? adoptGame = null, bool clearSupersededState = false,
         bool newGame = false, JieqiTurnBudget? carriedBudget = null)
     {
+        // A re-locate must resume the CURRENT root, not fall back to r1 and restore a
+        // superseded ticket/baseline. Capture it before the old session is detached.
+        var inheritedRoot = !clearSupersededState && !newGame && _jieqiSession is { } outgoing
+            ? ((long?)outgoing.RootGeneration, outgoing.RootId)
+            : ((long?)null, (string?)null);
         // Two-phase replacement: detach the previous session only now that its replacement
         // is about to be created. All verification happened before this call.
         await DetachJieqiForReplacementAsync().ConfigureAwait(true);
@@ -1422,7 +1434,10 @@ public partial class MainWindow
             diagnostics: diagnostics,
             ticketStore: new JieqiInputTicketFileStore(
                 Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")))
-        { InheritedBudget = carriedBudget };
+        {
+            InheritedBudget = carriedBudget,
+            InheritedRoot = inheritedRoot is { } root ? (root.Item1!.Value, root.Item2!) : null
+        };
         var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
         { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = result.RedAtTop };
@@ -1485,7 +1500,11 @@ public partial class MainWindow
             diagnostics: CreateJieqiDiagnostics(),
             ticketStore: new JieqiInputTicketFileStore(
                 Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")))
-        { InheritedBudget = carriedBudget };
+        {
+            InheritedBudget = carriedBudget,
+            // Continuity recovery keeps the SAME root (it extends the confirmed history).
+            InheritedRoot = (baseline.RootGeneration, baseline.RootId)
+        };
         var settings = new EngineSettings(20, 2, 256, 3, 40) { UseDepthLimit = false };
         var calibration = geometry with { RedAtTop = baseline.LastMarker is null
             ? geometry.RedAtTop : geometry.RedAtTop };
@@ -1546,11 +1565,10 @@ public partial class MainWindow
         var store = new JieqiInputTicketFileStore(path);
         if (store.Load() is not { } ticket) return;
         if (ticket.Status is JieqiInputTicketStatus.Confirmed or JieqiInputTicketStatus.Rejected) return;
-        store.Save(ticket with
-        {
-            Status = JieqiInputTicketStatus.Rejected,
-            UncertaintyReason = "已按用户选择以当前画面重建新根，原棋谱与票据一并退役"
-        });
+        // Retire the ticket from the ACTIVE set without rewriting its execution result: an
+        // Uncertain move stays Uncertain in the audit. The retirement flag is what stops a
+        // reconnect from restoring it as a blocker for the new root.
+        store.Save(ticket.RetireForRootReset());
     }
 
     private JieqiDiagnosticSink CreateJieqiDiagnostics()

@@ -533,7 +533,7 @@ public sealed class JieqiGame
             victimDark && captured != '\0' ? captured : null, out move);
     }
 
-    private static bool IsValidIdentity(char identity) =>
+    public static bool IsValidIdentity(char identity) =>
         identity is not ('K' or 'X' or 'x') && JieqiIdentityPool.SlotOf(identity) >= 0;
 
     /// <summary>Applies a move with an optional reveal/captured identity observation.

@@ -423,18 +423,18 @@ public class JieqiReliabilityPhase4Tests
         var read = ReadOf(target.Board);
         var reason = await session.ResyncFromCurrentBoardAsync(cts.Token, capturedRead: read);
         Assert.Null(reason);
-        Assert.True(session.HasUncertainTicket);
-        Assert.Equal(JieqiInputTicketStatus.Uncertain, store.Load()!.Status);
-        Assert.Contains(session.Events, e => e.Kind == "ticket-protected");
-        // The ticket's move g0e2 is NOT on this board, so the board cannot confirm it.
+        Assert.Equal(2, session.RootGeneration); // a new root generation was committed
+        Assert.Equal("r2", session.RootId);
+        Assert.Equal(JieqiInputTicketStatus.Uncertain, store.Load()!.Status); // execution result kept
+        Assert.True(store.Load()!.RetiredSupersededByRootReset); // but retired from the active set
+        Assert.False(session.HasUncertainTicket); // no longer blocks the new root
+        Assert.Contains(session.Events, e => e.Kind == "ticket-retired-root-reset");
+        Assert.Contains(session.Events, e => e.Kind == "root-established");
+        // The retired ticket's Uncertain result is preserved for the audit and is never
+        // re-sent or falsely confirmed by a new root.
+        Assert.Empty(target.Inputs);
         Assert.False(session.TryConfirmUncertainTicketFromBoard(target.Board));
         Assert.Equal(JieqiInputTicketStatus.Uncertain, store.Load()!.Status);
-        // The player reviews the current board and confirms it: the ticket is retired, never re-sent.
-        session.RetireUncertainTicketAfterUserConfirmation();
-        Assert.False(session.HasUncertainTicket);
-        Assert.Equal(JieqiInputTicketStatus.Rejected, store.Load()!.Status);
-        Assert.Contains("禁止自动重发", store.Load()!.UncertaintyReason ?? "");
-        Assert.Empty(target.Inputs);
     }
 
     [Fact]

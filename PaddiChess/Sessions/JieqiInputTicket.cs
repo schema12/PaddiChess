@@ -7,6 +7,12 @@ namespace PaddiXiangqi.Sessions;
 /// Lifecycle of one submitted move. The states exist so a crash boundary can never be
 /// mistaken for "nothing was sent": once <see cref="DispatchStarted"/> is durable, the
 /// input may have reached the page and must not be re-clicked on a guess.
+/// <para>
+/// Status records the EXECUTION result (did the page take the move?). It is orthogonal to
+/// whether the ticket is still ACTIVE for the current root: a root rebuild retires the
+/// ticket for takeover purposes via <see cref="RetiredSupersededByRootReset"/> without
+/// rewriting its execution result (an Uncertain move stays Uncertain for the audit).
+/// </para>
 /// </summary>
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum JieqiInputTicketStatus
@@ -50,10 +56,35 @@ public sealed record JieqiInputTicket(
     bool DestinationAttempted,
     int LastObservationFrameId,
     string? ConfirmationEvidence,
-    string? UncertaintyReason)
+    string? UncertaintyReason,
+    /// <summary>The root generation this move belongs to. A root rebuild advances it so an
+    /// old ticket never becomes the active blocker of a new root.</summary>
+    long RootGeneration = 1,
+    /// <summary>True when the ticket was retired because a new root superseded it. Its
+    /// execution result (Status) is kept unchanged for the audit; it simply leaves the
+    /// active ticket set and can never block or re-enter auto input.</summary>
+    bool RetiredSupersededByRootReset = false)
 {
+    /// <summary>Whether the move may have reached the page, judged purely from its execution
+    /// result. Used for the audit and for the SAME root; a retired ticket is excluded by
+    /// <see cref="IsActiveForCurrentRoot"/> before this is consulted.</summary>
     public bool MayHaveReachedPage => Status is JieqiInputTicketStatus.DispatchStarted
         or JieqiInputTicketStatus.AwaitingConfirmation or JieqiInputTicketStatus.Uncertain;
+
+    /// <summary>True when this ticket can still block or act on the given root. A ticket
+    /// retired by a root reset, or one from another root generation, is never active.</summary>
+    public bool IsActiveForCurrentRoot(long currentRootGeneration) =>
+        !RetiredSupersededByRootReset && RootGeneration == currentRootGeneration;
+
+    /// <summary>Marks this ticket retired by a new root while PRESERVING its execution result.
+    /// An Uncertain move stays Uncertain in the audit; it simply stops being active.</summary>
+    public JieqiInputTicket RetireForRootReset() => this with
+    {
+        RetiredSupersededByRootReset = true,
+        UncertaintyReason = string.IsNullOrWhiteSpace(UncertaintyReason)
+            ? "新根建立，旧票据退役（执行结果保持不变，禁止自动重发）"
+            : UncertaintyReason + "；新根建立，旧票据退役"
+    };
 
     public static string NewId(long gameGeneration, long sessionGeneration, int sequence) =>
         $"g{gameGeneration}-s{sessionGeneration}-{sequence:0000}";
