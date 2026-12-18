@@ -10,7 +10,7 @@
 - 新增提交：见下方提交记录（提交后工作区干净）
 - 工作区：本轮所有改动均已提交；未触碰其它分支。
 
-原始故障日志：`C:\Users\Jdh_Dick\AppData\Local\Paddi象棋\jieqi-history`（`jieqi-20261218-152510-…jsonl`
+原始故障日志：`%LOCALAPPDATA%\Paddi象棋\jieqi-history`（`jieqi-20261218-152510-…jsonl`
 及 4 个诊断包）。关键证据：`i5i2` 人工确认红兵被二次否决、`g2-s1-0006` 票据跨重连拦截、
 `jieqi-baseline-9570646.json` 旧基线参与连续性判断、`g3g4N` 改判行棋方重放失败。
 
