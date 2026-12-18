@@ -22,7 +22,8 @@ public sealed record JieqiSimulatedLine(
     IReadOnlyList<Square> OccupancyConflicts,
     bool EvidenceMissing,
     bool Rejected,
-    string? RejectReason)
+    string? RejectReason,
+    bool UrnShortfall = false)
 {
     public string TokenKey => string.Join(" ", Moves.Select(m => m.Token));
 }
@@ -325,6 +326,7 @@ public static class JieqiLineSimulator
             var rejected = false;
             string? reason = null;
             var missing = false;
+            var urnShortfall = false;
             var firstWasDark = false;
             var firstTo = default(Square);
             // Per-step authoritative snapshots: preBoards[i] is the complete board BEFORE
@@ -358,16 +360,19 @@ public static class JieqiLineSimulator
                     var arriving = observed[move.To.Rank, move.To.File];
                     var colourCorrect = arriving != '\0' && !JieqiGame.IsDark(arriving) &&
                                         JieqiGame.IsRed(arriving) == JieqiGame.IsRed(mover);
-                    if (colourCorrect && replay.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arriving)] > 0)
+                    if (colourCorrect && (replay.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arriving)] > 0 || !planning))
                     {
+                        // The screen names a real revealed piece. In matching (non-planning)
+                        // mode accept it as a board fact even when that urn slot is empty: an
+                        // empty slot is incomplete engine knowledge, not a rules violation.
+                        // The evidence gate still decides whether the identity is approved.
+                        // In PLANNING mode an urn-empty reading is NOT trusted as the reveal:
+                        // it falls to the stand-in branch and becomes an evidence cell, so the
+                        // planner asks the screen instead of multiplying impossible lines.
                         reveal = arriving;
                         observedReveal = arriving;
-                    }
-                    else if (colourCorrect && !planning)
-                    {
-                        // The screen names a piece the pool does not hold: impossible, never
-                        // replaced by a stand-in (a third advisor/elephant must stay refused).
-                        rejected = true; reason = $"翻开身份 {arriving} 不在身份池中"; break;
+                        if (replay.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arriving)] <= 0)
+                            urnShortfall = true;
                     }
                     else
                     {
@@ -396,7 +401,7 @@ public static class JieqiLineSimulator
             if (rejected)
             {
                 return new JieqiSimulatedLine(moves, replay.Board, new Dictionary<int, char>(),
-                    evidence, noise, conflicts, missing, true, reason);
+                    evidence, noise, conflicts, missing, true, reason, urnShortfall);
             }
 
             var final = (char[,])replay.Board.Clone();
@@ -460,12 +465,12 @@ public static class JieqiLineSimulator
             if (conflicts.Count > 0)
             {
                 return new JieqiSimulatedLine(moves, final, ruleFixed, evidence, noise, conflicts,
-                    missing, true, "画面变化与模拟棋盘占用不符");
+                    missing, true, "画面变化与模拟棋盘占用不符", urnShortfall);
             }
 
             var evidenceMissing = missing || moves.Any(m => evidence.Contains(m.To) && m.RevealedIdentity == '\0');
             return new JieqiSimulatedLine(moves, final, ruleFixed, evidence, noise, conflicts,
-                evidenceMissing, false, null);
+                evidenceMissing, false, null, urnShortfall);
         }
         finally
         {
@@ -547,11 +552,13 @@ public static class JieqiLineSimulator
         if (exact.Verdict is JieqiContinuityVerdict.SinglePly or JieqiContinuityVerdict.MultiPlyUnique &&
             exact.Reached is { } exactReached)
         {
-            if (exactReached.ValidateIdentityBookkeeping() is not { } exactBook)
-                return exact;
-            return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
-                $"连续性路径的身份账本不一致：{exactBook}", Explored: exact.Explored,
-                Failure: JieqiContinuityFailure.PiecePoolMismatch);
+            // Board facts gate continuity on STRUCTURE; urn/bookkeeping gaps are engine
+            // knowledge diagnostics and must not turn a proven path into ManualResyncRequired.
+            if (exactReached.ValidateBoardStructure() is { } structural)
+                return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
+                    $"连续性路径棋盘结构不合法：{structural}", Explored: exact.Explored,
+                    Failure: JieqiContinuityFailure.BoardReadInvalid);
+            return exact;
         }
         // Unchanged requires a real, valid, comparable historical visual baseline. Without
         // one, equality of the model read is not proof the screen did not change; the
@@ -630,14 +637,17 @@ public static class JieqiLineSimulator
                     "候选路径无法提交到完整副本", Explored: routes.Count,
                     Failure: JieqiContinuityFailure.IllegalMove);
         }
-        if (reached.ValidateIdentityBookkeeping() is { } bookkeeping)
+        if (reached.ValidateBoardStructure() is { } reachedStructural)
             return new JieqiContinuityResult(JieqiContinuityVerdict.ManualResyncRequired,
-                $"恢复后的身份账本不一致：{bookkeeping}", Explored: routes.Count,
-                Failure: JieqiContinuityFailure.PiecePoolMismatch);
+                $"恢复后棋盘结构不合法：{reachedStructural}", Explored: routes.Count,
+                Failure: JieqiContinuityFailure.BoardReadInvalid);
+        // An inconsistent urn is recorded in the reason but does not refuse continuity.
+        var urnNote = reached.ValidateIdentityBookkeeping() is { } urnGap
+            ? $"（引擎知识不完整：{urnGap}）" : "";
         var path = line.Moves.Select(m => m.Token).ToArray();
         var verdict = path.Length == 1 ? JieqiContinuityVerdict.SinglePly : JieqiContinuityVerdict.MultiPlyUnique;
         return new JieqiContinuityResult(verdict,
-            $"当前局面可由 {path.Length} 手唯一合法路径解释：{string.Join(" ", path)}",
+            $"当前局面可由 {path.Length} 手唯一合法路径解释：{string.Join(" ", path)}{urnNote}",
             reached, path, routes.Count);
     }
 

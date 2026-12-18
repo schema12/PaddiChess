@@ -25,7 +25,7 @@ public class JieqiDiagnosticCoordinateTests
     [Fact]
     public async Task F0IsNamedWithItsUciAndRowColumn()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             var window = new Window { Width = 1200, Height = 700 };
             var page = new JieqiTakeoverView();
@@ -57,7 +57,7 @@ public class JieqiDiagnosticCoordinateTests
     [Fact]
     public async Task SwitchingCandidateCellsMovesTheHighlight()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             var window = new Window { Width = 1200, Height = 700 };
             var page = new JieqiTakeoverView();
@@ -93,7 +93,7 @@ public class JieqiDiagnosticCoordinateTests
     [Fact]
     public async Task HidingCandidatesClearsTheHighlight()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             var window = new Window { Width = 1200, Height = 700 };
             var page = new JieqiTakeoverView();

@@ -5,12 +5,10 @@ using Xunit;
 namespace PaddiXiangqi.Tests;
 
 /// <summary>
-/// End-to-end smoke test of the jieqi recognition path on the twelve real Tiantian
-/// phone screenshots with per-cell truth labels. Accuracy on this platform is measured
-/// and documented in docs/jieqi-takeover.md (~49% revealed, ~10% dark routing) — the
-/// shipped model has no trained face-down class, so these fixtures assert pipeline
-/// mechanics only: every image must run through the model, the routing and the mapping
-/// without errors and produce a well-formed 90-cell jieqi board.
+/// Smoke test of the jieqi recognition path on twelve real jieqi screenshots with
+/// per-cell truth labels. These fixtures are not Web16 training/evaluation data; they
+/// assert pipeline mechanics only: every image runs through the Web16 model, routing
+/// and mapping without errors and produces a well-formed 90-cell jieqi board.
 /// </summary>
 public class JieqiFixtureRecognitionTests
 {
@@ -38,7 +36,7 @@ public class JieqiFixtureRecognitionTests
         Assert.True(File.Exists(fixture), $"{id}: fixture missing: {path}");
         var pixels = CapturedPixels.DecodePng(File.ReadAllBytes(fixture));
         var geometry = new BoardCalibration(grid[0], grid[1], grid[2], grid[3], RedAtTop: false);
-        var read = JieqiBoardClassifier.ReadAsync(pixels, geometry, detectOrientation: false, CancellationToken.None)
+        var read = JieqiBoardClassifier.ReadWeb16Async(pixels, geometry, detectOrientation: false, CancellationToken.None)
             .GetAwaiter().GetResult();
         // Pure mechanics: the board field must describe exactly 90 cells in 10 ranks.
         var ranks = read.BoardFen.Split('/');

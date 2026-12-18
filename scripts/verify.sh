@@ -15,33 +15,25 @@ done
 case "$(uname -s):$(uname -m)" in
   Darwin:arm64|Darwin:x86_64)
     command -v xcrun >/dev/null || { echo 'Xcode Command Line Tools are required.' >&2; exit 1; }
-    engine_binary='Pikafish.2026-09-25/Pikafish-MacOS-universal'
     ;;
   Linux:x86_64)
-    engine_binary='Pikafish.2026-09-25/Pikafish-Linux-x86-64-universal'
     ;;
   *)
-    echo 'This verification entry point currently supports macOS arm64/x64 and Linux x64.' >&2
-    echo 'Windows requires a separately built PaddiRules.exe; see docs/architecture.md.' >&2
+    echo 'This verification entry point supports macOS arm64/x64 and Linux x64.' >&2
     exit 1
     ;;
 esac
 
-# Publishing selects the target binary. Check all supported release assets if a source checkout
-# omitted them: several engine integration tests deliberately allow non-engine hosts.
 python3 - <<'PY'
 from pathlib import Path
 import hashlib
 
 assets = {
-    'Pikafish.2026-09-25/Pikafish-MacOS-universal': 1024 * 1024,
-    'Pikafish.2026-09-25/Pikafish-Linux-x86-64-universal': 1024 * 1024,
-    'Pikafish.2026-09-25/Pikafish-Windows-x86-64-universal.exe': 1024 * 1024,
-    'Pikafish.2026-09-25/pikafish.nnue': 1024 * 1024,
     'PaddiChess/Assets/Ocr/ch_PP-OCRv5_rec_mobile.onnx': 1024 * 1024,
-    'PaddiChess/Assets/Recognition/xiangqi-nano-v3.onnx': 1024 * 1024,
-    'PaddiChess.Tests/Fixtures/web-default-opening.png': 1024,
-    'PaddiChess.Tests/Fixtures/jj-wechat-midgame-1.png': 1024,
+    'AB-JChess.20261127/abjchess-windows-x86-64.exe': 1024 * 1024,
+    'AB-JChess.20261127/abjchess-20261127.nnue': 1024 * 1024,
+    'PaddiChess.Tests/Fixtures/jieqi-ttxq-01.png': 1024,
+    'PaddiChess.Tests/Fixtures/pawn-rook-correction.png': 1024,
 }
 missing = [str(path) for name, minimum in assets.items()
            if not (path := Path(name)).is_file() or path.stat().st_size < minimum]
@@ -52,12 +44,11 @@ if missing:
 model = Path('PaddiChess/Assets/Ocr/ch_PP-OCRv5_rec_mobile.onnx')
 if hashlib.sha256(model.read_bytes()).hexdigest() != '5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5':
     raise SystemExit('OCR model checksum differs from Assets/Ocr/SOURCE.md; review the model before verification.')
-classifier = Path('PaddiChess/Assets/Recognition/xiangqi-nano-v3.onnx')
-if hashlib.sha256(classifier.read_bytes()).hexdigest() != 'da66ba9809f15127f8ae729b1755e42ee61c100c4f9979ce0ef13602ac471298':
-    raise SystemExit('Board classifier checksum differs from Assets/Recognition/SOURCE.md.')
+engine = Path('AB-JChess.20261127/abjchess-windows-x86-64.exe')
+if hashlib.sha256(engine.read_bytes()).hexdigest() != 'bd89336a25c51b79fff7cdbfe82f8026526a6e22df2e5867ca1f322e6760e0da':
+    raise SystemExit('AB-JChess engine checksum differs from Packaging/runtime-assets.json.')
 PY
 python3 scripts/verify-dependency-inventory.py
-chmod +x "$engine_binary"
 
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 results="$repo_root/artifacts/verification/$run_id"

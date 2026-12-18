@@ -34,7 +34,7 @@ public class InferenceModelTests
         using var release = new ManualResetEventSlim();
         var cpu = new Session(1) { OnRun = () =>
         { entered.Set(); Assert.True(release.Wait(TimeSpan.FromSeconds(10))); } };
-        using var model = new InferenceModel("test", Shape, () => cpu, () => []);
+        using var model = new InferenceModel("test", Shape, () => cpu);
         var running = Task.Run(() => Read(model));
         try
         {
@@ -48,79 +48,41 @@ public class InferenceModelTests
         }
         finally { release.Set(); await running; }
         cpu.OnRun = null;
-        Assert.Equal(1, Read(model)); // Cancellation did not dispose or replace the active device.
+        Assert.Equal(1, Read(model)); // Cancellation did not dispose or replace the active session.
     }
 
     [Fact]
-    public async Task CpuContinuesRecognizingWhileGpuCompilesAndOnlySwapsAfterWarmup()
+    public async Task PrepareWarmupsTheSingleCpuSessionOnlyOnce()
     {
-        using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
-        var cpu = new Session(1); var gpu = new Session(2) { Warm = () => { entered.Set(); Assert.True(release.Wait(TimeSpan.FromSeconds(10))); } };
-        using var model = new InferenceModel("test", Shape, () => cpu, () => [new("GPU", () => gpu)]);
-        var prepare = model.PrepareAsync();
-        try
-        {
-            Assert.True(await Task.Run(() => entered.Wait(TimeSpan.FromSeconds(10))));
-            Assert.Equal(1, Read(model)); Assert.False(cpu.Disposed);
-        }
-        finally { release.Set(); }
-        await prepare;
-        Assert.Equal(2, Read(model)); Assert.True(cpu.Disposed);
-    }
-
-    [Fact]
-    public async Task FailedGpuConstructionAndWarmupCanSelectCompatibleNpu()
-    {
-        var failed = new Session(2) { Warm = () => throw new NotSupportedException() };
-        var npu = new Session(3); var attempts = 0;
-        using var model = new InferenceModel("test", Shape, () => new Session(1), () =>
-            [new("GPU 1", () => { attempts++; throw new DllNotFoundException(); }), new("GPU 2", () => failed), new("NPU", () => npu)]);
-        await model.PrepareAsync(); await model.PrepareAsync();
-        Assert.Equal(3, Read(model)); Assert.True(failed.Disposed); Assert.Equal(1, attempts);
-    }
-
-    [Fact]
-    public async Task InferenceFailureDiscardsGpuResultAndRetriesIdenticalInputOnceOnCpu()
-    {
-        var gpu = new Session(2); var cpus = new List<Session>(); var statuses = new List<RecognitionDeviceStatus>();
-        using var model = new InferenceModel("test", Shape, () => { var cpu = new Session(1); cpus.Add(cpu); return cpu; },
-            () => [new("GPU", () => gpu)], statuses.Add);
+        var warmups = 0;
+        var cpu = new Session(1) { Warm = () => warmups++ };
+        using var model = new InferenceModel("test", Shape, () => cpu);
         await model.PrepareAsync();
-        gpu.OnRun = () => throw new InvalidOperationException("device removed");
-        Assert.Equal(1, Read(model)); Assert.Equal(1, Read(model));
-        Assert.True(gpu.Disposed); Assert.Equal(1, gpu.Runs); Assert.Equal(2, cpus.Count);
-        Assert.Equal(gpu.LastInput, cpus[1].LastInput); Assert.Equal("CPU", statuses[^1].Backend);
-        await model.PrepareAsync(); Assert.Equal(1, gpu.Runs);
-    }
-
-    [Fact]
-    public async Task CancellationDoesNotDisableWorkingAccelerator()
-    {
-        var gpu = new Session(2); var created = 0;
-        using var model = new InferenceModel("test", Shape, () => { created++; return new Session(1); }, () => [new("GPU", () => gpu)]);
         await model.PrepareAsync();
-        using var cancel = new CancellationTokenSource();
-        gpu.OnRun = () => { cancel.Cancel(); throw new InvalidOperationException("terminated by caller"); };
-        Assert.Throws<OperationCanceledException>(() => Read(model, cancel.Token));
-        gpu.OnRun = null; Assert.Equal(2, Read(model)); Assert.False(gpu.Disposed); Assert.Equal(1, created);
+        Assert.Equal(1, warmups);
+        Assert.Equal(1, Read(model));
     }
 
     [Fact]
-    public async Task NoDeviceAndCpuFailuresRemainVisibleWithoutEndlessRetries()
+    public async Task BackendWarmupFailureIsNotFatalButRunFailureRemainsVisible()
     {
-        var cpu = new Session(1) { OnRun = () => throw new IOException("bad model") }; var attempts = 0;
-        using var model = new InferenceModel("test", Shape, () => cpu, () => { attempts++; return []; });
-        await model.PrepareAsync(); await model.PrepareAsync();
-        Assert.Throws<IOException>(() => Read(model)); Assert.Equal(1, attempts);
+        // The jieqi model is CPU-only: a warm-up failure is swallowed, and the real run
+        // still reports a native failure. The fake session makes the RUN fail (not the
+        // warm-up) so the assertion checks that a genuine inference failure is visible.
+        var failure = new IOException("bad model");
+        var cpu = new Session(1) { OnRun = () => throw failure };
+        using var model = new InferenceModel("test", Shape, () => cpu);
+        await model.PrepareAsync(); // warm-up failure is swallowed; the real run still fails
+        Assert.Same(failure, Assert.Throws<IOException>(() => Read(model)));
     }
 
     [Fact]
-    public async Task DisposingDuringWarmupReleasesCandidateWithoutPublishingIt()
+    public void DisposedModelRejectsFurtherInference()
     {
-        var gpu = new Session(2); InferenceModel? model = null;
-        gpu = new Session(2) { Warm = () => model!.Dispose() };
-        model = new("test", Shape, () => new Session(1), () => [new("GPU", () => gpu)]);
-        await model.PrepareAsync(); Assert.True(gpu.Disposed);
+        var cpu = new Session(1);
+        var model = new InferenceModel("test", Shape, () => cpu);
+        model.Dispose();
+        Assert.True(cpu.Disposed);
         Assert.Throws<ObjectDisposedException>(() => Read(model));
     }
 }

@@ -5,7 +5,7 @@ using PaddiXiangqi.Sessions;
 namespace PaddiXiangqi.Tests;
 
 /// <summary>
-/// Batch 4: the jieqi takeover loop reuses the ordinary capture/input plumbing, but
+/// Batch 4: the jieqi takeover loop reuses the shared capture/input plumbing, but
 /// all board judgements stay jieqi-specific. These tests pin the plumbing seams that
 /// used to be missing: pixel→window mapping, capture rebasing, and the shared retry
 /// gate's selection-evidence rule.
@@ -80,7 +80,7 @@ public class JieqiInputPlumbingTests
 
     /// <summary>
     /// Renders a board where one piece is drawn 12px above its centre. That is the
-    /// visual cue the ordinary retry gate requires before resending a destination.
+    /// visual cue the retry gate requires before resending a destination.
     /// </summary>
     private static byte[] BoardOf(Square lifted, bool liftedState)
     {

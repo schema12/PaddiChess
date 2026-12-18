@@ -49,13 +49,16 @@ public sealed class JieqiTurnBudget
     private static readonly long Epoch = Stopwatch.GetTimestamp();
     private static readonly double TicksPerSecond = Stopwatch.Frequency;
     private TimeSpan? _anchor;
+    /// <summary>Remaining time frozen by a user pause. A pause must not consume the move
+    /// clock: the turn resumes with exactly what it had left.</summary>
+    private TimeSpan? _pausedRemaining;
 
     /// <summary>The monotonic instant on the process-wide timeline.</summary>
     private static TimeSpan Clock => TimeSpan.FromSeconds(
         (Stopwatch.GetTimestamp() - Epoch) / TicksPerSecond);
 
-    /// <summary>Whether a turn is being timed.</summary>
-    public bool Running => _anchor is not null;
+    /// <summary>Whether a turn is being timed (including a turn frozen by a user pause).</summary>
+    public bool Running => _anchor is not null || _pausedRemaining is not null;
     /// <summary>What started the budget, for the log.</summary>
     public string? Basis { get; private set; }
     /// <summary>The budget as it stood when it started; a re-location does not change it.</summary>
@@ -63,14 +66,17 @@ public sealed class JieqiTurnBudget
     /// <summary>The monotonic instant the turn started, or null when idle.</summary>
     public TimeSpan? Anchor => _anchor;
     /// <summary>Time spent since the anchor.</summary>
-    public TimeSpan Elapsed => _anchor is { } start ? Clock - start : TimeSpan.Zero;
+    public TimeSpan Elapsed => _anchor is { } start ? Clock - start
+        : _pausedRemaining is { } left ? Initial - left : TimeSpan.Zero;
     /// <summary>What is left, never negative.</summary>
     public TimeSpan Remaining
     {
         get
         {
-            if (!Running) return Initial;
-            var left = Initial - Elapsed;
+            if (_pausedRemaining is { } frozen)
+                return frozen > TimeSpan.Zero ? frozen : TimeSpan.Zero;
+            if (_anchor is not { } start) return Initial;
+            var left = Initial - (Clock - start);
             return left > TimeSpan.Zero ? left : TimeSpan.Zero;
         }
     }
@@ -78,7 +84,8 @@ public sealed class JieqiTurnBudget
     public bool Exhausted => Running && Remaining <= TimeSpan.Zero;
     /// <summary>The absolute instant this turn runs out, on the same monotonic timeline as
     /// <see cref="Now"/>. A stage's own limit is combined with this by taking the earlier.</summary>
-    public TimeSpan Deadline => _anchor is { } start ? start + Initial : Clock + Initial;
+    public TimeSpan Deadline => _anchor is { } start ? start + Initial
+        : _pausedRemaining is { } left ? Clock + left : Clock + Initial;
     /// <summary>The current monotonic instant. Stages save this when they start so their
     /// elapsed time and the turn's deadline share one coordinate system.</summary>
     public TimeSpan Now => Clock;
@@ -92,6 +99,7 @@ public sealed class JieqiTurnBudget
     public void Begin(string basis, TimeSpan? limit = null, TimeSpan? startedAt = null)
     {
         if (Running) return;
+        _pausedRemaining = null;
         var now = Clock;
         // A back-dated anchor is clamped to the present: a caller cannot hand in a future
         // instant, and cannot hand in one older than the turn limit (which would start the
@@ -111,16 +119,44 @@ public sealed class JieqiTurnBudget
     public void Adopt(JieqiTurnBudget previous)
     {
         ArgumentNullException.ThrowIfNull(previous);
+        if (previous._pausedRemaining is { } frozen)
+        {
+            _pausedRemaining = frozen;
+            Basis = previous.Basis;
+            Initial = previous.Initial;
+            return;
+        }
         if (previous._anchor is not { } anchor) return;
         _anchor = anchor;
         Basis = previous.Basis;
         Initial = previous.Initial;
     }
 
+    /// <summary>Freezes the turn clock for a user pause. The remaining time is preserved and
+    /// the turn continues from it after <see cref="ResumePaused"/>.</summary>
+    public void Pause()
+    {
+        if (_anchor is { } start)
+        {
+            var left = Initial - (Clock - start);
+            _pausedRemaining = left > TimeSpan.Zero ? left : TimeSpan.Zero;
+            _anchor = null;
+        }
+    }
+
+    /// <summary>Continues a frozen turn clock after a user resume.</summary>
+    public void ResumePaused()
+    {
+        if (_pausedRemaining is not { } left) return;
+        _anchor = Clock - (Initial - left);
+        _pausedRemaining = null;
+    }
+
     /// <summary>Ends the turn. The next one starts from a fresh anchor.</summary>
     public void End()
     {
         _anchor = null;
+        _pausedRemaining = null;
         Basis = null;
         Initial = TurnLimit;
     }

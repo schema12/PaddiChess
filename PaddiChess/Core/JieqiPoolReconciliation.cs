@@ -72,10 +72,20 @@ public static class JieqiPoolReconciliation
             if (problem is null)
                 return (preferred.Copy(), "沿用上一会话的身份池（与当前棋盘一致）");
             var rebuilt = JieqiCaptureReconciliation.ComputePool(board, redCaptures, blackCaptures);
+            var (redAudit, blackAudit) = JieqiUrnDiagnostics.Audit(board, redCaptures, blackCaptures);
+            var anomaly = string.Join("；", new[] { redAudit, blackAudit }
+                .Where(a => a.HasAnomaly).Select(a => a.Describe()));
             return (rebuilt, $"上一会话的身份池与当前棋盘不符（{problem}），" +
-                "已按棋盘已揭示棋子和吃子记录重建；暗子吃子的身份无法恢复，按未知处理");
+                "已按棋盘已揭示棋子和吃子记录重建；暗子吃子的身份无法恢复，按未知处理" +
+                (anomaly.Length == 0 ? "" : $"；urn 明细：{anomaly}"));
         }
-        return (JieqiCaptureReconciliation.ComputePool(board, redCaptures, blackCaptures),
-            "按棋盘已揭示棋子和吃子记录重建身份池；暗子吃子的身份无法恢复，按未知处理");
+        {
+            var (redAudit, blackAudit) = JieqiUrnDiagnostics.Audit(board, redCaptures, blackCaptures);
+            var anomaly = string.Join("；", new[] { redAudit, blackAudit }
+                .Where(a => a.HasAnomaly).Select(a => a.Describe()));
+            return (JieqiCaptureReconciliation.ComputePool(board, redCaptures, blackCaptures),
+                "按棋盘已揭示棋子和吃子记录重建身份池；暗子吃子的身份无法恢复，按未知处理" +
+                (anomaly.Length == 0 ? "" : $"；urn 明细：{anomaly}"));
+        }
     }
 }

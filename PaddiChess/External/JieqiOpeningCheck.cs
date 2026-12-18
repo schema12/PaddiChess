@@ -15,7 +15,7 @@ public static class JieqiOpeningCheck
 {
     /// <summary>How many cells may disagree with the opening before it is rejected. Zero is
     /// deliberate: a single-step difference IS a mid-game board. A false negative only sends
-    /// the player through the ordinary recognition flow; a false positive would replace a
+    /// the player through the normal recognition flow; a false positive would replace a
     /// game in progress with the standard opening and discard its history.</summary>
     public const int Tolerance = 0;
 

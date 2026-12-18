@@ -310,7 +310,7 @@ public class JieqiTargetedDefectTests
     [Fact]
     public async Task OperationFeedbackIsRenderedAndSurvivesSameStepRefresh()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var state = JieqiTakeoverViewModel.Fixtures.PausedVerification with { Status = "旧的暂停原因", CanStart = false };
             var (window, page) = Show(state);
@@ -344,7 +344,7 @@ public class JieqiTargetedDefectTests
     [Fact]
     public async Task RebuildRootFirstClickShowsTheWarning()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var (window, page) = Show(JieqiTakeoverViewModel.Fixtures.Observing);
             try

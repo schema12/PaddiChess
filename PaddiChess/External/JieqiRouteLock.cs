@@ -46,7 +46,7 @@ public sealed record JieqiRouteLock(
 /// <para>
 /// The lock is deliberately conservative. Anything it cannot explain (a second changed cell,
 /// an unsettled picture, a route the mover's role cannot walk) leaves it unestablished, and
-/// the caller keeps observing or falls back to the ordinary whole-board path. A false
+/// the caller keeps observing or falls back to the whole-board path. A false
 /// negative costs one more frame; a false positive would record a move that never happened.
 /// </para>
 /// </summary>

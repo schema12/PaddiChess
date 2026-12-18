@@ -1,4 +1,5 @@
 # PaddiChess 电脑版 Web16 揭棋模型集成 · 最终交付报告
+> **历史记录**：本文是当时的过程/验收记录，其中提到的旧模型、旧引擎、旧 UI 流程或旧测试数据只对应写作时的版本，不代表当前揭棋专用代码。当前以 [README](../README.md) 与 [揭棋接管文档](jieqi-takeover.md) 为准。
 
 日期：2026-12-03
 分支：`feature/jieqi-external-takeover`（未推送、未合并、未创建 Release/Tag）

@@ -13,7 +13,7 @@ namespace PaddiXiangqi.Tests;
 /// reveal effect across the middle of the board, the last move keeps a glow on its origin
 /// and a ring on its arrival, a pointer rests somewhere, and the whole-board model cannot
 /// read the ringed arrival of some pieces. Every frame of those states is fed to the real
-/// loop. What is asserted is the ordinary client's contract: the recorded line only ever
+/// loop. What is asserted is the takeover contract: the recorded line only ever
 /// grows by moves that were confirmed on a settled board, nothing is paused or guessed
 /// while the target animates, and the engine is asked once per position.
 /// </summary>
@@ -641,7 +641,7 @@ public class JieqiContinuousTakeoverTests
         Assert.True(second.Game.RedToMove);
         Assert.Equal(4, second.Game.Pool[true, 'P']);
         Assert.Equal("校对补全了画面读不出的 2 手（含对方应手），已接续棋谱：a3a4P h7h0n；" +
-            "按棋谱应为红方行棋（校对窗口选的是黑方）",
+            "按棋谱应为红方行棋（校正前选的是黑方）",
             Assert.Single(second.Events, e => e.Kind == "continue").Detail);
 
         var resumedRun = second.RunAsync(cts.Token);

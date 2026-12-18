@@ -13,8 +13,7 @@ public sealed record JieqiSetupResult(string Fen, bool ControllerRed, int ThinkS
     bool RedAtTop);
 
 /// <summary>
-/// Jieqi review window. Layout and controls mirror ExternalPositionEditorWindow
-/// (ordinary-chess review): status / tool row / original image + board / shared piece
+/// Jieqi review window: status / tool row / original image + board / shared piece
 /// palette / capture chips / actions. Additions: one unified dark token, double-tap to
 /// erase, DarkRole-based dark resolution, and jieqi-specific validation.
 /// Capture chips use desktop gestures: left-click +1 (wrap to 0 at cap), right-click -1.
@@ -138,7 +137,7 @@ public partial class JieqiSetupWindow : Window
         {
             var piece = black ? char.ToLowerInvariant(type) : type; // captured colour is opponent's
             var chip = new CaptureChip { Piece = piece, Max = JieqiIdentityPool.InitialCount(type) };
-            AddChip(host, chip, $"{(black ? "黑方被吃" : "红方被吃")} {XiangqiGame.DisplayBoardPiece(piece)} · 左键+1 / 右键-1");
+            AddChip(host, chip, $"{(black ? "黑方被吃" : "红方被吃")} {PieceText.DisplayBoardPiece(piece)} · 左键+1 / 右键-1");
             map[type] = chip;
         }
     }
@@ -247,7 +246,7 @@ public partial class JieqiSetupWindow : Window
     /// <summary>
     /// Standard jieqi start: only the two kings are revealed, every other piece is
     /// face-down on its own start square. The previous version wrote all 32 pieces as
-    /// revealed, which is an ordinary-xiangqi opening and cannot be played as jieqi.
+    /// revealed, which is not a valid jieqi opening.
     /// </summary>
     private void StandardOpening()
     {
@@ -277,7 +276,7 @@ public partial class JieqiSetupWindow : Window
     {
         ToolHint.Text = _editor.Tool switch
         {
-            PositionEditorTool.Place => $"正在放置 {XiangqiGame.DisplayBoardPiece(_editor.PlacementPiece)}：点击格子连续放置。",
+            PositionEditorTool.Place => $"正在放置 {PieceText.DisplayBoardPiece(_editor.PlacementPiece)}：点击格子连续放置。",
             PositionEditorTool.Erase => "擦除工具：点击棋子移除；也可直接双击格子。",
             _ => "选择/移动：先点棋子，再点目标格。",
         };

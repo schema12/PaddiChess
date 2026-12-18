@@ -530,24 +530,6 @@
     ]
   },
   {
-    "package": "Microsoft.Windows.AI.MachineLearning",
-    "version": "2.1.74",
-    "declaration": "license.txt",
-    "repository": {},
-    "notices": [
-      {
-        "file": "NuGet/Microsoft.Windows.AI.MachineLearning-2.1.74/ThirdPartyNotices.txt",
-        "source": "NuGet:Microsoft.Windows.AI.MachineLearning/2.1.74/ThirdPartyNotices.txt",
-        "sha256": "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866"
-      },
-      {
-        "file": "NuGet/Microsoft.Windows.AI.MachineLearning-2.1.74/license.txt",
-        "source": "NuGet:Microsoft.Windows.AI.MachineLearning/2.1.74/license.txt",
-        "sha256": "66395f8cb219087fae2bd025010bd9076b736c14f03b48f20295471c0c376814"
-      }
-    ]
-  },
-  {
     "package": "SkiaSharp.NativeAssets.Linux",
     "version": "3.119.4",
     "declaration": "MIT",

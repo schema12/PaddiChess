@@ -1,4 +1,5 @@
 # 身份验证闸门：阻止高置信度误识别进入可信局面
+> **研究记录**：本文描述当时的攻关状态，部分表述（如"普通象棋基线"）是历史语境。当前代码已移除普通象棋，以 [工程架构](../architecture.md) 为准。
 
 基线：`094ad05`（研究分支 `research/jieqi-auto-takeover-reliability`）
 工作树：`F:/work-ai/zcode/PaddiChess-research`

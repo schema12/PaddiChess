@@ -23,7 +23,7 @@ public class JieqiDisplayAndCandidateTests
     [Fact]
     public async Task TheControllerDefaultsToTheBottomOfTheBoard()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var (page, window) = Show();
             try
@@ -52,7 +52,7 @@ public class JieqiDisplayAndCandidateTests
     [Fact]
     public async Task TheManualFlipOnlyChangesTheDisplayAndSurvivesARefresh()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var (page, window) = Show();
             try
@@ -80,7 +80,7 @@ public class JieqiDisplayAndCandidateTests
     [Fact]
     public async Task CandidatePanelShowsEveryUnresolvedCellAndTheirOptions()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var (page, window) = Show();
             try
@@ -121,7 +121,7 @@ public class JieqiDisplayAndCandidateTests
     [Fact]
     public async Task CandidatePanelHidesWhenTheReadIsResolved()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var (page, window) = Show();
             try

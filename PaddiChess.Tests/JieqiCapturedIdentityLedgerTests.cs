@@ -68,10 +68,13 @@ public class JieqiCapturedIdentityLedgerTests
         // The starting board alone has 15 face-down red pieces and 15 face-down black pieces;
         // the current pool has already paid for every reveal, so it covers far fewer.
         var broken = $"{StartFen.Split(' ')[0]} {(game.RedToMove ? 'w' : 'b')} {currentPool} 0 1";
-        var problem = Assert.Throws<FormatException>(() => new JieqiGame().LoadFen(broken));
-        Assert.Contains("暗子", problem.Message);
-        // This is the exact text the field user saw, raised before any identity was examined.
-        Assert.Contains("身份池总数必须不少于", problem.Message);
+        // The old code rejected this board with "身份池总数必须不少于暗子数" before any
+        // identity was examined — the exact field failure this change removes. Board facts
+        // now load; only engine knowledge is flagged.
+        var reloaded = new JieqiGame();
+        reloaded.LoadFen(broken);
+        Assert.NotNull(reloaded.UrnDiagnostic);
+        Assert.Null(reloaded.ValidateBoardStructure());
     }
 
     // The fixed rebuild: the starting FEN replayed reproduces the field's own recovered

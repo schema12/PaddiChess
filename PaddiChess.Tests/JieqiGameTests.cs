@@ -108,20 +108,19 @@ public class JieqiGameTests
     }
 
     [Fact]
-    public void RevealNotInPool_IsRejectedWithoutMutation()
+    public void RevealNotInPool_IsAcceptedAsBoardFactWithUrnDiagnostic()
     {
+        // Red's urn has no cannon slot, yet a dark piece on a pawn start square really turns
+        // up as a cannon. Board fact wins; the urn is only logged as incomplete.
         var game = new JieqiGame();
-        Assert.True(game.TryMoveToken("b2b6C", out _)); // first cannon-role dark reveals a cannon
-        Assert.Equal(1, game.Pool[true, 'C']);
-        Assert.True(game.TryMoveToken("a6a5p", out _)); // black answers with its own pawn reveal
-        Assert.True(game.TryMoveToken("h2h6C", out _)); // second cannon-role dark empties the slot
+        game.LoadFen("3k5/9/9/x8/9/9/X8/9/9/4K4 w R2A2P5N2B2p1 0 1");
         Assert.Equal(0, game.Pool[true, 'C']);
-        Assert.True(game.TryMoveToken("i6i5p", out _)); // black answers again
-        // A further cannon reveal is impossible: the pool has no cannon left.
-        Assert.False(game.TryMoveToken("a3a4C", out _));
+        Assert.True(game.TryMoveToken("a3a4C", out _));
         Assert.Equal(0, game.Pool[true, 'C']);
-        Assert.True(game.TryMoveToken("a3a4R", out _)); // another identity still works
-        Assert.Equal(1, game.Pool[true, 'R']);
+        Assert.NotNull(game.UrnDiagnostic);
+        Assert.Equal('C', game.Board[5, 0]); // a3 -> a4 in UCI is rank 6 -> rank 5, file 0
+        Assert.Null(game.ValidateBoardStructure());
+        Assert.True(game.TryMoveToken("a6a5p", out _));
     }
 
     [Fact]
@@ -234,8 +233,12 @@ public class JieqiGameTests
         Assert.Throws<FormatException>(() => new JieqiGame().LoadFen("4k4/9/9/9/4x4/9/9/9/9/4K4 w r1 0 1"));
         // Missing kings.
         Assert.Throws<FormatException>(() => new JieqiGame().LoadFen("9/9/9/9/9/9/9/9/9/9 w - 0 1"));
-        // Pool smaller than face-down count.
-        Assert.Throws<FormatException>(() => new JieqiGame().LoadFen("x3k4/9/9/9/9/9/9/9/9/K8 b - 0 1"));
+        // An urn smaller than the face-down count is incomplete ENGINE knowledge: the board
+        // still loads, the urn is topped up and the shortfall is recorded as a diagnostic.
+        var shortUrn = new JieqiGame();
+        shortUrn.LoadFen("x3k4/9/9/9/9/9/9/9/9/K8 b - 0 1");
+        Assert.NotNull(shortUrn.UrnDiagnostic);
+        Assert.Equal(1, shortUrn.Pool.Total(false));
         // Bad pool letters.
         Assert.Throws<FormatException>(() => new JieqiGame().LoadFen("4k4/9/9/9/9/9/9/9/9/4K4 w Q1 0 1"));
         // Wrong rank count.

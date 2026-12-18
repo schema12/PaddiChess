@@ -204,7 +204,7 @@ public class JieqiRevealIdentityGateTests
     }
 
     // ---------------------------------------------------------------- test 5 -------------
-    // An ordinary move by an already-revealed piece is unaffected by the reveal rule.
+    // A move by an already-revealed piece is unaffected by the reveal rule.
     [Fact]
     public async Task AMoveByARevealedPieceStillGoesThrough()
     {

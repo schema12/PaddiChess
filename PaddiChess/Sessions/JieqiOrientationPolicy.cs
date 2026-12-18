@@ -14,7 +14,7 @@ public static class JieqiOrientationPolicy
     /// <summary>
     /// Reuse the remembered direction only for a same-game re-locate on the same window.
     /// A new game, a different window, or a calibration that cannot continue the old line
-    /// must re-detect from the image (or be confirmed again in the review window).
+    /// must re-detect from the image (or be confirmed again in the calibration).
     /// </summary>
     public static bool Reuse(JieqiOrientationMemory? memory, long windowId, int pid,
         bool sameGame) =>

@@ -1,6 +1,6 @@
 # 电脑版（Web16）揭棋识别模型 · 来源与校验
 
-本目录是**电脑版天天象棋网页专用揭棋模型**，与手机端揭棋模型、普通象棋识别模型完全独立。
+本目录是**电脑版天天象棋网页专用揭棋模型**，是当前应用唯一使用的棋盘识别模型。
 
 ## 文件
 
@@ -26,9 +26,8 @@
 - Backbone：官方 `timm swinv2_tiny_window16_256`，ImageNet-1K 预训练权重。
   4 阶段，embed dim 96，depths `[2,2,6,2]`，Stage4 输出 `(B,10,9,768)` 天然对齐 10×9 棋盘。
 - Neck/Head：`CChessNeck` 768→256→64→16（1×1 conv + GroupNorm + GELU），16 类头从零初始化。
-- 训练数据：仅电脑版网页截图，由真实 PaddiChess C# `BoardLocator.Locate` +
-  `LocalBoardClassifier.Preprocess` 生成张量。20 局训练 / 2 局验证 / 3 局测试。
-- **未使用任何手机端模型、手机端训练图片、手机端验证集或防遗忘流程。**
+- 训练数据：仅电脑版网页截图，由当时的 PaddiChess `BoardLocator.Locate` + 棋盘预处理例程生成张量（对应当前 `BoardPreprocess.Preprocess`）。20 局训练 / 2 局验证 / 3 局测试。
+- 未使用任何手机端模型、手机端训练图片或手机端验证集。
 - Stage2：从 Stage1 ep24 出发，冻结 SwinV2 stage 0–1，解冻 stage 2–3 + Neck + 头，
   差分 LR backbone 1e-4 / Neck+头 5e-4，18 epoch 早停，best = epoch 12。
 
@@ -49,7 +48,7 @@
 
 - 索引 1 的 `x` 是**通用暗子**，不区分红黑；红黑由 AB-JChess
   `JieqiGame.DarkRole(square, red)` 规则代码唯一确定，冲突时拒识并转人工校对。
-- 严禁与普通象棋 16 类模型混用：普通象棋原来的 `x` 表示 other（杂项），语义不同。
+- 本应用的 16 类揭棋输出中 `x` 专指通用暗子；不要把其他棋类模型的 `x` 语义套用过来。
 
 ## 性能（本地 CPU，仅供参考）
 
@@ -59,4 +58,4 @@
 ## 许可与归属
 
 Backbone 权重来自 ImageNet-1K 预训练（Apache-2.0 / timm 项目）；训练权重为本项目自训。
-不修改、不覆盖手机端模型或普通象棋模型。
+该模型为本地运行资产，按固定 SHA-256 加载校验。

@@ -46,7 +46,7 @@ public class JieqiManualConfirmationTests
     [Fact]
     public async Task ASameStepRefreshKeepsThePlayersPickAndANewStepClearsIt()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1200, Height = 700, Content = page };

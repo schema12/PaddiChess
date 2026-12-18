@@ -82,7 +82,7 @@ public static class JieqiRevealIdentity
         if (type == '\0') return null;
         var glyphSide = LocalGlyphOcr.GlyphSide(glyph);
         var side = glyphSide ?? red;
-        if (pool[side, char.ToUpperInvariant(type)] <= 0 && char.ToUpperInvariant(type) != 'K') return null;
+        _ = pool; // an empty urn slot never vetoes a real, independently read glyph
         var identity = side ? char.ToUpperInvariant(type) : char.ToLowerInvariant(type);
         // A confident, already-confirmed cell is not rewritten by the glyph.
         if (read.ClassProbabilities is not { } distribution)
@@ -173,10 +173,7 @@ public static class JieqiRevealIdentity
         var glyphSide = LocalGlyphOcr.GlyphSide(glyph);
         var side = glyphSide ?? red;
         var identity = side ? char.ToUpperInvariant(type) : char.ToLowerInvariant(type);
-        if (char.ToUpperInvariant(identity) != 'K' && pool[side, char.ToUpperInvariant(identity)] <= 0)
-        {
-            evidence += "；身份池无此棋子"; return null;
-        }
+        _ = pool; // an empty urn slot never vetoes a fused, independently read glyph
         fusedRead = read with { ClassProbabilities = WithCell(read, destination, fusion.Probabilities) };
         return identity;
     }
@@ -247,7 +244,10 @@ public static class JieqiRevealIdentity
         return red ? char.ToUpperInvariant(type) : char.ToLowerInvariant(type);
     }
 
-    private static char? Usable(char piece, bool red, JieqiIdentityPool pool) =>
-        piece == '\0' || JieqiGame.IsDark(piece) || JieqiGame.IsRed(piece) != red ||
-        pool[red, char.ToUpperInvariant(piece)] <= 0 ? null : piece;
+    private static char? Usable(char piece, bool red, JieqiIdentityPool pool)
+    {
+        if (piece == '\0' || JieqiGame.IsDark(piece) || JieqiGame.IsRed(piece) != red) return null;
+        _ = pool; // an empty urn slot never vetoes an observed piece; urn is engine knowledge only
+        return piece;
+    }
 }

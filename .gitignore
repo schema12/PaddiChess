@@ -27,14 +27,10 @@ __pycache__/
 /.paddi/
 *.app/
 
-# Superseded local engine archive; the current engine is versioned separately.
-/Pikafish.2026-09-06/
-/Pikafish.2026-09-25/Pikafish-Android-arm64-universal
-
-# Author-provided raw opening libraries; publish the reviewed compressed asset.
-/*.xqb
-
 # Large local runtime models: installed separately, never bundled or committed.
 # The Web16 ONNX lives in the installed directory and survives unzip/overwrite.
 /PaddiChess/Assets/Recognition/web16/*.onnx
 /PaddiChess/Assets/Recognition/web16/*.pth
+
+# Headless UI test screenshots are generated output, not source.
+/PaddiChess.Tests/artifacts/

@@ -236,6 +236,14 @@
         "resolved": "3.0.1",
         "contentHash": "s/s20YTVY9r9TPfTrN5g8zPF1YhwxyqO6PxUkrYTGI2B+OGPe9AdajWZrLhFqXIvqIW23fnUE4+ztrUWNU1+9g=="
       },
+      "Microsoft.ML.OnnxRuntime": {
+        "type": "Transitive",
+        "resolved": "1.24.4",
+        "contentHash": "895huFBVrZkZEGjlsxBSZD3p6D32Cdz6q8DM9UcUps2YKFYdFR8TefaTggFBUTYlvcSyfNTpmOOU/ZkeL69izw==",
+        "dependencies": {
+          "Microsoft.ML.OnnxRuntime.Managed": "1.24.4"
+        }
+      },
       "Microsoft.ML.OnnxRuntime.Managed": {
         "type": "Transitive",
         "resolved": "1.24.4",
@@ -350,11 +358,12 @@
           "Avalonia.Fonts.Inter": "[12.0.4, )",
           "Avalonia.Themes.Fluent": "[12.0.4, )",
           "AvaloniaUI.DiagnosticsSupport": "[2.2.1, )",
-          "PaddiXiangqi.Core": "[1.0.4, )",
-          "PaddiXiangqi.Engine": "[1.0.4, )",
-          "PaddiXiangqi.External": "[1.0.4, )",
-          "PaddiXiangqi.Services": "[1.0.4, )",
-          "PaddiXiangqi.Sessions": "[1.0.4, )"
+          "Microsoft.ML.OnnxRuntime": "[1.24.4, )",
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Engine": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.External": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Services": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Sessions": "[1.0.19-beta.1, )"
         }
       },
       "PaddiXiangqi.Core": {
@@ -363,30 +372,30 @@
       "PaddiXiangqi.Engine": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )"
         }
       },
       "PaddiXiangqi.External": {
         "type": "Project",
         "dependencies": {
           "Microsoft.ML.OnnxRuntime.Managed": "[1.24.4, )",
-          "PaddiXiangqi.Core": "[1.0.4, )",
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
           "SkiaSharp": "[3.119.4, )"
         }
       },
       "PaddiXiangqi.Services": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )",
-          "PaddiXiangqi.Engine": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Engine": "[1.0.19-beta.1, )"
         }
       },
       "PaddiXiangqi.Sessions": {
         "type": "Project",
         "dependencies": {
-          "PaddiXiangqi.Core": "[1.0.4, )",
-          "PaddiXiangqi.Engine": "[1.0.4, )",
-          "PaddiXiangqi.External": "[1.0.4, )"
+          "PaddiXiangqi.Core": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.Engine": "[1.0.19-beta.1, )",
+          "PaddiXiangqi.External": "[1.0.19-beta.1, )"
         }
       }
     },
@@ -418,6 +427,14 @@
         "type": "Transitive",
         "resolved": "8.3.1.3",
         "contentHash": "bx8CE8Js+XGX8PUxAHCBDEORt5aaBYtMN4Hr9QFs57Xithh6yjUyYqksizH6eRDhJkwsGI+SXWmPmMm8lZC9Pw=="
+      },
+      "Microsoft.ML.OnnxRuntime": {
+        "type": "Transitive",
+        "resolved": "1.24.4",
+        "contentHash": "895huFBVrZkZEGjlsxBSZD3p6D32Cdz6q8DM9UcUps2YKFYdFR8TefaTggFBUTYlvcSyfNTpmOOU/ZkeL69izw==",
+        "dependencies": {
+          "Microsoft.ML.OnnxRuntime.Managed": "1.24.4"
+        }
       },
       "SkiaSharp.NativeAssets.Linux": {
         "type": "Transitive",

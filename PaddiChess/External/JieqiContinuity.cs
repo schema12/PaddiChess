@@ -162,8 +162,9 @@ public static class JieqiContinuity
         var arriving = observed[move.To.Rank, move.To.File];
         if (arriving == '\0' || JieqiGame.IsDark(arriving) ||
             JieqiGame.IsRed(arriving) != JieqiGame.IsRed(mover)) return null;
-        return game.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arriving)] > 0
-            ? arriving : null;
+        // A colour-correct revealed piece is a board fact; an empty urn slot is incomplete
+        // engine knowledge, not a reason to drop this continuity move.
+        return arriving;
     }
 
     /// <summary>Cheap admissible bound: one move changes at most two squares (the source

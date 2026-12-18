@@ -59,11 +59,11 @@ public sealed record JieqiSendPreflight(bool Allowed, string Mover, string Trust
 }
 
 /// <summary>
-/// Jieqi counterpart of <see cref="ExternalBoardTracker"/>: learns the confirmed board's
+/// Jieqi tracker: learns the confirmed board's
 /// pixel samples, scores new frames against legal successors of the player-known
 /// <see cref="JieqiGame"/>, and resolves a matched move's revealed identity from a full
-/// jieqi read. A revealed piece is scored exactly as the ordinary tracker scores it (its
-/// patch moved from source to target). A face-down mover arrives as an identity no
+/// jieqi read. A revealed piece is scored by comparing its patch moved from source to
+/// target. A face-down mover arrives as an identity no
 /// candidate can predict, so it is scored structurally — vacated source, occupied or
 /// changed target, rest of the board unchanged — and what it turned up with comes only
 /// from the read. The committed token carries that identity; pixels never supply it.
@@ -178,7 +178,7 @@ public sealed class JieqiBoardTracker
     /// A private replay of the confirmed line. Enumerating what could follow a move has to
     /// apply that move somewhere; applying it to the caller's game, even with an undo,
     /// briefly changes the recorded history of a position nothing has been confirmed for.
-    /// Like the ordinary tracker, the pair candidates are built on a copy instead.
+    /// Pair candidates are built on a copy instead.
     /// </summary>
     private static JieqiGame ReplayOf(JieqiGame game) => JieqiLineSimulator.Clone(game);
 
@@ -218,7 +218,7 @@ public sealed class JieqiBoardTracker
 
         // Face-down movers are scored structurally (vacated source, occupied or changed
         // target); a reveal cannot be predicted from pixels. Their errors share the same
-        // [0,1] scale as the patch comparison, including the term the ordinary scorer gives
+        // [0,1] scale as the patch comparison, including the term the scorer gives
         // the largest change anywhere else on the board, so the uniqueness margin stays
         // meaningful and a highlight, a pointer or an effect on some other cell keeps a
         // face-down move from being matched on pixels alone — exactly as for a revealed one.
@@ -279,8 +279,8 @@ public sealed class JieqiBoardTracker
     }
 
     /// <summary>
-    /// Reconciles a full recognition read with the confirmed game. This is the ordinary
-    /// tracker's rule with no additions: a cell whose pixels did not change on screen keeps
+    /// Reconciles a full recognition read with the confirmed game: a cell whose pixels did
+    /// not change on screen keeps
     /// the identity that was already confirmed for it (the deployed model may decode a
     /// confirmed king as empty, so re-trusting its top-1 there would destroy a human
     /// correction), and every cell that did change must carry a confident identity from the
@@ -554,9 +554,11 @@ public sealed class JieqiBoardTracker
         if (arrival == '\0' || JieqiGame.IsDark(arrival) || JieqiGame.IsRed(arrival) != JieqiGame.IsRed(mover))
             return new(false, [], observed.Error, $"锁定路线 {route.Move} 的落点不是本方翻开的棋子")
                 { Diagnostics = Diag("reveal-missing", simulated), Unresolved = unresolved };
-        if (char.ToUpperInvariant(arrival) != 'K' && game.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arrival)] <= 0)
-            return new(false, [], observed.Error, $"锁定路线 {route.Move} 翻出的 {arrival} 不在身份池中")
-                { Diagnostics = Diag("reveal-pool-empty", simulated) };
+        // The screen shows a real revealed piece; an empty urn slot is incomplete engine
+        // knowledge, not a reason to refuse a real move. Accept it and keep the diagnostic
+        // marker in the match message so the urn gap stays visible.
+        var poolEmpty = char.ToUpperInvariant(arrival) != 'K' &&
+            game.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(arrival)] <= 0;
         if (requireRevealApproval && !JieqiLineSimulator.EvidenceApproved(simulated, observed, true))
         {
             var approval = observed.ApprovalFor(to);
@@ -568,8 +570,9 @@ public sealed class JieqiBoardTracker
         }
 
         var revealed = new JieqiMove(from, to, arrival, '\0');
-        return new(true, [revealed], observed.Error, $"已按锁定路线 {route.Move} 核验（暗子翻开 {arrival}）")
-            { Diagnostics = Diag("matched-reveal", simulated) };
+        var urnNote = poolEmpty ? "（引擎 urn 中该身份为 0，已按棋盘事实接受）" : "";
+        return new(true, [revealed], observed.Error, $"已按锁定路线 {route.Move} 核验（暗子翻开 {arrival}）{urnNote}")
+            { Diagnostics = Diag(poolEmpty ? "matched-reveal-pool-empty" : "matched-reveal", simulated) };
     }
 
     /// <summary>
@@ -599,7 +602,7 @@ public sealed class JieqiBoardTracker
     /// the target game selecting a face-down piece already turns it face-up, so for a
     /// face-down mover the source must show a face-up piece of the mover's side — its exact
     /// identity is irrelevant here, because nothing is being committed. This is the jieqi
-    /// form of the ordinary input verification that precedes resending a destination.
+    /// form of input verification that precedes resending a destination.
     /// </summary>
     public bool IsSelectedSubmission(JieqiRead observed, JieqiGame game, BoardObservation frame, Square source)
     {
@@ -619,8 +622,10 @@ public sealed class JieqiBoardTracker
         var mover = game.Board[source.Rank, source.File];
         var shown = board[source.Rank, source.File];
         if (!JieqiGame.IsDark(mover)) return shown == mover;
-        return shown != '\0' && !JieqiGame.IsDark(shown) && JieqiGame.IsRed(shown) == JieqiGame.IsRed(mover) &&
-            game.Pool[JieqiGame.IsRed(mover), char.ToUpperInvariant(shown)] > 0;
+        // A face-down piece selected in the page is shown face-up; its identity is the real
+        // screen observation. An empty urn slot is incomplete engine knowledge, not a reason
+        // to misclassify the selection state (the physical piece cap is enforced by rules).
+        return shown != '\0' && !JieqiGame.IsDark(shown) && JieqiGame.IsRed(shown) == JieqiGame.IsRed(mover);
     }
 
     /// <summary>

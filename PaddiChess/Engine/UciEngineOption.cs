@@ -1,31 +1,25 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
-using System.Text.Json.Serialization;
 
 namespace PaddiXiangqi.Engine;
 
+/// <summary>One UCI option declared by the jieqi engine (AB-JChess).</summary>
 public sealed record UciEngineOption(string Name, string Type, string DefaultValue, int? Minimum, int? Maximum,
     IReadOnlyList<string> Variants)
 {
-    [JsonIgnore]
-    public bool IsRuleOption => !string.IsNullOrWhiteSpace(Name) && (Regex.IsMatch(Name, @"(?:^|[ _-])(?:rules?|repetition|chase)(?:$|[ _-])",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
-        Name.StartsWith("Rule", StringComparison.OrdinalIgnoreCase) || Name == "Mate Threat Depth" ||
-        Name.Contains("规则") || Name.Contains("长将") || Name.Contains("长捉"));
-
-    public string ValidateRuleValue(string value)
+    public string ValidateValue(string value)
     {
-        if (!IsRuleOption || Name.IndexOfAny(['\r', '\n']) >= 0 || value is null || value.IndexOfAny(['\r', '\n']) >= 0)
-            throw new ArgumentException("规则参数必须是引擎声明的单行 UCI 选项。");
+        if (Name.IndexOfAny(['\r', '\n']) >= 0 || value is null || value.IndexOfAny(['\r', '\n']) >= 0)
+            throw new ArgumentException("引擎参数必须是单行 UCI 选项。");
         return Type switch
         {
             "combo" => Variants.FirstOrDefault(item => item.Equals(value, StringComparison.OrdinalIgnoreCase))
-                ?? throw new ArgumentException($"引擎不支持 {Name} = {value}。请重新检测并选择规则。"),
+                ?? throw new ArgumentException($"引擎不支持 {Name} = {value}。"),
             "check" => bool.TryParse(value, out var enabled) ? enabled.ToString().ToLowerInvariant()
                 : throw new ArgumentException($"{Name} 必须为 true 或 false。"),
-            "spin" => int.TryParse(value, System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture, out var number) &&
+            "spin" => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) &&
                 number >= (Minimum ?? int.MinValue) && number <= (Maximum ?? int.MaxValue)
-                ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                ? number.ToString(CultureInfo.InvariantCulture)
                 : throw new ArgumentException($"{Name} 超出引擎支持的范围。"),
             "string" => value,
             _ => throw new NotSupportedException($"不支持保存 {Name} 的参数类型 {Type}。")
@@ -44,7 +38,5 @@ public sealed record UciEngineOption(string Name, string Type, string DefaultVal
         return new(match.Groups[1].Value, match.Groups[2].Value, value, Number("min"), Number("max"), variants);
     }
 }
-public sealed record EngineIdentity(string Name, string Author, string? EvalFile, IReadOnlyList<UciEngineOption> Options)
-{
-    public RuleCapabilities Rules => RuleCapabilities.FromUci(Name, Options);
-}
+
+public sealed record EngineIdentity(string Name, string Author, string? EvalFile, IReadOnlyList<UciEngineOption> Options);

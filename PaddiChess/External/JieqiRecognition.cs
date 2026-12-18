@@ -3,99 +3,15 @@ using PaddiXiangqi.Core;
 namespace PaddiXiangqi.External;
 
 /// <summary>
-/// Jieqi-aware reading of a board frame. The bundled recognition model predicts
-/// empty / unknown / 14 revealed identities; it has no trained face-down class, so a
-/// face-down piece is recognised structurally: the model's "unknown" class, or an empty
-/// prediction that still shows a piece silhouette, on one of the twenty start squares
-/// that face-down pieces can never leave. A dark piece's side follows from its square
-/// because red and black start squares are disjoint, so no back design or colour
-/// classification is needed.
+/// Jieqi-aware reading of a board frame. The bundled Web16 model predicts empty, one
+/// unified face-down class and the 14 revealed identities; a face-down piece's side
+/// follows from its start square because red and black start squares are disjoint, so
+/// no back design or colour classification is needed.
 /// </summary>
 public static class JieqiBoardClassifier
 {
-    public static async Task<JieqiRead> ReadAsync(CapturedPixels pixels, BoardCalibration geometry,
-        bool detectOrientation, CancellationToken ct)
-    {
-        var prediction = await LocalBoardClassifier.ReadAsync(pixels, geometry, detectOrientation, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        return Map(prediction, geometry, pixels);
-    }
-
     /// <summary>
-    /// Reads a frame with the phone-side v2 (C1) 17-class jieqi model. Unlike the
-    /// ordinary 16-class model this one has explicit red/black face-down classes, so
-    /// face-down pieces come straight from the network instead of the structural
-    /// fallback. Measured on web screenshots the model still mistakes many
-    /// face-down pieces for the role of their start square; <see cref="RescueDarks"/>
-    /// restores those cells when the caller opts in.
-    /// </summary>
-    public static async Task<JieqiRead> ReadV2Async(CapturedPixels pixels, BoardCalibration geometry,
-        bool detectOrientation, bool rescueDarks, CancellationToken ct)
-    {
-        var prediction = await JieqiBoardClassifierV2.ReadAsync(pixels, geometry, detectOrientation, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        return MapV2(prediction, rescueDarks);
-    }
-
-    /// <summary>Maps a 17-class v2 prediction onto a jieqi board.</summary>
-    public static JieqiRead MapV2(JieqiBoardClassifierV2.Prediction prediction, bool rescueDarks = true)
-    {
-        var board = new char[10, 9];
-        var uncertain = new List<Square>();
-        var darks = new List<Square>();
-        for (var i = 0; i < 90; i++)
-        {
-            var square = new Square(i % 9, i / 9);
-            var piece = prediction.Pieces[i];
-            var confidence = prediction.Confidence[i];
-            if (piece == 'X' || piece == 'x')
-            {
-                // Trust the network's face-down call, but keep it on a legal start square:
-                // a face-down piece can never stand anywhere else.
-                if (JieqiGame.DarkRole(square, piece == 'X') == '\0')
-                {
-                    board[square.Rank, square.File] = '\0';
-                    uncertain.Add(square);
-                    continue;
-                }
-                board[square.Rank, square.File] = piece;
-                darks.Add(square);
-                if (confidence < JieqiBoardClassifierV2.MinimumConfidence) uncertain.Add(square);
-            }
-            else if (piece == '.')
-            {
-                board[square.Rank, square.File] = '\0';
-                if (confidence < JieqiBoardClassifierV2.MinimumConfidence) uncertain.Add(square);
-            }
-            else
-            {
-                // A revealed identity predicted on a start square is exactly where the
-                // model confuses a face-down back with that square's role. When the
-                // caller allows it, re-read such a cell as the matching dark.
-                var role = JieqiGame.DarkRole(square, char.IsUpper(piece));
-                if (rescueDarks && role != '\0' && char.ToUpperInvariant(piece) == role &&
-                    confidence < JieqiBoardClassifierV2.MinimumConfidence + .15)
-                {
-                    var dark = char.IsUpper(piece) ? 'X' : 'x';
-                    board[square.Rank, square.File] = dark;
-                    darks.Add(square);
-                    uncertain.Add(square);
-                    continue;
-                }
-                board[square.Rank, square.File] = piece;
-                if (confidence < JieqiBoardClassifierV2.MinimumConfidence) uncertain.Add(square);
-            }
-        }
-        var problem = ValidateBoard(board);
-        return new JieqiRead(BoardFen(board), uncertain.OrderBy(s => s.Rank * 9 + s.File).ToArray(),
-            1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(1).Min(), problem, darks.ToArray(),
-            prediction.Confidence, prediction.RedAtTop);
-    }
-
-    /// <summary>
-    /// Reads a frame with the PC/web-only 16-class jieqi model. This is a separate
-    /// model from both the ordinary xiangqi 16-class classifier and the phone-side
-    /// 17-class jieqi model; it is only used when the user explicitly opts in.
+    /// Reads a frame with the bundled PC/web-only 16-class jieqi model.
     /// </summary>
     public static async Task<JieqiRead> ReadWeb16Async(CapturedPixels pixels, BoardCalibration geometry,
         bool detectOrientation, CancellationToken ct)
@@ -167,71 +83,6 @@ public static class JieqiBoardClassifier
         { ClassProbabilities = prediction.AllProbabilities, Margins = prediction.Margins };
     }
 
-    /// <summary>Maps a raw model prediction onto a jieqi board with dark-piece routing.</summary>
-    public static JieqiRead Map(LocalBoardClassifier.Prediction prediction, BoardCalibration geometry, CapturedPixels? pixels = null)
-    {
-        var board = new char[10, 9];
-        var uncertain = new List<Square>();
-        var darks = new List<Square>();
-        for (var i = 0; i < 90; i++)
-        {
-            var square = new Square(i % 9, i / 9);
-            var predicted = prediction.Pieces[i];
-            var confidence = prediction.Confidence[i];
-            var redStart = JieqiGame.DarkRole(square, true) != '\0';
-            var blackStart = JieqiGame.DarkRole(square, false) != '\0';
-            char piece;
-            if (predicted == 'x')
-            {
-                // The model's "unknown" class. On a start square that is a face-down piece;
-                // anywhere else the cell needs human confirmation.
-                if (redStart || blackStart)
-                {
-                    piece = redStart ? 'X' : 'x';
-                    darks.Add(square);
-                }
-                else piece = '\0';
-                uncertain.Add(square);
-            }
-            else if (predicted == '\0')
-            {
-                piece = '\0';
-                if ((redStart || blackStart) && confidence < LocalBoardClassifier.MinimumConfidence &&
-                    pixels != null)
-                {
-                    // A flat-looking intersection on a start square: the recogniser could
-                    // not separate a face-down back from the board texture. Keep it dark
-                    // only when a disc is actually present, else leave it for confirmation.
-                    var display = geometry.RedAtTop ? 89 - i : i;
-                    if (PieceSilhouette.HasDisc(pixels, geometry, display))
-                    {
-                        piece = redStart ? 'X' : 'x';
-                        darks.Add(square);
-                        uncertain.Add(square);
-                    }
-                    else if (confidence < LocalBoardClassifier.MinimumConfidence) uncertain.Add(square);
-                }
-                else if (confidence < LocalBoardClassifier.MinimumConfidence) uncertain.Add(square);
-            }
-            else
-            {
-                piece = predicted;
-                // Measured on real phone jieqi boards: a face-down back often comes back
-                // as a confident-but-wrong glyph, and the shipped model has no trained
-                // face-down class. A below-threshold piece prediction on a start square
-                // is therefore flagged for confirmation instead of being trusted; the
-                // unchanged-pixel reuse keeps already-confirmed cells stable afterwards.
-                if ((redStart || blackStart) && confidence < LocalBoardClassifier.MinimumConfidence)
-                    uncertain.Add(square);
-            }
-            board[square.Rank, square.File] = piece;
-        }
-        var problem = ValidateBoard(board);
-        return new JieqiRead(BoardFen(board), uncertain.OrderBy(s => s.Rank * 9 + s.File).ToArray(),
-            1 - prediction.Confidence.Where(double.IsFinite).DefaultIfEmpty(1).Min(), problem, darks.ToArray(),
-            prediction.Confidence, prediction.RedAtTop);
-    }
-
     /// <summary>Serializes a jieqi board grid (X/x darks included) as a FEN board field.</summary>
     public static string BoardFen(char[,] board)
     {
@@ -254,8 +105,8 @@ public static class JieqiBoardClassifier
     }
 
     /// <summary>
-    /// Structural validity of a recognized jieqi board. Unlike the normal-xiangqi placement
-    /// rules, a revealed advisor or elephant may legitimately stand outside its home area
+    /// Structural validity of a recognized jieqi board. A revealed advisor or elephant
+    /// may legitimately stand outside its home area
     /// (a face-down rook-role piece reveals wherever it landed), so only physical counts,
     /// kings and the start-square constraint are enforced.
     /// </summary>

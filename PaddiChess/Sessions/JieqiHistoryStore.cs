@@ -3,9 +3,8 @@ using System.Text.Json;
 namespace PaddiXiangqi.Sessions;
 
 /// <summary>
-/// One jieqi takeover event with the player-known position that produced it. The
-/// ordinary history store renders ordinary FENs and cannot express an identity
-/// pool, so jieqi gets its own small append-only JSONL record.
+/// One jieqi takeover event with the player-known position that produced it, including
+/// the identity pool that a plain chess FEN cannot express.
 /// </summary>
 public sealed record JieqiHistoryEvent(
     DateTimeOffset At, string Kind, string Detail, int Ply, string Fen, string? Move = null,

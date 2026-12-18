@@ -25,7 +25,7 @@ public sealed class PieceIcon : Control
     public override void Render(DrawingContext context)
     {
         // PositionSetup.MaximumCount('X') is 0, so the old early return drew nothing
-        // for a face-down capture chip. Dark pieces have no ordinary cap; they are a
+        // for a face-down capture chip. Dark pieces have no revealed glyph; they are a
         // jieqi-only token and are always renderable.
         var dark = Piece is 'X' or 'x';
         if (!dark && PositionSetup.MaximumCount(Piece) == 0) return;
@@ -35,7 +35,7 @@ public sealed class PieceIcon : Control
         context.DrawEllipse(dark ? DarkDisc : red ? Red : Black, null, center, radius, radius);
         context.DrawEllipse(null, dark ? DarkRing : red ? RedRing : BlackRing, center, radius - 3.5, radius - 3.5);
         if (!Labels.TryGetValue(Piece, out var text))
-            Labels[Piece] = text = new FormattedText(dark ? "暗" : XiangqiGame.DisplayBoardPiece(Piece).ToString(),
+            Labels[Piece] = text = new FormattedText(dark ? "暗" : PieceText.DisplayBoardPiece(Piece).ToString(),
                 CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                 new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold), 25, Ink);
         context.DrawText(text, new Point(center.X - text.Width / 2, center.Y - text.Height / 2 - 1));

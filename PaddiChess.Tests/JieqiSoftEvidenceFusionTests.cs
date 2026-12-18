@@ -99,14 +99,18 @@ public class JieqiSoftEvidenceFusionTests
     }
 
     [Fact]
-    public void AnEmptyPoolRejectsTheFusedCandidate()
+    public void AnEmptyPoolNoLongerVetoesTheFusedCandidateButRecordsTheUrnGap()
     {
+        // Board facts are authoritative: a real, independently fused glyph is accepted even
+        // when the urn slot is empty (missing capture records). The empty urn is incomplete
+        // ENGINE knowledge, never a rules violation. Physical caps are enforced by the
+        // board-fact rules layer, not by the probability pool.
         var noPawn = new JieqiIdentityPool { Red = [2, 2, 2, 5, 2, 2], Black = [2, 2, 2, 0, 2, 2] };
         var read = ReadWithDistribution(Distribution(('p', .70), ('b', .10)));
         var candidate = JieqiRevealIdentity.FusedCandidate(new LocalGlyphOcr.Glyph("卒", .77),
             read, TargetCell, red: false, noPawn, JieqiRevealIdentity.FusedAcceptance, out _, out var evidence);
-        Assert.Null(candidate);
-        Assert.Contains("身份池", evidence);
+        Assert.Equal('p', candidate);
+        Assert.DoesNotContain("身份池", evidence ?? "");
     }
 
     [Fact]

@@ -37,18 +37,6 @@ def main() -> None:
         if hashlib.sha256((DEST / "Upstream" / filename).read_bytes()).hexdigest() != item["sha256"]:
             raise ValueError(f"Pinned upstream notice changed: {filename}")
     folders = [pathlib.Path(p) for p in assets["packageFolders"]]
-    # Self-contained WinML is consumed via its C API using PackageDownload. NuGet
-    # excludes those packages from libraries, so include their original notices too.
-    external = ET.parse(ROOT / "PaddiChess/PaddiChess.csproj")
-    for item in external.findall(".//PackageDownload"):
-        name, version = item.attrib["Include"], item.attrib["Version"].strip("[]")
-        relative = f"{name.lower()}/{version}"
-        package = next((p / relative for p in folders if (p / relative).is_dir()), None)
-        if package is None:
-            raise ValueError(f"Restore the Windows RID before collecting notices for {name}/{version}")
-        assets["libraries"][f"{name}/{version}"] = {
-            "type": "package", "path": relative,
-            "files": [p.relative_to(package).as_posix() for p in package.rglob("*") if p.is_file()]}
     records = []
     with tempfile.TemporaryDirectory(prefix="paddi-licenses-") as temporary:
         output = pathlib.Path(temporary)
@@ -126,15 +114,13 @@ def main() -> None:
                           for n in record["notices"])
         rows.append(f"| {record['package']} | {record['version']} | {record['declaration']} | {links} |")
     rows.extend(["", "## Other bundled components", "",
-                 "Pikafish engine: see `Engine/Copying.txt`, `Engine/AUTHORS`, `Engine/README.md`.",
-                 "The engine NNUE weights have their own `Engine/NNUE-License.md`.",
-                 "The standalone rules helper's corresponding source is `Native/PikafishRules-source.zip`.",
+                 "Jieqi engine (AB-JChess): see `Engine/AB-JChess/LICENSE`, `Engine/AB-JChess/THIRD_PARTY_NOTICES.md` and `Engine/AB-JChess/SOURCE.md`.",
                  "OCR model: see `Assets/Ocr/SOURCE.md` and its Apache license.",
                  "The macOS compatibility code notice is `Native/Licenses/yabai-MIT.txt`.",
                  "The .NET runtime, if bundled, retains its own `LICENSE.txt` and `ThirdPartyNotices.txt`.",
                  "Paddi source license is the release root `LICENSE`.", "",
-                 "This dependency inventory does not grant new redistribution rights to game skins,",
-                 "sound assets, engine weights or downloaded engines. Those require their own provenance.", "",
+                 "This dependency inventory does not grant new redistribution rights to engine weights",
+                 "or downloaded engines. Those require their own provenance.", "",
                  "Maintainers: after updating packages, run `dotnet restore`, then",
                  "`python3 scripts/collect-dependency-licenses.py`; review and commit the changed notices.", ""])
     (DEST / "README.md").write_text("\n".join(rows), encoding="utf-8")

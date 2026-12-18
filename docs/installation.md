@@ -1,57 +1,40 @@
 # 安装与更新
 
-[文档目录](README.md) · [下一步：快速上手](usage.md)
+[文档目录](README.md) · [下一步：揭棋接管](jieqi-takeover.md)
 
 ## 选择发布包
 
-从 [PaddiSoft/PaddiChess Releases](https://github.com/PaddiSoft/PaddiChess/releases) 获取正式附件。GitHub 自动生成的 `Source code.zip` 是源码，不是可直接运行的桌面发布包。
+从 [PaddiSoft/PaddiChess Releases](https://github.com/PaddiSoft/PaddiChess/releases) 获取 Windows x64 便携包 `PaddiChess-Windows-x64*.zip`。GitHub 自动生成的 `Source code.zip` 是源码，不是可直接运行的桌面程序。
 
-| 系统 | 包名 | 启动入口 |
-| --- | --- | --- |
-| macOS Apple Silicon | `PaddiChess-macOS-AppleSilicon.zip` | `Paddi象棋.app` |
-| Windows x64 | `PaddiChess-Windows-x64.zip` | `Paddi象棋.exe` |
-| macOS Intel | 若该版本提供 `Paddi象棋-macOS-Intel.zip` | `Paddi象棋-Intel.app` |
-| Linux x64 | 若该版本提供 `Paddi象棋-Linux-x64.tar.gz` | `Paddi象棋` |
+本项目当前只交付并验证 **Windows x64** 包，入口为解压目录中的 `Paddi象棋.exe`。包内自带 .NET 10 运行时、AB-JChess 揭棋引擎与 NNUE、OCR 模型，无需另装 .NET。完整解压并保留目录结构，不要只复制可执行文件。Windows 版要求 Windows 10 1903（18362）或更新系统。
 
-发布包自带 .NET 运行时、本机引擎、NNUE、原生规则组件、象棋识别模型和 OCR 模型。完整解压，保留目录结构；不要只复制 `.exe` 或应用包内主程序。CPU 架构应与发布目标匹配。Linux 外部接管需要 X11 桌面，支持系统鼠标输入；Wayland 暂不支持。Intel 与 Linux 是否提供本次预构建附件，以 Release 为准。
+> macOS 的平台桥接源码仍在仓库中，但随包揭棋引擎仅支持 Windows x64，当前界面也没有指定外部引擎的入口；macOS / Linux 不作为当前交付目标。
 
-Windows 版要求 Windows 10 1903（18362）或更新系统。包内 `onnxruntime.dll`、`DirectML.dll` 与 `Microsoft.Windows.AI.MachineLearning.dll` 是一套匹配的识别运行库，请勿混用旧版 DLL。GPU 自动检测，无需安装 CUDA；NPU 的厂商提供程序要求 Windows 11 24H2 或更高，缺少或不兼容时仍可用 GPU / CPU。
+## 电脑版揭棋识别模型（必读）
 
-交叉编译结果不等于完整系统兼容性矩阵。Windows 的 GDI、DPI 和输入路径需要在 Windows 实际验证；macOS 原生桥接构建目标也不代表所有旧系统均已实测。
+Web16 揭棋整盘模型因体积较大**不随仓库或安装包分发**，是本机运行资产：
 
-## macOS
+1. 取得 `jieqi_web16_stage2.onnx`（SHA256 `618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a`）。模型来源与校验见 [模型来源](../PaddiChess/Assets/Recognition/web16/SOURCE.md)。
+2. 放到安装目录的 `Assets/Recognition/web16/jieqi_web16_stage2.onnx`。
+3. 连接时会校验文件存在与哈希；缺失或不匹配会明确报错，不会静默回退到其他模型。
 
-1. 完整解压 ZIP，把 `.app` 放到固定位置，例如“应用程序”。
-2. 打开应用。若系统要求确认来源，检查下载仓库和该版本签名说明后，使用 macOS 提供的“打开”流程。
-3. 先确认本地棋盘与引擎正常。只有外部接管需要录屏和输入权限。
-4. 进入“外部接管”，按页面提示在系统“隐私与安全性”中授权屏幕录制与辅助功能。不同系统版本的录屏权限项目名称可能略有不同。
-5. 返回应用，点击“我已授权，重新检测”；必要时按系统提示重启应用。
+覆盖解压新版本不会删除你已放置的模型，正常更新无须重复拷贝。
 
-常规权限检查只查询状态，主动请求授权由对应按钮触发。应用不会修改系统 TCC 数据库，也不要求关闭系统安全保护。
+## 首次启动与权限
 
-Release 会标明签名与公证状态。本地构建可使用 ad hoc 签名，这不等于 Apple 公证。应用路径、签名身份或系统设置变化后，可能需要重新授权；先核对正确的应用副本，避免同时运行多个旧版本。
+1. 完整解压 ZIP 到可写目录，双击 `Paddi象棋.exe`。
+2. 顶部若出现权限提示，按页面按钮在系统设置中为 `Paddi象棋` 开启**屏幕录制**与**辅助功能/输入**权限；返回应用会自动重新检测。权限检查只查询状态，不会修改系统安全设置。
+3. 在"目标"下拉刷新并选择揭棋窗口，按[揭棋接管](jieqi-takeover.md)的连接步骤操作。
 
-macOS 14 及以上的捕获路径使用常驻 ScreenCaptureKit 会话；较早系统使用兼容截图路径。截图可用性仍受目标窗口是否渲染、遮挡方式、镜像软件与系统行为影响，不承诺任意后台或跨桌面场景都可用。
-
-## Windows
-
-1. 将 ZIP 完整解压到可写目录。
-2. 双击 `Paddi象棋.exe`，不需要另装 .NET。
-3. 保留 `Engine`、`Native`、`Assets`、DLL 和其他运行时文件。
-4. 接管前保持目标窗口可用，核对显示缩放与棋盘定位。切换显示器、DPI 或窗口大小后重新核对。
-
-捕获与输入受目标绘制方式、进程权限和桌面状态影响。跨编译和 ZIP 校验不能证明实际游戏已接收点击。本地棋盘正常、外部黑屏或无响应时，按[排查指南](troubleshooting.md)检查兼容性。
+目标窗口需要保持可见、未最小化。显示缩放、DPI、显示器或窗口尺寸变化后请重新定位。捕获与输入受目标绘制方式、进程权限和桌面状态影响；Windows 上若目标以管理员身份运行而客户端不是同等权限，输入可能被拒绝。
 
 ## 更新、备份与卸载
 
-- 更新前暂停接管并关闭应用，再替换整个应用或完整发布目录。
-- 偏好和自动历史位于用户数据目录，不在发布包中；替换程序通常不会删除这些数据。
-- 手动导出的棋谱在你选择的位置，建议与自动历史一起备份。
-- 旧 `PikaDesk` 目录会在正常设置加载时复制缺失文件到新 `Paddi象棋` 目录，不覆盖新文件、不删除旧目录。
-- 删除程序目录只移除程序。要移除设置、棋谱和学习样式，还需处理对应数据目录；位置和内容见[数据与隐私](privacy-and-data.md)。
-
-应用启动不要求配置模型 API。本地引擎对弈与本地识别可独立使用；主动使用模型功能时才需要服务地址、Key 和模型权限。
+- 更新前停止接管并关闭应用，再替换整个发布目录；你的设置与历史位于用户数据目录，不在发布包中。
+- 偏好、会话、事件日志和失败样本的位置与内容见[数据与隐私](privacy-and-data.md)，建议连同手动备份一起保留。
+- 旧 `PikaDesk` 目录会在正常设置加载时把缺失文件复制到新的 `Paddi象棋` 目录，不覆盖新文件、不删除旧目录。
+- 删除程序目录只移除程序；要清除数据需另行处理用户数据目录。
 
 ## 第三方许可文件
 
-Windows 便携包的依赖许可位于 `Licenses`；macOS 应用内位于 `Contents/Resources/Licenses`。引擎、NNUE 与原生规则组件另外保留其来源、许可和源码说明。
+Windows 便携包的依赖许可位于 `Licenses`；揭棋引擎、NNUE、OCR 模型分别保留来源、许可与 SHA-256 说明，见 `Engine/AB-JChess/`、`Assets/Ocr/SOURCE.md` 与 `Assets/Recognition/web16/SOURCE.md`。

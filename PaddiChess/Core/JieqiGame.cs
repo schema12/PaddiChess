@@ -168,6 +168,13 @@ public sealed class JieqiGame
     private int _initialHalfmoves;
     private int _initialFullmove = 1;
 
+    /// <summary>
+    /// Engine-knowledge diagnostics from the last FEN load / urn reconciliation. Board facts
+    /// are never rejected because of these: they describe how incomplete the urn was and how
+    /// it was made usable for the engine. Kept separate from the authoritative board state.
+    /// </summary>
+    public string? UrnDiagnostic { get; private set; }
+
     public JieqiGame() => LoadFen(InitialFen);
 
     public string StartFen { get; private set; } = InitialFen;
@@ -254,6 +261,7 @@ public sealed class JieqiGame
     /// </summary>
     public void LoadFen(string fen)
     {
+        UrnDiagnostic = null;
         var fields = fen.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (fields.Length is < 3 or > 6)
             throw new FormatException("揭棋 FEN 需要 3-6 个字段（棋盘、行棋方、身份池、计数）。");
@@ -286,9 +294,14 @@ public sealed class JieqiGame
         }
         if (CountPieces(board, 'K') != 1 || CountPieces(board, 'k') != 1)
             throw new FormatException("揭棋 FEN 必须各有一枚明置的红帅和黑将。");
+        // Board facts are authoritative; the urn is only engine probability knowledge.
+        // A FEN whose urn cannot cover the face-down pieces is NOT rejected: the board is
+        // structurally valid and must still synchronise. Top the urn up to the minimum that
+        // can describe the dark pieces so the engine gets a usable (if incomplete) knowledge
+        // state, and record it as incomplete for diagnostics instead of throwing.
         foreach (var red in new[] { true, false })
             if (pool.Total(red) < CountDark(board, red))
-                throw new FormatException("身份池总数必须不少于该方面上的暗子数。");
+                TopUpUrnForDarks(pool, board, red);
 
         StartFen = NormalizeFen(fields);
         _initialHalfmoves = halfmoves;
@@ -306,6 +319,49 @@ public sealed class JieqiGame
         4 => $"{fields[0]} {fields[1]} {fields[2]} {fields[3]} 1",
         _ => string.Join(' ', fields),
     };
+
+    /// <summary>
+    /// Makes an incomplete urn usable for the engine without ever rejecting the board.
+    /// AB-JChess requires urn total &gt;= face-down count. When the supplied urn is short,
+    /// add identities using the roles of the actual face-down squares (their DarkRole), which
+    /// is honest engine knowledge: those squares really do hold pieces of those roles. The
+    /// shortfall and the top-up are recorded in <see cref="UrnDiagnostic"/>.
+    /// </summary>
+    private void TopUpUrnForDarks(JieqiIdentityPool pool, char[,] board, bool red)
+    {
+        var dark = CountDark(board, red);
+        var before = pool.Total(red);
+        var added = CoverDarksWithUrn(pool, board, red);
+        UrnDiagnostic = $"{(red ? "红" : "黑")}方 urn 覆盖不足（{before} < 暗子 {dark}），" +
+            $"按棋盘角色补齐 {added} 个用于引擎搜索；这是引擎知识不完整，不影响棋盘事实。";
+    }
+
+    /// <summary>Adds identities from the face-down squares' DarkRole (then any remaining
+    /// type capacity) until the urn covers the dark count. Returns how many were added.
+    /// This is honest engine knowledge: those squares really do hold those roles.</summary>
+    public static int CoverDarksWithUrn(JieqiIdentityPool pool, char[,] board, bool red)
+    {
+        var dark = CountDark(board, red);
+        var side = red ? pool.Red : pool.Black;
+        var added = 0;
+        for (var rank = 0; rank < 10 && pool.Total(red) < dark; rank++)
+        for (var file = 0; file < 9 && pool.Total(red) < dark; file++)
+        {
+            var piece = board[rank, file];
+            if (piece != (red ? 'X' : 'x')) continue;
+            var role = DarkRole(new Square(file, rank), red);
+            var slot = JieqiIdentityPool.SlotOf(role);
+            if (slot < 0 || side[slot] >= JieqiIdentityPool.InitialCount(role)) continue;
+            side[slot]++; added++;
+        }
+        for (var slot = 0; slot < side.Length && pool.Total(red) < dark; slot++)
+        {
+            var type = JieqiIdentityPool.PoolOrder[slot];
+            if (side[slot] >= JieqiIdentityPool.InitialCount(type)) continue;
+            side[slot]++; added++;
+        }
+        return added;
+    }
 
     /// <summary>Current position as an AB-JChess FEN (board, side, pool, counters).</summary>
     public string CurrentFen()
@@ -351,7 +407,7 @@ public sealed class JieqiGame
 
     /// <summary>
     /// The role of a start square: the piece type that begins there and therefore the way a
-    /// face-down piece on that square moves. Rank indexing matches XiangqiGame (rank 0 is the
+    /// face-down piece on that square moves. Rank indexing matches Square (rank 0 is the
     /// FEN's first row, black's back rank; rank 9 is red's back rank). '\0' for non-start
     /// squares (the king square never hosts a face-down piece because the king is revealed
     /// from the start).
@@ -405,7 +461,17 @@ public sealed class JieqiGame
                 if (!IsLegal(Board, from, to, RedToMove)) continue;
                 if (IsDark(piece))
                 {
-                    foreach (var identity in PoolIdentities(RedToMove))
+                    var identities = PoolIdentities(RedToMove).ToArray();
+                    if (identities.Length == 0)
+                    {
+                        // An empty urn is incomplete engine knowledge, not a rule: a real
+                        // face-down piece can still move by its start-square role. Offer that
+                        // role so the mover is never stripped of legal moves by probability.
+                        var role = DarkRole(from, RedToMove);
+                        if (role != '\0')
+                            identities = [RedToMove ? role : char.ToLowerInvariant(role)];
+                    }
+                    foreach (var identity in identities)
                         result.Add(new JieqiMove(from, to, identity));
                 }
                 else result.Add(new JieqiMove(from, to));
@@ -493,12 +559,40 @@ public sealed class JieqiGame
 
         var reveal = moverDark ? revealedIdentity!.Value : '\0';
         char captured = victimDark && capturedIdentity is { } capturedValue ? capturedValue : '\0';
-        if (moverDark && Pool[RedToMove, reveal] <= 0) return false;
-        if (victimDark && captured != '\0' && Pool[!RedToMove, captured] <= 0) return false;
+        // A real reveal the screen/user observed is a BOARD FACT. An empty urn slot is
+        // incomplete engine knowledge, not a rules violation: accept the identity and record
+        // the urn shortfall for diagnostics. Misreads are caught by the independent evidence
+        // gate, not by the urn. Real legality/side/colour checks above still apply.
+        var urnShortfall = false;
+        if (moverDark && Pool[RedToMove, reveal] <= 0) urnShortfall = true;
+        if (victimDark && captured != '\0' && Pool[!RedToMove, captured] <= 0) urnShortfall = true;
+        if (urnShortfall)
+            UrnDiagnostic = $"翻牌/吃子身份 {reveal}{(captured != '\0' ? "/" + captured : "")} " +
+                "在已耗尽的 urn 中：已按棋盘事实接受，urn 记为不完整（引擎知识问题，不是局面错误）。";
 
         var board = (char[,])Board.Clone();
         board[to.Rank, to.File] = moverDark ? reveal : mover;
         board[from.Rank, from.File] = '\0';
+        // Physical composition is a BOARD FACT, not urn knowledge: a reveal may not
+        // create a third rook/elephant/... even when the urn has already been emptied by
+        // missing capture records. The urn is advisory; the initial piece counts are rules.
+        if (moverDark)
+        {
+            var revealedType = char.ToUpperInvariant(reveal);
+            if (revealedType != 'K')
+            {
+                var revealedCount = 0;
+                for (var r = 0; r < 10; r++)
+                for (var f = 0; f < 9; f++)
+                {
+                    var piece = board[r, f];
+                    if (piece == '\0' || IsDark(piece) || IsRed(piece) != IsRed(mover)) continue;
+                    if (char.ToUpperInvariant(piece) == revealedType) revealedCount++;
+                }
+                if (revealedCount > JieqiIdentityPool.InitialCount(revealedType))
+                    return false;
+            }
+        }
 
         move = new JieqiMove(from, to, reveal, captured);
         if (_ply < _moves.Count)
@@ -522,10 +616,42 @@ public sealed class JieqiGame
     }
 
     /// <summary>
-    /// Cross-checks the board's revealed pieces against both pools: every revealed piece
-    /// must be covered by initial composition minus the pool count of its type, and the
-    /// pools must cover the face-down counts. Returns a description of the first violation,
-    /// or null when the state is consistent.
+    /// Board-fact structural validation ONLY: kings, piece codes, dark start squares and
+    /// per-piece physical caps derived from the initial composition. It never reads the pool
+    /// or capture history, so an incomplete urn can never reject a real board. This is the
+    /// hard gate for synchronising the board; <see cref="ValidateIdentityBookkeeping"/> is
+    /// diagnostic-only engine knowledge.
+    /// </summary>
+    public string? ValidateBoardStructure()
+    {
+        if (CountPieces(Board, 'K') != 1 || CountPieces(Board, 'k') != 1)
+            return "棋盘必须各有一枚明置的红帅和黑将。";
+        var counts = new Dictionary<char, int>();
+        for (var rank = 0; rank < 10; rank++)
+        for (var file = 0; file < 9; file++)
+        {
+            var piece = Board[rank, file];
+            if (piece == '\0') continue;
+            if (IsDark(piece))
+            {
+                if (DarkRole(new Square(file, rank), IsRed(piece)) == '\0')
+                    return $"暗子不在本方起始格：{piece}@{file},{rank}";
+                continue; // face-down pieces are not subject to revealed-piece caps
+            }
+            var type = char.ToUpperInvariant(piece);
+            counts.TryGetValue(type, out var count);
+            counts[type] = count + 1;
+            if (type != 'K' && counts[type] > JieqiIdentityPool.InitialCount(type))
+                return $"棋子数量超出实体上限：{(IsRed(piece) ? type : char.ToLowerInvariant(type))}×{counts[type]}";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Engine-knowledge consistency check: whether the urn explains the revealed pieces and
+    /// covers the face-down ones. This is DIAGNOSTIC ONLY — a non-null result means the urn is
+    /// incomplete or stale, never that the board is invalid. Callers must gate board sync on
+    /// <see cref="ValidateBoardStructure"/> and treat this result as engine knowledge state.
     /// </summary>
     public string? ValidateIdentityBookkeeping()
     {
@@ -566,6 +692,112 @@ public sealed class JieqiGame
             known.Add(IsDark(victim.Value) ? _moves[i].CapturedIdentity : victim.Value);
         }
         return (known, unknown);
+    }
+
+    /// <summary>Whether a side has any supplemental (user-edited) capture knowledge recorded
+    /// that is not part of the move history. Supplemental captures only affect engine
+    /// knowledge and never rewrite the authoritative board or move list.</summary>
+    public bool HasSupplementalCaptures => _supplementalCaptures.Count > 0;
+
+    private readonly List<(bool ByRed, char Identity, int Count)> _supplementalCaptures = [];
+    private readonly Dictionary<bool, int> _supplementalUnknown = [];
+
+    /// <summary>
+    /// Merges supplemental capture knowledge for one side WITHOUT touching the board, side
+    /// to move, move history or baseline. <paramref name="byRed"/> is the CAPTURING side:
+    /// red's entries are black pieces. Known identities are recorded by type; unknown
+    /// face-down victims are kept separately and never deducted from the urn. Calling this
+    /// again replaces the previous supplemental record for that side (it is a correction,
+    /// not an increment), so repeated edits can never double count.
+    /// </summary>
+    public void SetSupplementalCaptures(bool byRed, JieqiCaptureState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        _supplementalCaptures.RemoveAll(c => c.ByRed == byRed);
+        _supplementalUnknown[byRed] = state.Unknown;
+        void Add(char type, int count)
+        {
+            if (count > 0) _supplementalCaptures.Add((byRed, type, count));
+        }
+        Add('R', state.R); Add('N', state.N); Add('B', state.B);
+        Add('A', state.A); Add('C', state.C); Add('P', state.P);
+    }
+
+    /// <summary>Drops supplemental capture knowledge for one side (or both when null).</summary>
+    public void ClearSupplementalCaptures(bool? byRed = null)
+    {
+        if (byRed is { } side)
+        {
+            _supplementalCaptures.RemoveAll(c => c.ByRed == side);
+            _supplementalUnknown.Remove(side);
+        }
+        else { _supplementalCaptures.Clear(); _supplementalUnknown.Clear(); }
+    }
+
+    /// <summary>Supplemental known captures for the side that LOST them (i.e. the urn they
+    /// deduct from). Unknown face-down captures are returned separately and never deducted.</summary>
+    public JieqiCaptureState SupplementalCapturesAgainst(bool loserRed)
+    {
+        int R = 0, N = 0, B = 0, A = 0, C = 0, P = 0;
+        foreach (var (byRed, identity, count) in _supplementalCaptures)
+        {
+            if (byRed == loserRed) continue; // a side's own captures are of the opponent
+            switch (identity)
+            {
+                case 'R': R += count; break;
+                case 'N': N += count; break;
+                case 'B': B += count; break;
+                case 'A': A += count; break;
+                case 'C': C += count; break;
+                case 'P': P += count; break;
+            }
+        }
+        return new JieqiCaptureState(R, N, B, A, C, P,
+            _supplementalUnknown.GetValueOrDefault(!loserRed));
+    }
+
+    /// <summary>Total capture state (history + supplemental) as the editor/urn consume it.</summary>
+    public JieqiCaptureState TotalCapturesBy(bool byRed)
+    {
+        var history = JieqiCaptureReconciliation.CapturesBy(this, byRed);
+        var supplemental = SupplementalCapturesBy(byRed);
+        return new JieqiCaptureState(
+            history.R + supplemental.R, history.N + supplemental.N, history.B + supplemental.B,
+            history.A + supplemental.A, history.C + supplemental.C, history.P + supplemental.P,
+            history.Unknown + supplemental.Unknown);
+    }
+
+    public JieqiCaptureState SupplementalCapturesBy(bool byRed)
+    {
+        int R = 0, N = 0, B = 0, A = 0, C = 0, P = 0;
+        foreach (var (capturingRed, identity, count) in _supplementalCaptures)
+        {
+            if (capturingRed != byRed) continue;
+            switch (identity)
+            {
+                case 'R': R += count; break;
+                case 'N': N += count; break;
+                case 'B': B += count; break;
+                case 'A': A += count; break;
+                case 'C': C += count; break;
+                case 'P': P += count; break;
+            }
+        }
+        return new JieqiCaptureState(R, N, B, A, C, P,
+            _supplementalUnknown.GetValueOrDefault(byRed));
+    }
+
+    /// <summary>Whether a board position is the same board and side to move, ignoring the
+    /// urn (engine probability knowledge) and move counters. Used to match a real board
+    /// against an existing game without letting an incomplete urn veto it.</summary>
+    public static bool SameBoardAndSide(char[,] left, bool leftRed, char[,] right, bool rightRed)
+    {
+        if (leftRed != rightRed) return false;
+        if (left.GetLength(0) != right.GetLength(0) || left.GetLength(1) != right.GetLength(1)) return false;
+        for (var rank = 0; rank < left.GetLength(0); rank++)
+        for (var file = 0; file < left.GetLength(1); file++)
+            if (left[rank, file] != right[rank, file]) return false;
+        return true;
     }
 
     public bool Undo()
@@ -701,7 +933,7 @@ public sealed class JieqiGame
                 // Jieqi: an elephant keeps its two-point diagonal and its blocked eye, but
                 // not the river. A face-down piece moves by its start square's role, so it
                 // can turn up outside its own half and must be able to play on from there;
-                // the ordinary "an elephant stays on its own side" rule does not apply.
+                // the classic-xiangqi "an elephant stays on its own side" rule does not apply.
                 foreach (var (df, dr) in Diagonal)
                 {
                     var nf = f + 2 * df; var nr = r + 2 * dr;

@@ -1,3 +1,6 @@
+> **历史工具**：本目录复现的是早期 `jieqi17_v2` 揭棋模型的网页实测（`docs/jieqi-v2-web-evaluation.md`），
+> 该模型与脚本中的路径不属于当前代码。当前应用使用 Web16 模型，见 `docs/recognition.md`。
+
 # Web evaluation tooling for the jieqi v2 model
 
 Reproduces the measurement in `docs/jieqi-v2-web-evaluation.md`.

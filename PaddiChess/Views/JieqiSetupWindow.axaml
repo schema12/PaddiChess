@@ -4,8 +4,7 @@
         Title="揭棋识别与摆棋 · 左侧原图 / 右侧棋盘" Width="1160" Height="880" MinWidth="860" MinHeight="700"
         RequestedThemeVariant="Light" WindowStartupLocation="CenterOwner" Background="#F5F7FB"
         FontFamily="Microsoft YaHei, PingFang SC, Noto Sans SC">
-  <!-- Layout copied from ExternalPositionEditorWindow (the ordinary-chess review UI):
-       status / tool row / original image + board / piece palette / actions. The piece
+  <!-- Jieqi review layout: status / tool row / original image + board / piece palette / actions. The piece
        palette is the same PiecePaletteView (red row incl. 帥 K, black row incl. 將 k);
        one unified dark button is added, and the empty tool is replaced by double-click. -->
   <!-- Three-band layout: only the middle region scrolls; the status/options header and the

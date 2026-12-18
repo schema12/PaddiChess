@@ -1,4 +1,5 @@
 # 揭棋模式自动接管 — 交付报告
+> **历史记录**：本文是当时的过程/验收记录，其中提到的旧模型、旧引擎、旧 UI 流程或旧测试数据只对应写作时的版本，不代表当前揭棋专用代码。当前以 [README](../README.md) 与 [揭棋接管文档](jieqi-takeover.md) 为准。
 
 分支:`feature/jieqi-external-takeover`(fork:schema12/PaddiChess,保留与上游 PaddiSoft/PaddiChess 的 fork 关系)
 基线:upstream/main · 分支提交数:29 · 最终提交:`904bc2c`

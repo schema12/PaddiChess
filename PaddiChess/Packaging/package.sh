@@ -18,8 +18,6 @@ if [[ "$(uname -s)" == "Darwin" ]] &&
 fi
 
 mkdir -p "$DIST"
-chmod +x "$ROOT/Pikafish.2026-09-25/Pikafish-MacOS-universal"
-chmod +x "$ROOT/Pikafish.2026-09-25/Pikafish-Linux-x86-64-universal"
 
 package_mac() (
   local rid="$1"
@@ -59,7 +57,6 @@ pathlib.Path(destination).write_bytes(plistlib.dumps(metadata, sort_keys=False))
 PY
   cp "$PACKAGING/Paddi.icns" "$app/Contents/Resources/Paddi.icns"
   codesign --force --identifier com.paddi.xiangqi.bridge --sign "$SIGNING_IDENTITY" "$app/Contents/MacOS/Native/PaddiBridge"
-  codesign --force --identifier com.paddi.xiangqi.rules --sign "$SIGNING_IDENTITY" "$app/Contents/MacOS/Native/PaddiRules"
   codesign --force --deep --identifier com.paddi.xiangqi --sign "$SIGNING_IDENTITY" "$app"
   codesign --verify --deep --strict "$app"
   ditto -c -k --sequesterRsrc --keepParent "$app" "$staging/$archive"
@@ -83,9 +80,7 @@ package_windows() (
   dotnet publish "$PROJECT" -p:RestoreLockedMode=true -c Release -r win-x64 --self-contained true -o "$bundle"
   # Asset selection is a project responsibility, including plain dotnet publish.
   # Do not mask a broken cross-publish by silently deleting foreign binaries.
-  if [[ -f "$bundle/Engine/Pikafish-MacOS-universal" ||
-        -f "$bundle/Engine/Pikafish-Linux-x86-64-universal" ||
-        -f "$bundle/Native/PaddiBridge" ]]; then
+  if [[ -f "$bundle/Native/PaddiBridge" ]]; then
     echo "Windows 发布目录包含其他平台的程序，请检查项目的 RID 资源配置。" >&2
     return 1
   fi
@@ -119,7 +114,6 @@ PY
 package_linux() {
   dotnet publish "$PROJECT" -p:RestoreLockedMode=true -c Release -r linux-x64 --self-contained true -o "$DIST/Paddi象棋-Linux-x64"
   chmod +x "$DIST/Paddi象棋-Linux-x64/Paddi象棋"
-  chmod +x "$DIST/Paddi象棋-Linux-x64/Engine/Pikafish-Linux-x86-64-universal"
   tar -C "$DIST" -czf "$DIST/Paddi象棋-Linux-x64.tar.gz" Paddi象棋-Linux-x64
 }
 

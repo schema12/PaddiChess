@@ -129,7 +129,6 @@ public partial class JieqiTakeoverView : UserControl
                 _board.LoadFen(state.CurrentFen);
             }
             Board.JieqiGame = _board;
-            Board.Game = null;
             Board.SetupBoard = null;
         }
         else
@@ -364,7 +363,7 @@ public partial class JieqiTakeoverView : UserControl
         // The two selectors are also the connect parameters: before a session exists they
         // say which side this takeover will control and who moves first. They used to be
         // disabled until a session existed, so a choice made on this page before connecting
-        // could not be expressed at all, and the session silently took the review window's
+        // could not be expressed at all, and the session silently took the calibration's
         // default. They stay usable while no move is being played.
         SideBox.IsEnabled = _model.CanCorrectTurn || !connected;
         TurnBox.IsEnabled = _model.CanCorrectTurn || !connected;
@@ -421,7 +420,6 @@ public partial class JieqiTakeoverView : UserControl
     }
 
     private void Connect_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Connect);
-    private void BackToOrdinary_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.SwitchToOrdinary);
 
     private void RefreshWindows_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RefreshWindows);
 
@@ -458,6 +456,8 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Pause_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.PauseAndCalibrate);
 
+    private void Resume_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ResumeTakeover);
+
     private void ApplyCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ApplyCalibration);
 
     private void CancelCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.CancelCalibration);
@@ -492,6 +492,15 @@ public partial class JieqiTakeoverView : UserControl
     /// <summary>True while the board is showing an editable draft, not a live session.</summary>
     public bool IsCalibrating => _calibrating;
 
+    /// <summary>The capture chips currently in the editor draft (board edits ignored), so a
+    /// resume without applying the board draft can still send supplemental capture knowledge
+    /// to the engine without relocating or resetting the session.</summary>
+    public (JieqiCaptureState Red, JieqiCaptureState Black)? CalibrationCaptures()
+    {
+        if (!_calibrating) return null;
+        return (Editor.RedCaptures, Editor.BlackCaptures);
+    }
+
     /// <summary>The draft FEN, pool and captures the host must apply.</summary>
     public (string Fen, JieqiCaptureState Red, JieqiCaptureState Black)? CalibrationResult()
     {
@@ -504,15 +513,23 @@ public partial class JieqiTakeoverView : UserControl
     private void RefreshCalibrationState()
     {
         var busy = _calibrating;
-        // Calibration is a distinct layout: hide the normal control rows entirely instead
-        // of showing their buttons disabled next to the two calibration actions.
+        // Calibration is a distinct layout, but the pause/resume controls stay reachable:
+        // the player has the highest priority to stop or resume takeover at any stage,
+        // including while a draft editor is open. Internal busy flags must never grey out
+        // pause/resume — only the absence of a live session should.
         CalibrationWorkspace.IsVisible = busy;
         NormalWorkspace.IsVisible = !busy;
-        ModeRow.IsVisible = TargetRow.IsVisible = SideRow.IsVisible = !busy;
         CalibrationTurnText.Text = $"{(CurrentState.ControllerRed ? "接管红方" : "接管黑方")} · " +
             $"{(CurrentState.RedToMove ? "红方走棋" : "黑方走棋")}";
+        var canPause = IsBound && _model.CanEnterCalibration;
+        // Resume belongs to a PAUSED session (user pause or a verification pause), not to
+        // a freshly connected session that has simply not started yet. NeedsAttention is
+        // the projection's paused-state flag; a calibration draft does not clear it.
+        var canResume = IsBound && _model.IsConnected && _model.NeedsAttention;
         StartButton.IsEnabled = !busy && _model.CanStart;
-        PauseButton.IsEnabled = !busy && IsBound && _model.CanEnterCalibration;
+        PauseButton.IsEnabled = canPause;
+        ResumeButton.IsEnabled = canResume;
+        ResumeInCalibrationButton.IsEnabled = canResume;
         StopButton.IsEnabled = !busy && _model.CanStop;
         // "重新识别" only makes sense against a live, bound session. An unbound page must
         // not offer a button that then reports "尚未连接" when clicked.
@@ -543,7 +560,7 @@ public partial class JieqiTakeoverView : UserControl
     public bool SelectedTurnRed => TurnBox.SelectedIndex != 1;
 
     /// <summary>Puts both selectors where a caller says, without raising commands: the
-    /// review window's answer is the starting point, and the page may then be corrected.</summary>
+    /// calibration's answer is the starting point, and the page may then be corrected.</summary>
     public void ShowSelection(bool controllerRed, bool turnRed)
     {
         var wasBound = IsBound;
@@ -576,7 +593,6 @@ public partial class JieqiTakeoverView : UserControl
 /// <summary>Commands the page can ask its owner to perform; the page never acts itself.</summary>
 public enum JieqiViewCommand
 {
-    SwitchToOrdinary,
     Connect,
     RefreshWindows,
     Start,
@@ -587,6 +603,7 @@ public enum JieqiViewCommand
     TurnRed,
     TurnBlack,
     PauseAndCalibrate,
+    ResumeTakeover,
     ApplyCalibration,
     CancelCalibration,
     RetryRecognition,

@@ -20,7 +20,7 @@ public class RecognitionPreprocessingTests
         var grid = nearBorder ? new BoardCalibration(1.7, 2.3, 589.2, 643.1, flipped)
             : new BoardCalibration(43.3, 39.8, 542.6, 590.2, flipped);
         var expected = ReferencePreprocess(pixels, grid, default);
-        var actual = LocalBoardClassifier.Preprocess(pixels, grid, default);
+        var actual = BoardPreprocess.Preprocess(pixels, grid, default);
         Assert.Equal(expected.Length, actual.Length);
         Assert.True(expected.AsSpan().SequenceEqual(actual), "Preprocessing changed the model input");
     }

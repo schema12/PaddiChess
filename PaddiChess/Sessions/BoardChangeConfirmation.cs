@@ -13,9 +13,7 @@ public enum BoardChangeState { NoChange, Pending, Confirmed }
 public sealed record BoardChange(BoardChangeState State, BoardMatch Match, bool Settled);
 
 /// <summary>
-/// The game-independent half of reconciling screenshots with a confirmed position. These
-/// are the gates the ordinary <see cref="ExternalSynchronizationSession"/> applies, factored
-/// out so a variant with other pieces and rules reuses them instead of restating them:
+/// The game-independent half of reconciling screenshots with a confirmed position:
 /// a frame only states something once its pixels stopped changing, a candidate move has to
 /// be seen in two settled observations, and everything else is an explicit pending state.
 /// The game-specific half — legal successors, identity reads — is one delegate.

@@ -43,8 +43,8 @@ public sealed class PositionEditorState
     /// <summary>Start a new custom layout while retaining both kings and their positions.</summary>
     public void ClearKeepingKings()
     {
-        var red = XiangqiGame.FindKing(Board, true);
-        var black = XiangqiGame.FindKing(Board, false);
+        var red = JieqiGame.FindKing(Board, true);
+        var black = JieqiGame.FindKing(Board, false);
         var reversed = red is { } r && PositionSetup.CanOccupySquare('k', r) ||
             black is { } b && PositionSetup.CanOccupySquare('K', b);
         var redSquare = red ?? new Square(4, reversed ? 0 : 9);

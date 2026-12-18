@@ -40,8 +40,8 @@ public sealed class JieqiFrameStability
         if (_previous is null)
         {
             _previous = observation;
-            // A first sample says nothing about stability. Most ordinary moves have no
-            // animation at all, so the very next agreeing frame settles immediately.
+            // A first sample says nothing about stability. Moves with no animation settle
+            // on the very next agreeing frame.
             return false;
         }
         var (same, detail) = Compare(_previous, observation);

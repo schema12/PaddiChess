@@ -27,7 +27,7 @@ public class RawCaptureTests
     [InlineData(true, 64)]
     public async Task RawBgraPreservesColourOrientationAndLiftedSamplesWithoutEncoding(bool flipped, int padding)
     {
-        var png = ExternalBoardTests.Render(new XiangqiGame(), flipped);
+        var png = RenderBoard(flipped);
         var frame = RawFrame(png, new(1, 1, "pixels", 0, 0, 480, 530), padding);
         var geometry = new BoardCalibration(40, 40, 440, 490, flipped);
         var reader = new ExternalObservationReader(geometry);
@@ -42,6 +42,12 @@ public class RawCaptureTests
         Assert.True(frame.PngEncoded);
         Assert.All(Enumerable.Range(0, 90), i => Assert.Equal(encoded.Cells[i], roundTrip.Cells[i]));
         Assert.Null((frame with { Png = png }).Pixels); // Replacing a picture must invalidate the old raw payload.
+    }
+
+    private static byte[] RenderBoard(bool flipped)
+    {
+        var game = new JieqiGame();
+        return JieqiTakeoverRendering.Render(game.Board, new BoardCalibration(40, 40, 440, 490, flipped));
     }
 
     private static byte[] Header(int bytes, int width = 2) => Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new

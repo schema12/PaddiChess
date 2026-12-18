@@ -9,8 +9,8 @@ namespace PaddiXiangqi.Tests;
 /// board screenshots). It runs the recognisers exactly as the takeover loop does (same
 /// locator, same geometry, same preprocessing) and records, for the cells the Web16 model
 /// is not sure about, the independent second opinions the original client already ships:
-/// the per-cell glyph OCR (<see cref="LocalGlyphOcr"/>) and the whole-board ordinary
-/// classifier (<see cref="LocalBoardClassifier"/>). It answers from real pixels whether a
+/// the per-cell glyph OCR (<see cref="LocalGlyphOcr"/>) and the whole-board Web16
+/// classifier. It answers from real pixels whether a
 /// settled board's arrived piece — which the target game keeps ringed until the next
 /// move — can be identified without guessing.
 /// File names may carry the move in standard notation, e.g. "settled_2302_h8xh1_knight.png".

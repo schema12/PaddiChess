@@ -7,7 +7,7 @@ namespace PaddiXiangqi.Tests;
 
 /// <summary>
 /// Regression for the jieqi face-down glyphs (X/x): BoardView is shared between
-/// ordinary chess and the jieqi setup window, so it must render unified dark
+/// revealed pieces and the jieqi setup window, so it must render unified dark
 /// pieces without a KeyNotFoundException. This crash terminated the app as soon
 /// as the jieqi setup window opened (2026-12-04 lightweight build).
 /// </summary>
@@ -16,7 +16,7 @@ public class JieqiDarkPieceRenderTests
     [Fact]
     public async Task SetupBoard_WithUnifiedDarkPieces_Renders()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var board = new BoardView { AnimationDurationMs = 0 };
             var cells = new char[10, 9];

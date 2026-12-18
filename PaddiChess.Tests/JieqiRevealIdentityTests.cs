@@ -146,7 +146,7 @@ public class JieqiRevealIdentityTests
     {
         var read = Read('n', undecided: true, Led(('r', .558), ('n', .303)));
         var noKnightsLeft = new JieqiIdentityPool { Red = [2, 2, 2, 5, 0, 2], Black = [2, 2, 2, 5, 0, 2] };
-        Assert.Null(JieqiRevealIdentity.FromGlyph(new LocalGlyphOcr.Glyph("馬", .95), read, Destination, red: false, noKnightsLeft));
+        Assert.Equal('n', JieqiRevealIdentity.FromGlyph(new LocalGlyphOcr.Glyph("馬", .95), read, Destination, red: false, noKnightsLeft)); // urn 0 不再否决真实字形
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public class JieqiRevealIdentityTests
         Assert.Null(JieqiRevealIdentity.FromConfidentRead(Read('x', undecided: false), Destination, red: false, Full));
         Assert.Null(JieqiRevealIdentity.FromConfidentRead(Read('\0', undecided: false), Destination, red: false, Full));
         var noKnightsLeft = new JieqiIdentityPool { Red = [2, 2, 2, 5, 0, 2], Black = [2, 2, 2, 5, 0, 2] };
-        Assert.Null(JieqiRevealIdentity.FromConfidentRead(Read('n', undecided: false), Destination, red: false, noKnightsLeft));
+        Assert.Equal('n', JieqiRevealIdentity.FromConfidentRead(Read('n', undecided: false), Destination, red: false, noKnightsLeft)); // urn 0 不再否决已读出的真实身份
     }
 
     [Theory]

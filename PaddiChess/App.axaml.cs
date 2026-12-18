@@ -6,8 +6,6 @@ namespace PaddiXiangqi;
 
 public partial class App : Application
 {
-    private Views.AboutWindow? _aboutWindow;
-
     /// <summary>
     /// Avalonia app builder. Kept on <see cref="App"/> (the type previewers and
     /// designers look for) so the XAML previewer can locate the entry point.
@@ -34,13 +32,4 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private async void OnAboutClick(object? sender, EventArgs e)
-    {
-        if (_aboutWindow is { } existing) { existing.Activate(); return; }
-        var about = _aboutWindow = new Views.AboutWindow();
-        about.Closed += (_, _) => _aboutWindow = null;
-        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } owner })
-            await about.ShowDialog(owner);
-        else about.Show();
-    }
 }

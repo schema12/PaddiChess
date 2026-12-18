@@ -5,6 +5,38 @@ using PaddiXiangqi.Core;
 
 namespace PaddiXiangqi.Engine;
 
+public sealed record EngineSettings(int Level, int Threads, int HashMb, int ThinkSeconds, int MaxDepth)
+{
+    public const int MaxHashMb = 16_384;
+    public bool UseDepthLimit { get; init; } = true;
+    public int? MultiPvOverride { get; init; }
+    public int? MoveTimeOverrideMs { get; init; }
+    public int MultiPv => MultiPvOverride ?? (Level switch { <= 2 => 8, <= 5 => 5, <= 8 => 3, <= 11 => 2, _ => 1 });
+    public int MoveTimeMs => MoveTimeOverrideMs is int milliseconds ? Math.Clamp(milliseconds, 100, 120_000) : Level switch
+    {
+        <= 2 => 220 + Level * 100,
+        <= 5 => 520 + (Level - 3) * 180,
+        <= 8 => 900 + (Level - 6) * 250,
+        <= 11 => 1600 + (Level - 9) * 350,
+        <= 15 => 2600 + (Level - 12) * 500,
+        <= 19 => 4800 + (Level - 16) * 850,
+        _ => Math.Clamp(ThinkSeconds, 1, 120) * 1000
+    };
+    public int Depth => Level == 20 ? Math.Clamp(MaxDepth, 1, 255) : Math.Max(4, Level + 3);
+    public int? SearchDepthLimit => Level == 20 && !UseDepthLimit ? null : Depth;
+    public string SearchLimits => $"movetime {MoveTimeMs}" +
+        (SearchDepthLimit is int depth ? $" depth {depth}" : "");
+}
+
+public sealed record EngineInfo(int Depth, int MultiPv, int? Centipawns, int? Mate, long Nodes, string Pv,
+    int? Wins = null, int? Draws = null, int? Losses = null, long? Nps = null)
+{
+    public string ScoreText => Mate is int mate ? $"杀 {Math.Abs(mate)}" : Centipawns is int cp ? $"{cp:+0;-0;0} 分" : "—";
+    public string FirstMove => Pv.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+}
+
+public sealed record SearchResult(string BestMove, IReadOnlyList<EngineInfo> Candidates);
+
 /// <summary>Search surface of the jieqi engine, abstracted for testing.</summary>
 public interface IJieqiEngine
 {
@@ -14,10 +46,8 @@ public interface IJieqiEngine
 }
 
 /// <summary>
-/// UCI client for the bundled AB-JChess jieqi engine. Process lifecycle mirrors
-/// PikafishClient (serial gate, lazy restart, abandon-on-failure) but keeps a separate
-/// implementation so the normal-xiangqi path can never be affected by jieqi changes.
-/// Positions are always sent as jieqi FEN (board, side, identity pool, counters) plus a
+/// UCI client for the bundled AB-JChess jieqi engine. It keeps a serial gate, lazy
+/// restart and abandon-on-failure lifecycle. Positions are always sent as jieqi FEN (board, side, identity pool, counters) plus a
 /// replay of confirmed move tokens; a face-down mover's token carries its revealed
 /// identity and, when observed, the captured dark piece's identity.
 /// </summary>
@@ -52,7 +82,7 @@ public sealed partial class JieqiEngineClient : IJieqiEngine, IAsyncDisposable
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && RuntimeInformation.ProcessArchitecture == Architecture.X64)
             return Path.Combine(AppContext.BaseDirectory, "Engine", "AB-JChess", "abjchess-windows-x86-64.exe");
-        throw new PlatformNotSupportedException("当前系统没有附带的揭棋引擎，请在设置中指定 AB-JChess 兼容引擎程序。");
+        throw new PlatformNotSupportedException("当前平台没有可用的内置揭棋引擎；随包 AB-JChess 仅支持 Windows x64。");
     }
 
     public static string BundledEvalPath() =>
@@ -89,7 +119,7 @@ public sealed partial class JieqiEngineClient : IJieqiEngine, IAsyncDisposable
                 {
                     throw new IOException("揭棋引擎在搜索期间退出。");
                 }
-                if (line.StartsWith("info ", StringComparison.Ordinal) && PikafishClient.TryParseInfo(line, out var info))
+                if (line.StartsWith("info ", StringComparison.Ordinal) && TryParseInfo(line, out var info))
                 {
                     if (!candidates.TryGetValue(info.MultiPv, out var prior) || info.Depth >= prior.Depth)
                         candidates[info.MultiPv] = info;
@@ -244,8 +274,46 @@ public sealed partial class JieqiEngineClient : IJieqiEngine, IAsyncDisposable
         {
             if (!_options.TryGetValue(name, out var rule))
                 throw new NotSupportedException($"揭棋引擎没有声明规则参数 {name}，请重新检测引擎并保存配置。");
-            Send($"setoption name {rule.Name} value {rule.ValidateRuleValue(value)}");
+            Send($"setoption name {rule.Name} value {rule.ValidateValue(value)}");
         }
+    }
+
+    private static bool TryParseInfo(string line, out EngineInfo info)
+    {
+        info = new EngineInfo(0, 1, null, null, 0, "");
+        var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        int depth = 0, multiPv = 1;
+        int? cp = null, mate = null, wins = null, draws = null, losses = null;
+        long nodes = 0;
+        long? nps = null;
+        string pv = "";
+        for (var i = 1; i < words.Length - 1; i++)
+        {
+            switch (words[i])
+            {
+                case "depth": int.TryParse(words[++i], out depth); break;
+                case "multipv": int.TryParse(words[++i], out multiPv); break;
+                case "nodes": long.TryParse(words[++i], out nodes); break;
+                case "nps":
+                    if (long.TryParse(words[++i], out var parsedNps)) nps = parsedNps;
+                    break;
+                case "score" when i + 2 < words.Length:
+                    if (words[i + 1] == "cp" && int.TryParse(words[i + 2], out var score)) cp = score;
+                    if (words[i + 1] == "mate" && int.TryParse(words[i + 2], out var mateScore)) mate = mateScore;
+                    i += 2;
+                    break;
+                case "wdl" when i + 3 < words.Length:
+                    if (int.TryParse(words[i + 1], out var w) && int.TryParse(words[i + 2], out var d)
+                        && int.TryParse(words[i + 3], out var l))
+                    { wins = w; draws = d; losses = l; }
+                    i += 3;
+                    break;
+                case "pv": pv = string.Join(' ', words[(i + 1)..]); i = words.Length; break;
+            }
+        }
+        if (depth <= 0 || pv.Length == 0) return false;
+        info = new EngineInfo(depth, multiPv, cp, mate, nodes, pv, wins, draws, losses, nps);
+        return true;
     }
 
     /// <summary>

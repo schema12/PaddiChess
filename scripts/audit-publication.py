@@ -29,7 +29,6 @@ PATTERNS = {
     "url_embedded_credentials": re.compile(rb"https?://[^\s/'\"<>:@]+:[^\s/'\"<>@]+@[^\s/'\"<>]+"),
     "absolute_user_path": re.compile(rb"(?:/Users/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\)"),
     "personal_signing_default": re.compile(rb"PADDI_SIGN_IDENTITY:-[A-Za-z0-9][^}\r\n]+"),
-    "embedded_api_endpoint_default": re.compile(rb"LlmBaseUrl\s*\{[^\r\n}]*}\s*=\s*[\"']https?://[^\"']+"),
 }
 
 
@@ -71,12 +70,6 @@ def scan(name: str, size: int, read, release: bool, findings: list[dict[str, str
         report("private_configuration_or_signing_file")
     if not release and size > MAX_SOURCE_BYTES:
         report("exceeds_github_source_file_limit")
-    # Reviewed numeric-only export, without task records or memo text. A changed
-    # archive must be reviewed again; do not exempt arbitrary compressed files.
-    if Path(name).name == "guagudao-20261118.xqb.gz":
-        if hashlib.sha256(read()).hexdigest() != "65f5473a7c0cf67a136fcbcb7ba1736abd5dc35924ec371e92d38a252807819a":
-            report("opening_book_requires_data_review")
-        return False
     if Path(name).suffix.lower() in OPAQUE_SUFFIXES:
         return False
     if size > MAX_SCAN_BYTES:

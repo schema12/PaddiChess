@@ -6,16 +6,16 @@ namespace PaddiXiangqi.External;
 
 /// <summary>
 /// Jieqi cell classifier backed by the PC/web-only 16-class model
-/// (<c>jieqi_web16_stage2.onnx</c>). It is deliberately independent of the ordinary
-/// xiangqi classifier and of the phone-side 17-class jieqi classifier: separate model
-/// file, separate hash, separate output decoding, and a separate opt-in preference.
+/// (<c>jieqi_web16_stage2.onnx</c>). This is the only board model the application uses:
+/// its file, hash and output decoding are fixed here and there is no model preference.
+/// The ONNX is a local runtime asset, not bundled with the repository or installer.
 ///
 /// The model emits 16 raw logits per cell over ". x K A B N R C P k a b n r c p".
 /// Index 1 is a <em>unified</em> face-down class; its red/black side is not a visual
 /// decision. <see cref="JieqiBoardClassifier.MapWeb16"/> resolves the side with
 /// <see cref="JieqiGame.DarkRole"/> and rejects ambiguous cases for human correction.
 ///
-/// Preprocessing is reused unchanged from <see cref="LocalBoardClassifier.Preprocess"/>:
+/// Preprocessing is reused unchanged from <see cref="BoardPreprocess.Preprocess"/>:
 /// the training tensors were generated with that exact C# routine. This class never
 /// invents a second preprocessing path, and it only ever runs batch=1.
 /// </summary>
@@ -44,10 +44,9 @@ public static class JieqiBoardClassifierWeb16
         using (var file = File.OpenRead(path))
             if (!Convert.ToHexString(SHA256.HashData(file)).Equals(ModelSha256, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("电脑版揭棋模型校验失败，请重新安装完整客户端。");
-        // Web16 Stage2 is validated on CPU only. The background accelerator swap
-        // used by the ordinary model produced silently wrong output here (same bytes,
-        // same geometry: first call correct, later calls all-low-confidence), so this
-        // model is pinned to CPU for the whole process.
+        // Web16 Stage2 is validated on CPU only: a hardware execution provider produced
+        // silently wrong output here (same bytes, same geometry: first call correct,
+        // later calls all-low-confidence), so this model is pinned to CPU.
         return InferenceModel.OpenCpu("电脑版揭棋模型", path, [1, 3, 315, 280]);
     });
 
@@ -125,7 +124,7 @@ public static class JieqiBoardClassifierWeb16
         pixels.Validate();
         geometry.Validate(pixels.Width, pixels.Height);
         // The EXACT same preprocessing the training tensors were built with.
-        var input = LocalBoardClassifier.Preprocess(pixels, geometry, ct);
+        var input = BoardPreprocess.Preprocess(pixels, geometry, ct);
         var model = Instance.Value;
         ct.ThrowIfCancellationRequested();
         return model.Run(new DenseTensor<float>(input, [1, 3, 315, 280]), output =>

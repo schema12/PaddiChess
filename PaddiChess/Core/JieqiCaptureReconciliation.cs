@@ -52,4 +52,15 @@ public static class JieqiCaptureReconciliation
         }
         return pool;
     }
+
+    /// <summary>Rebuilds the pool AND records the itemised urn arithmetic so an over-deduction
+    /// (known captures exceeding what the board leaves) is reported instead of silently
+    /// truncated to zero.</summary>
+    public static (JieqiIdentityPool Pool, JieqiUrnAudit Red, JieqiUrnAudit Black) ComputePoolAudited(
+        char[,] board, JieqiCaptureState redCaptures, JieqiCaptureState blackCaptures)
+    {
+        var pool = ComputePool(board, redCaptures, blackCaptures);
+        var (red, black) = JieqiUrnDiagnostics.Audit(board, redCaptures, blackCaptures);
+        return (pool, red, black);
+    }
 }

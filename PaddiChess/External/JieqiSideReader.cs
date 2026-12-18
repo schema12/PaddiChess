@@ -30,8 +30,8 @@ public sealed record SideEvidence(PieceSide Side, double Confidence, string Evid
 /// <summary>
 /// Reads colour, and only colour, from a cell's pixels.
 /// <para>
-/// Two independent measurements are combined, both already used by the ordinary board
-/// reader and both validated against the 20261214 field screenshots (20 face-up pieces,
+/// Two independent measurements are combined and both validated against the 20261214 field
+/// screenshots (20 face-up pieces,
 /// 1 disagreement — and that one is a genuine history-vs-screen conflict, not a read error):
 /// </para>
 /// <list type="number">

@@ -15,7 +15,6 @@ concurrency:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
-  ZIG_VERSION: '0.13.0'
 
 jobs:
   # Fast, deterministic rule/state/view-model tests. No Avalonia window, no ONNX,
@@ -30,23 +29,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Cache Zig toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/zig
-          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
-      - name: Install pinned native compiler (Zig)
-        shell: pwsh
-        run: |
-          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
-          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
-            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
-          } else {
-            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
-            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
-            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
-          }
-          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Restore locked dependencies
         shell: pwsh
         run: |
@@ -67,31 +49,10 @@ jobs:
             'JieqiInputPlumbingTests',
             'JieqiHistoryStoreTests',
             'JieqiSampleStoreTests',
-            'XiangqiTests',
-            'BoardVocabularyTests',
+            'JieqiFrameStabilityTests',
+            'JieqiDiagnosticsTests',
             'PositionEditorStateTests',
-            'PositionSetupOrientationTests',
-            'CustomSetupOrientationTests',
-            'PieceLetteringTests',
-            'GameRecordInsightTests',
-            'GameRecordValidationTests',
-            'OpeningBookFormatTests',
-            'OpeningBookTests',
-            'PreferencesResilienceTests',
-            'AppDataMigrationTests',
-            'SessionArchitectureTests',
-            'ExternalTurnInferenceTests',
-            'ExternalCaptureGeometryTests',
-            'ExternalClickSequenceTests',
-            'ExternalObservationReaderTests',
-            'ControllerRepetitionClientTests',
-            'ExternalInputVerificationTests',
-            'ExternalGameCompletionTests',
-            'ExternalMissedMoveTests',
-            'ExternalHistoryStoreTests',
-            'ExternalBoardTests',
-            'AnimatedMoveConfirmationTests',
-            'TrackerLatencyTests'
+            'AppDataMigrationTests'
           )
           $filter = ($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
           dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore `
@@ -124,23 +85,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Cache Zig toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/zig
-          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
-      - name: Install pinned native compiler (Zig)
-        shell: pwsh
-        run: |
-          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
-          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
-            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
-          } else {
-            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
-            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
-            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
-          }
-          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Restore locked dependencies
         shell: pwsh
         run: |
@@ -151,48 +95,18 @@ jobs:
         env:
           DOTNET_DbgMiniDumpName: '${{ runner.temp }}\crash-%p.dmp'
         run: |
-          # ExternalSessionTests is a partial class: its BoardPlayback, blocked-input,
-          # editor and standard-opening files all share this type name.
           $classes = @(
-            'ExternalSessionTests',
-            'ExternalPreflightTests',
-            'ExternalRoundLifecycleTests',
-            'ExternalWorkflowTests',
-            'ExternalInputErrorTests',
-            'ExternalPulsingSessionTests',
-            'ExternalAnimationSessionTests',
-            'ExternalAdjudicationSessionTests',
-            'ExternalHistorySessionTests',
-            'ExternalCaptureSessionTests',
-            'ExternalCaptureSetupTests',
-            'ExternalCaptureHeartbeatTests',
-            'ExternalTurnEvidenceTests',
-            'ExternalAutoSideTurnTests',
-            'ExternalAutoSideUiTests',
-            'ExternalAppearanceRecoveryTests',
-            'ExternalLiveSearchTests',
-            'ExternalLatencyTests',
-            'ExternalStartupLatencyTests',
-            'ExternalRecognitionTests',
-            'RecognitionRefreshTests',
-            'ExternalHistoryWindowTests',
-            'ExternalWorkspaceLayoutTests',
-            'FlatWorkspaceLayoutTests',
-            'ExternalTurnLayoutTests',
-            'PositionEditorInteractionTests',
-            'OpeningBookUiTests',
-            'WindowLifetimeTests',
-            'EnginePhaseUiTests',
-            'BundledEngineRuleUiTests',
-            'ControlThemeTests',
-            'EnginePluginTests',
-            'BundledEngineUpgradeTests',
+            'JieqiContinuousTakeoverTests',
+            'JieqiTargetedDefectTests',
+            'JieqiTakeoverViewTests',
+            'JieqiSetupPreviewTests',
+            'JieqiPauseNoticeTests',
+            'JieqiDiagnosticCoordinateTests',
+            'JieqiDisplayAndCandidateTests',
+            'JieqiManualConfirmationTests',
             'JieqiDarkPieceRenderTests',
             'JieqiSessionLoopTests',
-            'WindowsCaptureIntegrationTests',
-            'X11DesktopTests',
-            'MacInputPreparationTests',
-            'VerificationStallTests',
+            'MainWindowJieqiModeTests',
             'JieqiFixtureRecognitionTests'
           )
           $filter = ($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
@@ -227,29 +141,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Cache Zig toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/zig
-          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
-      - name: Install pinned native compiler (Zig)
-        shell: pwsh
-        run: |
-          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
-          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
-            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
-          } else {
-            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
-            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
-            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
-          }
-          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Verify Windows runtime and real recognition samples
         shell: pwsh
         run: |
           dotnet restore PaddiChess.Tests/PaddiChess.Tests.csproj -p:RuntimeIdentifier=win-x64 --locked-mode
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore --filter "FullyQualifiedName~InferenceRuntimeTests|FullyQualifiedName~InferenceModelTests|FullyQualifiedName~BoardClassifierTests|FullyQualifiedName~VerificationStallTests|FullyQualifiedName~MarkerRecognitionTests|FullyQualifiedName~BorderVerificationTests|FullyQualifiedName~OcrResumeTests" --logger "trx;LogFileName=windows-recognition.trx" --results-directory artifacts/verification/windows
+          dotnet test PaddiChess.Tests/PaddiChess.Tests.csproj -c Release -r win-x64 --no-restore --filter "FullyQualifiedName~InferenceModelTests|FullyQualifiedName~OcrResumeTests|FullyQualifiedName~RecognitionPreprocessingTests" --logger "trx;LogFileName=windows-recognition.trx" --results-directory artifacts/verification/windows
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -276,23 +173,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Cache Zig toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/zig
-          key: ${{ runner.os }}-zig-${{ env.ZIG_VERSION }}
-      - name: Install pinned native compiler (Zig)
-        shell: pwsh
-        run: |
-          $zigExe = Join-Path $env:RUNNER_TEMP "zig/zig-windows-x86_64-$env:ZIG_VERSION/zig.exe"
-          if (Test-Path -LiteralPath $zigExe -PathType Leaf) {
-            Write-Host "Zig $env:ZIG_VERSION restored from cache: $zigExe"
-          } else {
-            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-windows-x86_64-$env:ZIG_VERSION.zip" -OutFile "$env:RUNNER_TEMP/zig.zip"
-            if ((Get-FileHash "$env:RUNNER_TEMP/zig.zip" -Algorithm SHA256).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') { throw 'Zig checksum mismatch' }
-            Expand-Archive "$env:RUNNER_TEMP/zig.zip" "$env:RUNNER_TEMP/zig"
-          }
-          "$env:RUNNER_TEMP/zig/zig-windows-x86_64-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Verify complete Windows regression
         shell: pwsh
         env:

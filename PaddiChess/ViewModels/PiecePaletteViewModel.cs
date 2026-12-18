@@ -5,7 +5,7 @@ namespace PaddiXiangqi.ViewModels;
 public sealed class PiecePaletteItemViewModel(char piece) : ObservableObject
 {
     public char Piece { get; } = piece;
-    public string Label => (char.IsUpper(Piece) ? "红" : "黑") + XiangqiGame.DisplayBoardPiece(Piece);
+    public string Label => (char.IsUpper(Piece) ? "红" : "黑") + PieceText.DisplayBoardPiece(Piece);
     public int Maximum => PositionSetup.MaximumCount(Piece);
     private int _count;
     private bool _selected;

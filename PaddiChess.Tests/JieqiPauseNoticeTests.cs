@@ -38,7 +38,7 @@ public class JieqiPauseNoticeTests
     [Fact]
     public async Task APausedPageNeverAdvertisesThatTakeoverCanStart()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             foreach (var phase in new[] { JieqiPhase.PausedAmbiguity, JieqiPhase.PausedVerification })
             {
@@ -68,7 +68,7 @@ public class JieqiPauseNoticeTests
     [Fact]
     public async Task APauseWaitingOnADarkPiecePointsAtTheCandidatePanel()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             var (window, page) = Show(Paused(JieqiPhase.PausedAmbiguity,
                 "第6行第7列的棋子身份无法确认。"));
@@ -98,7 +98,7 @@ public class JieqiPauseNoticeTests
     [Fact]
     public async Task AConnectedPageStillShowsTheConnectNotice()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             var (window, page) = Show(JieqiTakeoverViewModel.Fixtures.Connected);
             try
@@ -116,7 +116,7 @@ public class JieqiPauseNoticeTests
     [Fact]
     public async Task APausedPageWithNoRecordedReasonStillNamesAnAction()
     {
-        await ExternalSessionTests.Session.Dispatch(async () =>
+        await JieqiUiSession.Session.Dispatch(async () =>
         {
             var (window, page) = Show(Paused(JieqiPhase.PausedVerification, ""));
             try

@@ -32,7 +32,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task PageRendersEveryFixtureAtBothWindowSizes()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var states = new (string Name, JieqiTakeoverState State)[]
             {
@@ -101,7 +101,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task BoardRendersTheFixtureJieqiPositionWithDarkPieces()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var window = new Window { Width = 1360, Height = 880 };
             var page = new JieqiTakeoverView();
@@ -112,9 +112,8 @@ public class JieqiTakeoverViewTests
                 page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Observing);
                 window.UpdateLayout();
                 var board = page.FindControl<BoardView>("Board")!;
-                // The page binds the board to a real jieqi game, not to the ordinary
+                // The page binds the board to a real jieqi game, not to a fixture
                 // game and not to a setup snapshot.
-                Assert.Null(board.Game);
                 Assert.NotNull(board.JieqiGame);
                 Assert.Null(board.SetupBoard);
                 Assert.Equal(JieqiTakeoverViewModel.Fixtures.Observing.CurrentFen, board.JieqiGame!.CurrentFen());
@@ -135,7 +134,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task IdleStateStillShowsAnUsableConnectRow()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };
@@ -174,7 +173,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task StopButtonWorksInEveryPausedPhaseAndDisablesWhenIdle()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };
@@ -218,7 +217,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task ConnectFeedbackIsVisibleInTheJieqiPage()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };
@@ -243,35 +242,9 @@ public class JieqiTakeoverViewTests
     }
 
     [Fact]
-    public async Task BackToOrdinaryButtonRequestsModeSwitch()
-    {
-        await ExternalSessionTests.Session.Dispatch(() =>
-        {
-            var page = new JieqiTakeoverView();
-            var window = new Window { Width = 1360, Height = 880, Content = page };
-            window.Show();
-            try
-            {
-                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
-                window.UpdateLayout();
-                var back = page.FindControl<Button>("BackToOrdinaryButton")!;
-                Assert.True(back.IsVisible);
-                Assert.True(back.IsEnabled);
-
-                var commands = new List<JieqiViewCommand>();
-                page.CommandRequested += (_, c) => commands.Add(c);
-                back.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                Assert.Contains(JieqiViewCommand.SwitchToOrdinary, commands);
-            }
-            finally { window.Close(); }
-            return true;
-        }, CancellationToken.None);
-    }
-
-    [Fact]
     public async Task WindowChoicesCanBeSetAndSelectedWithoutASession()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };
@@ -306,7 +279,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task ConnectedStateSwapsConnectForRelocate()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };
@@ -329,7 +302,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task FixturesDoNotEnableCommandsWithoutASession()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1200, Height = 700, Content = page };
@@ -364,7 +337,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task PageReflectsStateChangesWithoutRebuildingControls()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };
@@ -393,7 +366,7 @@ public class JieqiTakeoverViewTests
     [Fact]
     public async Task EmptyProjectionLeavesTheBoardUnboundInsteadOfThrowing()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1200, Height = 700, Content = page };
@@ -404,7 +377,6 @@ public class JieqiTakeoverViewTests
                 window.UpdateLayout();
                 var board = page.FindControl<BoardView>("Board")!;
                 Assert.Null(board.JieqiGame);
-                Assert.Null(board.Game);
                 using var frame = window.CaptureRenderedFrame();
                 Assert.NotNull(frame);
             }
@@ -435,7 +407,7 @@ public class JieqiSetupPreviewTests
     [Fact]
     public async Task ReviewWindowRendersFromAFixedReadAndShowsBothPools()
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var window = JieqiSetupPreview.Create(1160, 880);
             window.Show();
@@ -478,7 +450,7 @@ public class JieqiSetupPreviewTests
     [InlineData(1600, 900)]
     public async Task JieqiSetupWindowKeepsActionsVisibleAtWorkstationSizes(int width, int height)
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var window = JieqiSetupPreview.Create(width, height);
             window.Show();
@@ -509,7 +481,7 @@ public class JieqiSetupPreviewTests
     [InlineData(1200, 700)]
     public async Task CalibrationWorkspaceRendersAtBothSizes(int width, int height)
     {
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var window = new Window { Width = width, Height = height };
             var page = new JieqiTakeoverView();
@@ -548,7 +520,7 @@ public class JieqiSetupPreviewTests
         // be disabled until a session existed, so a choice made here before connecting was
         // impossible to express and the session took the review window's default — which is
         // how a takeover ended up waiting for a side that was never going to move.
-        await ExternalSessionTests.Session.Dispatch(() =>
+        await JieqiUiSession.Session.Dispatch(() =>
         {
             var page = new JieqiTakeoverView();
             var window = new Window { Width = 1360, Height = 880, Content = page };

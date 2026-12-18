@@ -109,11 +109,10 @@ public interface IExternalDesktop
 
 public static class ExternalDesktop
 {
-    public static bool Supported => OperatingSystem.IsMacOS() || OperatingSystem.IsWindows() || X11ExternalDesktop.Available;
+    public static bool Supported => OperatingSystem.IsMacOS() || OperatingSystem.IsWindows();
     public static IExternalDesktop Create() => OperatingSystem.IsMacOS() ? new MacExternalDesktop()
         : OperatingSystem.IsWindows() ? new WindowsExternalDesktop()
-        : X11ExternalDesktop.Available ? new X11ExternalDesktop()
-        : throw new PlatformNotSupportedException("Linux 接管需使用 X11 会话并安装 libX11、libXcomposite、libXtst；原生 Wayland 当前不支持。");
+        : throw new PlatformNotSupportedException("外部接管支持 Windows 与 macOS。");
 }
 
 internal sealed class MacExternalDesktop : IExternalDesktop

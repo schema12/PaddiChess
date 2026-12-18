@@ -14,28 +14,7 @@ public static class BoardLocator
         => DetectOrientation(frame.Pixels ?? CapturedPixels.DecodePng(frame.Png), geometry);
 
     public static bool? DetectOrientation(CapturedPixels pixels, BoardCalibration geometry)
-    {
-        var view = BoardObservation.Read(pixels, geometry with { RedAtTop = false });
-        foreach (var skin in BuiltInBoardSkins.All)
-        {
-            var read = skin.RecognizeForOrientation(view);
-            if (read.Error > .13 || read.Uncertain.Count > 4) continue;
-            var game = new XiangqiGame();
-            try { game.LoadFen(read.Fen); } catch (FormatException) { continue; }
-            if (read.Uncertain.Any(s => char.ToUpperInvariant(game.Board[s.Rank, s.File]) == 'K')) continue;
-            var reversed = new char[10, 9];
-            for (int r = 0; r < 10; r++) for (int f = 0; f < 9; f++)
-                reversed[9-r, 8-f] = game.Board[r, f];
-            bool Valid(char[,] board)
-            {
-                try { PositionSetup.Validate(board); return true; }
-                catch (FormatException) { return false; }
-            }
-            var blackOnTop = Valid(game.Board); var redOnTop = Valid(reversed);
-            if (blackOnTop != redOnTop) return redOnTop;
-        }
-        return BoardObservation.DetectRedAtTop(pixels, geometry);
-    }
+        => BoardObservation.DetectRedAtTop(pixels, geometry);
 
     public static BoardCalibration? Locate(byte[] png)
         => Locate(CapturedPixels.DecodePng(png));
@@ -66,24 +45,6 @@ public static class BoardLocator
             GridContinuity(colours, width, height, scale, contrast.Geometry)) ? dark : contrast;
         if (candidate is null) return null;
         var best = candidate.Geometry;
-        var observation = BoardObservation.Read(pixels, best);
-        foreach (var skin in BuiltInBoardSkins.All)
-        {
-            var read = skin.RecognizeForOrientation(observation);
-            // Known artwork may refine sub-cell alignment after geometry has won;
-            // unknown themes use the line-based result without a skin dependency.
-            if (read.Error < .16 && read.Uncertain.Count < 16)
-            {
-                var refined = skin.RefineGeometry(pixels, best);
-                var refinedRead = skin.RecognizeForOrientation(BoardObservation.Read(pixels, refined));
-                // A lower average patch error can still move individual glyphs
-                // off-centre. Keep established cells and a confidently read
-                // position even when another alignment lowers aggregate error.
-                if (refinedRead.Uncertain.Count <= read.Uncertain.Count &&
-                    !(read.Confident && (!refinedRead.Confident || read.Fen != refinedRead.Fen))) best = refined;
-                break;
-            }
-        }
         return best;
     }
 

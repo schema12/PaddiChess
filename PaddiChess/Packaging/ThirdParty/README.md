@@ -37,7 +37,6 @@ Package versions, repository commits and notice hashes: [dependencies.json](depe
 | Microsoft.IO.RecyclableMemoryStream | 3.0.1 | MIT | [RecyclableMemoryStream-LICENSE.txt](NuGet/Microsoft.IO.RecyclableMemoryStream-3.0.1/RecyclableMemoryStream-LICENSE.txt) |
 | Microsoft.ML.OnnxRuntime.Managed | 1.24.4 | LICENSE.txt | [LICENSE.txt](NuGet/Microsoft.ML.OnnxRuntime.Managed-1.24.4/LICENSE.txt), [ThirdPartyNotices.txt](NuGet/Microsoft.ML.OnnxRuntime.Managed-1.24.4/ThirdPartyNotices.txt) |
 | Microsoft.ML.OnnxRuntime | 1.24.4 | LICENSE | [LICENSE](NuGet/Microsoft.ML.OnnxRuntime-1.24.4/LICENSE), [ThirdPartyNotices.txt](NuGet/Microsoft.ML.OnnxRuntime-1.24.4/ThirdPartyNotices.txt) |
-| Microsoft.Windows.AI.MachineLearning | 2.1.74 | license.txt | [ThirdPartyNotices.txt](NuGet/Microsoft.Windows.AI.MachineLearning-2.1.74/ThirdPartyNotices.txt), [license.txt](NuGet/Microsoft.Windows.AI.MachineLearning-2.1.74/license.txt) |
 | SkiaSharp.NativeAssets.Linux | 3.119.4 | MIT | [LICENSE.txt](NuGet/SkiaSharp.NativeAssets.Linux-3.119.4/LICENSE.txt), [THIRD-PARTY-NOTICES.txt](NuGet/SkiaSharp.NativeAssets.Linux-3.119.4/THIRD-PARTY-NOTICES.txt) |
 | SkiaSharp.NativeAssets.WebAssembly | 3.119.4 | MIT | [LICENSE.txt](NuGet/SkiaSharp.NativeAssets.WebAssembly-3.119.4/LICENSE.txt), [THIRD-PARTY-NOTICES.txt](NuGet/SkiaSharp.NativeAssets.WebAssembly-3.119.4/THIRD-PARTY-NOTICES.txt) |
 | SkiaSharp.NativeAssets.Win32 | 3.119.4 | MIT | [LICENSE.txt](NuGet/SkiaSharp.NativeAssets.Win32-3.119.4/LICENSE.txt), [THIRD-PARTY-NOTICES.txt](NuGet/SkiaSharp.NativeAssets.Win32-3.119.4/THIRD-PARTY-NOTICES.txt) |
@@ -48,16 +47,14 @@ Package versions, repository commits and notice hashes: [dependencies.json](depe
 
 ## Other bundled components
 
-Pikafish engine: see `Engine/Copying.txt`, `Engine/AUTHORS`, `Engine/README.md`.
-The engine NNUE weights have their own `Engine/NNUE-License.md`.
-The standalone rules helper's corresponding source is `Native/PikafishRules-source.zip`.
+Jieqi engine (AB-JChess): see `Engine/AB-JChess/LICENSE`, `Engine/AB-JChess/THIRD_PARTY_NOTICES.md` and `Engine/AB-JChess/SOURCE.md`.
 OCR model: see `Assets/Ocr/SOURCE.md` and its Apache license.
 The macOS compatibility code notice is `Native/Licenses/yabai-MIT.txt`.
 The .NET runtime, if bundled, retains its own `LICENSE.txt` and `ThirdPartyNotices.txt`.
 Paddi source license is the release root `LICENSE`.
 
-This dependency inventory does not grant new redistribution rights to game skins,
-sound assets, engine weights or downloaded engines. Those require their own provenance.
+This dependency inventory does not grant new redistribution rights to engine weights
+or downloaded engines. Those require their own provenance.
 
 Maintainers: after updating packages, run `dotnet restore`, then
 `python3 scripts/collect-dependency-licenses.py`; review and commit the changed notices.

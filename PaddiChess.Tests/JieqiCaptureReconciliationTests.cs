@@ -139,7 +139,7 @@ public class JieqiCaptureReconciliationTests
         Assert.Equal(15, JieqiGame.CountDark(board, false));
         Assert.NotNull(JieqiGame.FindKing(board, true));
         Assert.NotNull(JieqiGame.FindKing(board, false));
-        // Standard jieqi start loads through the ordinary FEN path.
+        // Standard jieqi start loads through the shared FEN path.
         var game = new JieqiGame();
         game.LoadFen(JieqiGame.InitialFen);
         Assert.Equal(JieqiBoardClassifier.BoardFen(board), JieqiBoardClassifier.BoardFen(game.Board));
@@ -151,7 +151,7 @@ public class JieqiCaptureReconciliationTests
         var game = new JieqiGame();
         game.LoadFen(JieqiGame.InitialFen);
         Assert.NotEmpty(game.AllLegalMoves());
-        // A face-down move must supply a reveal identity, proving it is not ordinary chess.
+        // A face-down move must supply a reveal identity, proving it is a face-down reveal move.
         Assert.All(game.AllLegalMoves().Where(m => JieqiGame.IsDark(game.Board[m.From.Rank, m.From.File])),
             move => Assert.NotEqual('\0', move.RevealedIdentity));
     }

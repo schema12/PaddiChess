@@ -198,12 +198,11 @@ public static class LocalGlyphOcr
                 if (pending.Count == 0) return true;
                 ct.ThrowIfCancellationRequested();
                 // Make at least one completed batch of progress even if preparation
-                // or a slow accelerator already consumed the scheduling budget.
+                // already consumed the scheduling budget.
                 // Explicit caller cancellation remains a hard cancellation.
                 if (BudgetSpent()) return false;
                 var batch = pending.ToArray();
-                // The device session pads GPU batches for static compilation. CPU
-                // inference only processes real rows; padding is never decoded.
+                // CPU inference only processes real rows.
                 var tensor = new DenseTensor<float>(new[] { batch.Length, 3, 48, 160 });
                 for (int i = 0; i < batch.Length; i++)
                     batch[i].Value.Input.CopyTo(tensor.Buffer.Span.Slice(i * 3 * 48 * 160));
@@ -302,8 +301,8 @@ public static class LocalGlyphOcr
     }
 
     /// <summary>A valid single-glyph candidate strong enough to stop trying more image
-    /// views. Unlike IsReliable (0.80, kept for ordinary chess), this soft threshold only
-    /// decides when OCR work is stable enough to stop — it never alone confirms a piece.
+    /// views. Unlike IsReliable (0.80), this soft threshold only decides when OCR work is
+    /// stable enough to stop — it never alone confirms a piece.
     /// A 77% 卒 is stable evidence and must not force all 33 variants to be traversed.</summary>
     public static bool HasStableCandidate(Glyph glyph) => IsValidGlyphCandidate(glyph) && glyph.Confidence >= .70;
 

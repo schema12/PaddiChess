@@ -9,43 +9,11 @@ namespace PaddiXiangqi.Tests;
 
 public class JieqiRecognitionMappingTests
 {
-    private static LocalBoardClassifier.Prediction Prediction(char[] pieces, double[]? confidence = null)
-    {
-        confidence ??= Enumerable.Repeat(0.95, pieces.Length).ToArray();
-        return new(pieces, confidence, RedAtTop: false);
-    }
-
-    private static char[] Uniform(char c = '\0')
+    private static char[] Uniform(char c = '\u0000')
     {
         var pieces = new char[90];
-        if (c != '\0') Array.Fill(pieces, c);
+        if (c != '\u0000') Array.Fill(pieces, c);
         return pieces;
-    }
-
-    [Fact]
-    public void UnknownClass_OnStartSquare_MapsToSideCorrectDark()
-    {
-        var pieces = Uniform();
-        pieces[4] = 'k';       // e9 black king
-        pieces[85] = 'K';      // e0 red king
-        pieces[6 * 9] = 'x';   // a3 (UCI): red pawn start
-        pieces[3 * 9 + 8] = 'x'; // i6 (UCI): black pawn start
-        var read = JieqiBoardClassifier.Map(Prediction(pieces), new BoardCalibration(40, 40, 440, 490, false));
-        Assert.Equal('X', read.ToBoard()[6, 0]);
-        Assert.Equal('x', read.ToBoard()[3, 8]);
-        Assert.Null(read.Problem);
-        Assert.Contains(new Square(0, 6), read.Uncertain);
-        Assert.Contains(new Square(8, 3), read.Uncertain);
-    }
-
-    [Fact]
-    public void UnknownClass_OffStartSquare_IsUncertainEmpty()
-    {
-        var pieces = Uniform();
-        pieces[5 * 9 + 4] = 'x'; // e4 (UCI): mid-board, cannot be face-down
-        var read = JieqiBoardClassifier.Map(Prediction(pieces), new BoardCalibration(40, 40, 440, 490, false));
-        Assert.Equal('\0', read.ToBoard()[5, 4]);
-        Assert.Contains(new Square(4, 5), read.Uncertain);
     }
 
     private static JieqiBoardClassifierWeb16.Prediction Web16Prediction(char[] pieces, double[]? confidence = null)
@@ -114,8 +82,6 @@ public class JieqiRecognitionMappingTests
     {
         Assert.Equal("618277a3feaf9cbf8869878774c589374bc1b3047f818ca35e013bd8904e148a",
             JieqiBoardClassifierWeb16.ModelSha256);
-        Assert.NotEqual(JieqiBoardClassifierWeb16.ModelSha256, JieqiBoardClassifierV2.ModelSha256);
-        Assert.NotEqual(JieqiBoardClassifierWeb16.ModelSha256, LocalBoardClassifier.ModelSha256);
         Assert.Equal(16, JieqiBoardClassifierWeb16.Classes.Length);
         Assert.Equal('x', JieqiBoardClassifierWeb16.Classes[1]); // unified dark, not "other"
     }
@@ -142,79 +108,6 @@ public class JieqiRecognitionMappingTests
         Assert.Null(JieqiBoardClassifier.ValidateBoard(board));
     }
 
-    private static JieqiBoardClassifierV2.Prediction V2Prediction(char[] pieces, double[]? confidence = null)
-    {
-        confidence ??= Enumerable.Repeat(0.95, pieces.Length).ToArray();
-        return new(pieces, confidence, RedAtTop: false, new double[90]);
-    }
-
-    [Fact]
-    public void V2_ExplicitDarkClasses_MapDirectly()
-    {
-        var pieces = Uniform();
-        pieces[4] = 'k';       // e9 black general
-        pieces[85] = 'K';      // e0 red general
-        pieces[81] = 'X';      // a0 red start square (rank 9): red dark
-        pieces[8] = 'x';       // i9 black start square (rank 0): black dark
-        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces));
-        Assert.Equal('X', read.ToBoard()[9, 0]);
-        Assert.Equal('x', read.ToBoard()[0, 8]);
-        Assert.Null(read.Problem);
-    }
-
-    [Fact]
-    public void V2_DarkOnNonStartSquare_IsRejected()
-    {
-        var pieces = Uniform();
-        pieces[4] = 'k'; pieces[85] = 'K';
-        pieces[5 * 9 + 4] = 'x'; // e4: a face-down piece can never stand there
-        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces));
-        Assert.Equal('\0', read.ToBoard()[5, 4]);
-        Assert.Contains(new Square(4, 5), read.Uncertain);
-    }
-
-    [Fact]
-    public void V2_RescueDarks_TurnsStartSquareRoleIntoDark()
-    {
-        // The web client's plain discs make the model answer "the role of this square".
-        // With rescue on, a start-square rook prediction becomes a face-down rook.
-        var pieces = Uniform();
-        pieces[4] = 'k'; pieces[85] = 'K';
-        pieces[0] = 'r';        // a9 is a black rook start square (rank 0)
-        var conf = Enumerable.Repeat(0.99, 90).ToArray();
-        conf[0] = 0.88;         // below the rescue ceiling
-
-        var rescued = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: true);
-        Assert.Equal('x', rescued.ToBoard()[0, 0]);
-
-        var plain = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: false);
-        Assert.Equal('r', plain.ToBoard()[0, 0]);
-    }
-
-    [Fact]
-    public void V2_RescueDarks_LeavesConfidentRevealedPieceAlone()
-    {
-        // A genuinely revealed rook on its start square (confidence above the ceiling)
-        // must survive: jieqi lets a piece stay where it was revealed.
-        var pieces = Uniform();
-        pieces[4] = 'k'; pieces[85] = 'K';
-        pieces[0] = 'R';
-        var conf = Enumerable.Repeat(0.99, 90).ToArray();
-        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces, conf), rescueDarks: true);
-        Assert.Equal('R', read.ToBoard()[0, 0]);
-    }
-
-    [Fact]
-    public void V2_ExplicitDarkOnStartSquare_IsNotRescuedAgain()
-    {
-        var pieces = Uniform();
-        pieces[4] = 'k'; pieces[85] = 'K';
-        pieces[6 * 9] = 'X';   // a3 red pawn start (rank 6)
-        pieces[3 * 9 + 8] = 'x'; // i6 black pawn start (rank 3)
-        var read = JieqiBoardClassifier.MapV2(V2Prediction(pieces), rescueDarks: true);
-        Assert.Equal('X', read.ToBoard()[6, 0]);
-        Assert.Equal('x', read.ToBoard()[3, 8]);
-    }
 }
 
 public class JieqiBoardTrackerTests
@@ -597,7 +490,7 @@ public class JieqiSessionLoopTests
             var probs = new double[classes.Length];
             var piece = board[i / 9, i % 9];
             // Face-down pieces share one class in Web16; the side comes from the square.
-            var cls = piece == ' ' ? '.' : JieqiGame.IsDark(piece) ? 'x' : piece;
+            var cls = piece == '\u0000' ? '.' : JieqiGame.IsDark(piece) ? 'x' : piece;
             var index = classes.IndexOf(cls);
             if (index >= 0) probs[index] = 1;
             else probs[0] = 1;

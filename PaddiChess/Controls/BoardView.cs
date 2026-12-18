@@ -9,8 +9,6 @@ using PaddiXiangqi.Core;
 
 namespace PaddiXiangqi;
 
-public readonly record struct BoardArrow(Square From, Square To, bool Opponent, int Order);
-
 public sealed class BoardView : Control
 {
     private const double Step = 55;
@@ -28,15 +26,10 @@ public sealed class BoardView : Control
     // a neutral disc and the shared "暗" label so a jieqi SetupBoard never throws
     // KeyNotFoundException while rendering a unified dark piece.
     private static readonly Dictionary<char, string> PieceLabels = "RNBAKCPXrnbakcpx"
-        .ToDictionary(c => c, c => c is 'X' or 'x' ? "暗" : XiangqiGame.DisplayBoardPiece(c).ToString());
-    private static readonly Pen RecommendationArrowPen = CreateArrowPen("#C73179C6", 3.2);
-    private static readonly Pen ResponseArrowPen = CreateArrowPen("#C7C6555B", 3.2);
-    private static readonly Pen SecondaryRecommendationArrowPen = CreateArrowPen("#833179C6", 2.2);
-    private static readonly Pen SecondaryResponseArrowPen = CreateArrowPen("#83C6555B", 2.2);
+        .ToDictionary(c => c, c => c is 'X' or 'x' ? "暗" : PieceText.DisplayBoardPiece(c).ToString());
     private readonly DispatcherTimer _timer;
-    // The animation queue is deliberately game-type agnostic: a jieqi session and an
-    // ordinary game both feed the same frame list, and the owner reference is what
-    // invalidates a queued animation when the underlying position changes.
+    // The owner reference is what invalidates a queued animation when the underlying
+    // position changes.
     private sealed record AnimationFrame(object Owner, int Ply, char[,] Board,
         bool RedToMove, ChessMove Move);
     private readonly Queue<AnimationFrame> _animationQueue = new();
@@ -48,10 +41,6 @@ public sealed class BoardView : Control
     private double _queuedAnimationMs;
     private bool _showCoordinates = true;
     private int _animationDurationMs = 230;
-    private object? _checkedOwner;
-    private char[,]? _checkedBoard;
-    private bool _checkedRedToMove;
-    private Square? _checkedKing;
 
     public BoardView()
     {
@@ -65,14 +54,7 @@ public sealed class BoardView : Control
         });
     }
 
-    public XiangqiGame? Game { get; set; }
-    /// <summary>
-    /// Jieqi position source. When set it replaces <see cref="Game"/> as the board,
-    /// side-to-move and last-move source, but animations, selection, legal-move dots
-    /// and click mapping keep working exactly as they do for an ordinary game.
-    /// Exactly one of <see cref="Game"/> / <see cref="JieqiGame"/> is expected to be
-    /// set; the jieqi source wins when both are.
-    /// </summary>
+    /// <summary>Jieqi position source for rendering, animation and last-move marking.</summary>
     public Core.JieqiGame? JieqiGame { get; set; }
     public char[,]? SetupBoard { get; set; }
     public bool Flipped { get; set; }
@@ -102,19 +84,11 @@ public sealed class BoardView : Control
         }
     }
     public Square? Selected { get; set; }
-    public Square? HintFrom { get; set; }
-    public Square? HintTo { get; set; }
-    public IReadOnlyList<BoardArrow> AnalysisArrows { get; set; } = [];
-    public IReadOnlyList<ChessMove> LegalMoves { get; set; } = [];
     public event Action<Square>? SquareClicked;
 
     public void Refresh() => InvalidateVisual();
 
-    /// <summary>
-    /// Unified position accessor. Ordinary games and jieqi sessions expose the same
-    /// four facts the board needs — board array, ply, side to move, last move — so
-    /// rendering, animation and interaction never branch on the game type.
-    /// </summary>
+    /// <summary>The four facts the board needs from the jieqi game.</summary>
     private (object Owner, char[,] Board, int Ply, bool RedToMove, ChessMove? LastMove)? Position
     {
         get
@@ -122,14 +96,9 @@ public sealed class BoardView : Control
             if (JieqiGame is { } jieqi)
                 return (jieqi, jieqi.Board, jieqi.Ply, jieqi.RedToMove,
                     jieqi.LastMove is { } move ? move.Base : null);
-            if (Game is { } game)
-                return (game, game.Board, game.Ply, game.RedToMove, game.LastMove);
             return null;
         }
     }
-
-    /// <summary>True when the board shows a jieqi position; suppresses ordinary check marking.</summary>
-    private bool JieqiActive => JieqiGame is not null;
 
     public void Animate(ChessMove move)
     {
@@ -178,7 +147,6 @@ public sealed class BoardView : Control
     /// <summary>The move that produced a given ply, for the queue-continuity check.</summary>
     private static ChessMove? PreviousMove(object owner, int ply) => owner switch
     {
-        XiangqiGame game when ply - 1 < game.History.Count => game.History[ply - 1],
         Core.JieqiGame jieqi when ply - 1 < jieqi.History.Count => jieqi.History[ply - 1].Base,
         _ => null
     };
@@ -280,17 +248,6 @@ public sealed class BoardView : Control
             context.DrawEllipse(Brush("#FFFFFF"), CachedPen("#C1A275", 1.5), from, 8, 8);
             context.DrawEllipse(null, CachedPen("#F5C35E", 3.5), to, 29, 29);
         }
-        if (SetupBoard is null && displayingCurrentPosition && AnalysisArrows.Count == 0
-            && HintFrom is { } hintFrom && HintTo is { } hintTo)
-        {
-            context.DrawEllipse(null, CachedPen("#3687E6", 3), Center(hintFrom), 28, 28);
-            context.DrawEllipse(Brush("#703687E6"), CachedPen("#3687E6", 2), Center(hintTo), 14, 14);
-        }
-        if (SetupBoard is null && displayingCurrentPosition)
-        {
-            foreach (var move in LegalMoves)
-                context.DrawEllipse(Brush("#A04D91CF"), null, Center(move.To), 9, 9);
-        }
 
         var progress = SetupBoard is null ? AnimationProgress : 1;
         for (var rank = 0; rank < 10; rank++)
@@ -317,45 +274,6 @@ public sealed class BoardView : Control
             var lift = LiveSync ? 0 : Math.Sin(Math.PI * progress) * 5;
             DrawPiece(context, new Point(start.X + (end.X - start.X) * eased,
                 start.Y + (end.Y - start.Y) * eased - lift), moving.Piece, false, lift);
-        }
-        if (SetupBoard is null && displayingCurrentPosition)
-        {
-            // Show the thin route over the piece rims so one-step moves remain visible.
-            // Draw weaker later moves first; the immediate recommendation stays clear.
-            for (var i = AnalysisArrows.Count - 1; i >= 0; i--)
-            {
-                var arrow = AnalysisArrows[i];
-                var sharedRoute = 0;
-                for (var prior = 0; prior < i; prior++)
-                {
-                    var other = AnalysisArrows[prior];
-                    if (other.From == arrow.From ||
-                        (other.From == arrow.To && other.To == arrow.From)) sharedRoute++;
-                }
-                DrawArrow(context, arrow, sharedRoute);
-            }
-        }
-        // Check marking is ordinary-xiangqi semantics. A jieqi position has face-down
-        // attackers whose role is only apparent, and its own session decides when to
-        // warn, so the shared board must not paint a check ring there.
-        if (SetupBoard is null && !JieqiActive && Game is { } game)
-        {
-            var redToMove = _animation?.RedToMove ?? game.RedToMove;
-            // Xiangqi positions own immutable board arrays, so repeated analysis redraws
-            // can reuse the check result until the position changes.
-            if (!ReferenceEquals(_checkedOwner, game) || !ReferenceEquals(_checkedBoard, board)
-                || _checkedRedToMove != redToMove)
-            {
-                _checkedOwner = game;
-                _checkedBoard = board;
-                _checkedRedToMove = redToMove;
-                _checkedKing = XiangqiGame.IsInCheck(board, redToMove) ? XiangqiGame.FindKing(board, redToMove) : null;
-            }
-            if (_checkedKing is { } king)
-            {
-                var center = Center(king);
-                context.DrawEllipse(null, CachedPen("#E53D57", 4), center, 32, 32);
-            }
         }
     }
 
@@ -422,51 +340,10 @@ public sealed class BoardView : Control
         path.EndFigure(false);
     }
 
-    private void DrawArrow(DrawingContext context, BoardArrow arrow, int sharedRoute)
-    {
-        var start = Center(arrow.From);
-        var finish = Center(arrow.To);
-        var dx = finish.X - start.X;
-        var dy = finish.Y - start.Y;
-        var length = Math.Sqrt(dx * dx + dy * dy);
-        if (length < 35) return;
-        var ux = dx / length;
-        var uy = dy / length;
-        var nx = -uy;
-        var ny = ux;
-        var lane = sharedRoute == 0 ? 0 :
-            Math.Min(12, ((sharedRoute + 1) / 2) * 5.5) * (sharedRoute % 2 == 1 ? 1 : -1);
-        var startInset = Math.Min(25, length * 0.35);
-        var endInset = Math.Min(26, length * 0.35);
-        var source = new Point(start.X + ux * startInset + nx * lane,
-            start.Y + uy * startInset + ny * lane);
-        var tip = new Point(finish.X - ux * endInset + nx * lane,
-            finish.Y - uy * endInset + ny * lane);
-        var prominent = arrow.Order < 2;
-        var pen = arrow.Opponent
-            ? prominent ? ResponseArrowPen : SecondaryResponseArrowPen
-            : prominent ? RecommendationArrowPen : SecondaryRecommendationArrowPen;
-        context.DrawLine(pen, source, tip);
-        var headLength = Math.Min(8.5, (length - startInset - endInset) * 0.47);
-        var headWidth = prominent ? 4.8 : 3.5;
-        var wingA = new Point(tip.X - ux * headLength + nx * headWidth,
-            tip.Y - uy * headLength + ny * headWidth);
-        var wingB = new Point(tip.X - ux * headLength - nx * headWidth,
-            tip.Y - uy * headLength - ny * headWidth);
-        context.DrawLine(pen, wingA, tip);
-        context.DrawLine(pen, wingB, tip);
-    }
-
-    private static Pen CreateArrowPen(string color, double width) => new(Brush(color), width)
-    {
-        LineCap = PenLineCap.Round,
-        LineJoin = PenLineJoin.Round
-    };
-
     private static void DrawPiece(DrawingContext context, Point center, char piece, bool selected, double lift = 0)
     {
         var dark = piece is 'X' or 'x';
-        var red = !dark && XiangqiGame.IsRed(piece);
+        var red = !dark && PieceText.IsRed(piece);
         context.DrawEllipse(Brush("#39553B29"), null, new Point(center.X + 2, center.Y + 4 + lift), 26 + lift * .25, 26 + lift * .25);
         context.DrawEllipse(Brush(dark ? "#6B5B49" : red ? "#9F3338" : "#232D34"),
             CachedPen(dark ? "#4A3E32" : red ? "#7D252A" : "#11191E", 1.7), center, 25, 25);
