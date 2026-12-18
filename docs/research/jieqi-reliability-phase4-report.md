@@ -9,7 +9,9 @@
 ## 1. 提交前后 HEAD 与新增提交
 
 - 实施前 HEAD：`1343b449b24cf6ea4c3b9773e7649dea8c722994`
-- 本轮新增提交：见下方「提交推送」章节（提交后回填）。
+- 本轮新增提交：`61bdaac90f3a0a04602bd57059a6668e316c000c`（`feat(jieqi): decouple board facts from engine urn, add pause/resume and current-board resync`）
+- 远端：`origin/research/jieqi-auto-takeover-reliability` 已推送至 `61bdaac`（`1343b44..61bdaac`），未合并 main。
+- 本报告的文件已包含在 `61bdaac` 提交中。
 
 工作树包含上一阶段「仅揭棋化」的全部未提交改动（约 500 个文件，主要为删除无关象棋/模型/引擎代码），
 本轮在这些改动之上继续实施，并在同一研究分支一次性提交。
