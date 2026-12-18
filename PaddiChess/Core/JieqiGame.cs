@@ -638,11 +638,14 @@ public sealed class JieqiGame
                     return $"暗子不在本方起始格：{piece}@{file},{rank}";
                 continue; // face-down pieces are not subject to revealed-piece caps
             }
-            var type = char.ToUpperInvariant(piece);
-            counts.TryGetValue(type, out var count);
-            counts[type] = count + 1;
-            if (type != 'K' && counts[type] > JieqiIdentityPool.InitialCount(type))
-                return $"棋子数量超出实体上限：{(IsRed(piece) ? type : char.ToLowerInvariant(type))}×{counts[type]}";
+            // Count per SIDE: a revealed advisor/elephant cap is per player (each side
+            // has its own two advisors and two elephants). Keying by upper-case type
+            // merged red A with black a and rejected the legal "two red + one black".
+            // Keep the original char so 'A' and 'a' (and 'B'/'b') are counted apart.
+            counts.TryGetValue(piece, out var count);
+            counts[piece] = count + 1;
+            if (char.ToUpperInvariant(piece) != 'K' && counts[piece] > JieqiIdentityPool.InitialCount(piece))
+                return $"棋子数量超出实体上限：{piece}×{counts[piece]}";
         }
         return null;
     }

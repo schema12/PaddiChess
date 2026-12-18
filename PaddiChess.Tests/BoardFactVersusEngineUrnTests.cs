@@ -60,4 +60,58 @@ public class BoardFactVersusEngineUrnTests
         var moves = game.AllLegalMoves();
         Assert.Contains(moves, m => m.From == new Square(0, 9));
     }
+
+    // The physical cap is PER SIDE: each player has two advisors and two elephants.
+    // A board holding two red advisors plus one black advisor is legal even though the
+    // combined count is three. The old upper-case key merged both colours and rejected it.
+    [Fact]
+    public void TwoRedAdvisorsPlusOneBlackAdvisorIsLegal()
+    {
+        var game = new JieqiGame();
+        game.LoadFen("3k5/AAa6/9/9/9/9/9/9/9/4K4 w - 0 1");
+        Assert.Null(game.ValidateBoardStructure());
+    }
+
+    [Fact]
+    public void TwoRedElephantsPlusOneBlackElephantIsLegal()
+    {
+        var game = new JieqiGame();
+        game.LoadFen("3k5/BBb6/9/9/9/9/9/9/9/4K4 w - 0 1");
+        Assert.Null(game.ValidateBoardStructure());
+    }
+
+    [Fact]
+    public void TheFieldPositionWithThreeAdvisorsAndTwoElephantsIsStructurallyValid()
+    {
+        // The exact board from the 2026-12-18 field log (P5Aba / 1AB1X2P1): red A,A,a and
+        // red B + black b. It used to be refused with "棋子数量超出实体上限：A×3".
+        var game = new JieqiGame();
+        game.LoadFen("x1xxk4/4p4/2n1p1c2/x3x4/5R3/P5Aba/1AB1X2P1/1X7/9/XX2K4 " +
+                     "w R1C2P3N2B1r2a1c1p3n1b1 0 1");
+        Assert.Null(game.ValidateBoardStructure());
+    }
+
+    [Fact]
+    public void ThreeAdvisorsOnOneSideAreStillRejected()
+    {
+        var red = new JieqiGame();
+        red.LoadFen("3k5/AAA6/9/9/9/9/9/9/9/4K4 w - 0 1");
+        Assert.Contains("上限", red.ValidateBoardStructure() ?? "");
+
+        var black = new JieqiGame();
+        black.LoadFen("3k5/aaa6/9/9/9/9/9/9/9/4K4 w - 0 1");
+        Assert.Contains("上限", black.ValidateBoardStructure() ?? "");
+    }
+
+    [Fact]
+    public void ThreeElephantsOnOneSideAreStillRejected()
+    {
+        var red = new JieqiGame();
+        red.LoadFen("3k5/BBB6/9/9/9/9/9/9/9/4K4 w - 0 1");
+        Assert.Contains("上限", red.ValidateBoardStructure() ?? "");
+
+        var black = new JieqiGame();
+        black.LoadFen("3k5/bbb6/9/9/9/9/9/9/9/4K4 w - 0 1");
+        Assert.Contains("上限", black.ValidateBoardStructure() ?? "");
+    }
 }
