@@ -1436,7 +1436,11 @@ public partial class MainWindow
                 Path.Combine(AppDataPaths.Current.DataDirectory, $"jieqi-ticket-{target.Id}.json")))
         {
             InheritedBudget = carriedBudget,
-            InheritedRoot = inheritedRoot is { } root ? (root.Item1!.Value, root.Item2!) : null
+            // A value tuple is never null, so `is { }` would always match and `Item1!.Value`
+            // would throw when the generation is null (new game / clean root). Check the
+            // nullable members themselves instead.
+            InheritedRoot = inheritedRoot.Item1 is { } generation && inheritedRoot.Item2 is { } rootId
+                ? (generation, rootId) : null
         };
         var settings = new EngineSettings(20, 2, 256, Math.Clamp(result.ThinkSeconds, 1, 30), 40)
         { UseDepthLimit = false };
