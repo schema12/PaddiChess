@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -22,7 +23,12 @@ namespace PaddiXiangqi.Views;
 /// </summary>
 public partial class JieqiTakeoverView : UserControl
 {
+    /// <summary>Width-adaptive arrangement of the normal page.</summary>
+    private enum PageLayout { Narrow, TwoColumn, ThreeColumn }
+
     private readonly JieqiTakeoverViewModel _model = new();
+    private PageLayout _layout = PageLayout.Narrow;
+    private bool _layoutApplied;
     private JieqiGame? _board;
     private IReadOnlyList<ExternalWindow> _windows = [];
     private ExternalWindow? _selectedWindow;
@@ -60,7 +66,11 @@ public partial class JieqiTakeoverView : UserControl
     {
         InitializeComponent();
         _model.Changed += Render;
+        SizeChanged += (_, _) => UpdateResponsiveLayout();
         Render();
+        // The first measure happens after the constructor; apply the wide/narrow
+        // arrangement once the viewport is known.
+        Dispatcher.UIThread.Post(UpdateResponsiveLayout, DispatcherPriority.Loaded);
     }
 
     /// <summary>True when a real session is attached; previews leave it false.</summary>
@@ -390,6 +400,129 @@ public partial class JieqiTakeoverView : UserControl
     }
 
     /// <summary>
+    /// Chooses the arrangement from the actual viewport width:
+    ///   &gt;= 1180: summary left / board center / moves right;
+    ///   &gt;= 900: board left / one scrolling side column;
+    ///   otherwise: the original vertical stack.
+    /// In the wide modes the page never scrolls as a whole: the board column gets the
+    /// viewport height and the board scales inside it, while each side column scrolls
+    /// on its own. In the narrow mode the page scrolls and the board is capped so the
+    /// expanded header and the board still share one screen.
+    /// </summary>
+    private void UpdateResponsiveLayout()
+    {
+        if (Bounds.Width <= 1) return;
+        if (_calibrating)
+        {
+            // The draft page is a vertical document with its own board; let it scroll.
+            PageScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            PageRoot.RowDefinitions = new RowDefinitions("Auto,Auto");
+            UpdateBoardLimits();
+            return;
+        }
+
+        var mode = Bounds.Width >= 1180 ? PageLayout.ThreeColumn
+            : Bounds.Width >= 900 ? PageLayout.TwoColumn
+            : PageLayout.Narrow;
+        if (mode != _layout || !_layoutApplied)
+        {
+            _layout = mode;
+            ApplyLayout(mode);
+            _layoutApplied = true;
+        }
+        else
+        {
+            ApplyPageScrolling(mode == PageLayout.Narrow);
+        }
+        UpdateBoardLimits();
+    }
+
+    private void ApplyLayout(PageLayout mode)
+    {
+        // The two card groups can live directly in the workspace grid or inside a
+        // side ScrollViewer. Detach them from every possible host before re-adding.
+        LeftScroll.Content = null;
+        RightScroll.Content = null;
+        SideScroll.Content = null;
+        SideStack.Children.Clear();
+        NormalWorkspace.Children.Remove(InfoPanel);
+        NormalWorkspace.Children.Remove(MovesPanel);
+        LeftScroll.IsVisible = false;
+        RightScroll.IsVisible = false;
+        SideScroll.IsVisible = false;
+
+        switch (mode)
+        {
+            case PageLayout.ThreeColumn:
+                ApplyPageScrolling(false);
+                NormalWorkspace.ColumnDefinitions = new ColumnDefinitions("300,*,340");
+                NormalWorkspace.RowDefinitions = new RowDefinitions("*");
+                Grid.SetRow(BoardCard, 0); Grid.SetColumn(BoardCard, 1);
+                LeftScroll.Content = InfoPanel;
+                LeftScroll.IsVisible = true;
+                Grid.SetRow(LeftScroll, 0); Grid.SetColumn(LeftScroll, 0);
+                RightScroll.Content = MovesPanel;
+                RightScroll.IsVisible = true;
+                Grid.SetRow(RightScroll, 0); Grid.SetColumn(RightScroll, 2);
+                break;
+
+            case PageLayout.TwoColumn:
+                ApplyPageScrolling(false);
+                NormalWorkspace.ColumnDefinitions = new ColumnDefinitions("*,380");
+                NormalWorkspace.RowDefinitions = new RowDefinitions("*");
+                Grid.SetRow(BoardCard, 0); Grid.SetColumn(BoardCard, 0);
+                SideStack.Children.Add(InfoPanel);
+                SideStack.Children.Add(MovesPanel);
+                SideScroll.Content = SideStack;
+                SideScroll.IsVisible = true;
+                Grid.SetRow(SideScroll, 0); Grid.SetColumn(SideScroll, 1);
+                break;
+
+            default:
+                ApplyPageScrolling(true);
+                NormalWorkspace.ColumnDefinitions = new ColumnDefinitions("*");
+                NormalWorkspace.RowDefinitions = new RowDefinitions("Auto,Auto,Auto");
+                Grid.SetRow(BoardCard, 0); Grid.SetColumn(BoardCard, 0);
+                NormalWorkspace.Children.Add(InfoPanel);
+                Grid.SetRow(InfoPanel, 1); Grid.SetColumn(InfoPanel, 0);
+                NormalWorkspace.Children.Add(MovesPanel);
+                Grid.SetRow(MovesPanel, 2); Grid.SetColumn(MovesPanel, 0);
+                break;
+        }
+    }
+
+    private void ApplyPageScrolling(bool scroll)
+    {
+        PageScroll.VerticalScrollBarVisibility = scroll
+            ? ScrollBarVisibility.Auto
+            : ScrollBarVisibility.Disabled;
+        PageRoot.RowDefinitions = new RowDefinitions(scroll ? "Auto,Auto" : "Auto,*");
+    }
+
+    private void UpdateBoardLimits()
+    {
+        var width = Math.Max(220, Math.Min(540, Bounds.Width - 40));
+        if (_calibrating)
+        {
+            CalibrationViewbox.MaxWidth = width;
+            CalibrationViewbox.MaxHeight = Math.Clamp(Bounds.Height - 300, 240, 600);
+            return;
+        }
+        if (_layout != PageLayout.Narrow)
+        {
+            BoardViewbox.MaxWidth = 540;
+            BoardViewbox.MaxHeight = 600;
+            return;
+        }
+        // Narrow: the page scrolls, so the board must leave the expanded header and a
+        // sliver of the summary visible on one screen. Collapsing the settings gives
+        // that height back to the board.
+        var header = HeaderCard.IsVisible ? HeaderCard.Bounds.Height : 0;
+        BoardViewbox.MaxWidth = width;
+        BoardViewbox.MaxHeight = Math.Clamp(Bounds.Height - header - 40, 240, 600);
+    }
+
+    /// <summary>
     /// The confirmed-move card. The plain text projection stays named MoveListText (empty
     /// state + automation seam); the visible list is drawn as numbered rows with a side
     /// dot so a long history reads like a score sheet instead of one wrapped paragraph.
@@ -584,6 +717,7 @@ public partial class JieqiTakeoverView : UserControl
         ShowSelection(controllerRed, game.RedToMove);
         RefreshCalibrationState();
         UpdateDraftHint();
+        UpdateResponsiveLayout();
     }
 
     /// <summary>Closes the editor and returns the board to the live projection.</summary>
@@ -602,6 +736,7 @@ public partial class JieqiTakeoverView : UserControl
         // Return the board display to the live projection's orientation.
         if (IsBound) ApplyDisplayOrientation(CurrentState.ControllerRed);
         RefreshCalibrationState();
+        UpdateResponsiveLayout();
     }
 
     private void CalibrationDraft_Changed(object? sender, EventArgs e) => UpdateDraftHint();
@@ -709,8 +844,13 @@ public partial class JieqiTakeoverView : UserControl
         Raise(turnRed ? JieqiViewCommand.TurnRed : JieqiViewCommand.TurnBlack);
     }
 
-    private void ToggleSettings_Click(object? sender, RoutedEventArgs e) =>
+    private void ToggleSettings_Click(object? sender, RoutedEventArgs e)
+    {
         ToggleFold(SettingsPanel, sender as Button);
+        // Collapsing the settings changes the header height, which is the budget the
+        // narrow layout uses to size the board inside one screen.
+        Dispatcher.UIThread.Post(UpdateResponsiveLayout, DispatcherPriority.Loaded);
+    }
 
     private void ToggleSummary_Click(object? sender, RoutedEventArgs e) =>
         ToggleFold(SummaryBody, sender as Button);

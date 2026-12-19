@@ -5,16 +5,17 @@
         x:Class="PaddiXiangqi.Views.MainWindow"
         Title="Paddi象棋 · 揭棋自动接管"
         Icon="{x:Static local:BrandAssets.Icon}"
-        Width="720" Height="960" MinWidth="660" MinHeight="640"
+        Width="1200" Height="900" MinWidth="600" MinHeight="640"
         Background="#F2F5FA" RequestedThemeVariant="Light"
         FontFamily="Microsoft YaHei, PingFang SC, Noto Sans SC">
   <Grid RowDefinitions="48,Auto,*">
     <Image Grid.Row="2" Source="{x:Static local:BrandAssets.WorkspaceBackdrop}"
            Stretch="UniformToFill" Opacity="0.22" IsHitTestVisible="False"/>
 
-    <!-- Top bar: brand and system permission actions. -->
+    <!-- Top bar: brand only. System permissions are requested by the platform workflow
+         itself; the old per-permission buttons are deliberately gone. -->
     <Border Grid.Row="0" Background="White" BorderBrush="#E2E7ED" BorderThickness="0,0,0,1" Padding="17,0">
-      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16" VerticalAlignment="Center">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" VerticalAlignment="Center">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
           <Image Width="34" Height="34" Source="{x:Static local:BrandAssets.Logo}"
                  Stretch="Uniform" VerticalAlignment="Center"/>
@@ -22,12 +23,6 @@
             <TextBlock Text="Paddi象棋" FontWeight="SemiBold" FontSize="14" Foreground="#26384B"/>
             <TextBlock Text="揭棋自动接管" FontSize="10" Foreground="#7A8798"/>
           </StackPanel>
-        </StackPanel>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <Button x:Name="ScreenPermissionButton" Content="屏幕录制授权" Click="GrantPermission_Click"
-                  Tag="screen" Padding="9,5" FontSize="12"/>
-          <Button x:Name="AccessibilityPermissionButton" Content="辅助功能授权" Click="GrantPermission_Click"
-                  Tag="input" Padding="9,5" FontSize="12"/>
         </StackPanel>
       </Grid>
     </Border>

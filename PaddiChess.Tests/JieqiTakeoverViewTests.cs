@@ -18,7 +18,8 @@ namespace PaddiXiangqi.Tests;
 /// </summary>
 public class JieqiTakeoverViewTests
 {
-    private static readonly (int Width, int Height)[] Sizes = [(720, 1400), (1200, 700), (1360, 880)];
+    private static readonly (int Width, int Height)[] Sizes =
+        [(620, 700), (720, 960), (720, 1400), (1000, 800), (1200, 700), (1360, 880)];
 
     private static void Capture(Window window, string name)
     {
@@ -94,6 +95,65 @@ public class JieqiTakeoverViewTests
                     finally { window.Close(); }
                 }
             }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task WideWindowsPutSummaryAndMovesBesideTheBoardAndNarrowKeepsTheStack()
+    {
+        await JieqiUiSession.Session.Dispatch(() =>
+        {
+            // A shown headless Window does not reliably resize in place, so each width
+            // gets its own window; the page still runs the real SizeChanged path.
+            static (JieqiTakeoverView Page, Window Window) Open(int width, int height)
+            {
+                var page = new JieqiTakeoverView();
+                var window = new Window { Width = width, Height = height, Content = page };
+                window.Show();
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Observing);
+                window.UpdateLayout();
+                return (page, window);
+            }
+
+            var wide = Open(1360, 880);
+            try
+            {
+                var boardCard = wide.Page.FindControl<Border>("BoardCard")!;
+                // Wide: summary left / board center / moves right.
+                Assert.Equal(1, Grid.GetColumn(boardCard));
+                Assert.Same(wide.Page.FindControl<StackPanel>("InfoPanel"),
+                    wide.Page.FindControl<ScrollViewer>("LeftScroll")!.Content);
+                Assert.Same(wide.Page.FindControl<StackPanel>("MovesPanel"),
+                    wide.Page.FindControl<ScrollViewer>("RightScroll")!.Content);
+            }
+            finally { wide.Window.Close(); }
+
+            var medium = Open(1000, 800);
+            try
+            {
+                // Medium: board left, both card groups in one scrolling side column.
+                var boardCard = medium.Page.FindControl<Border>("BoardCard")!;
+                Assert.Equal(0, Grid.GetColumn(boardCard));
+                var sideStack = medium.Page.FindControl<StackPanel>("SideStack")!;
+                Assert.Contains(medium.Page.FindControl<StackPanel>("InfoPanel"), sideStack.Children);
+                Assert.Contains(medium.Page.FindControl<StackPanel>("MovesPanel"), sideStack.Children);
+                Assert.True(medium.Page.FindControl<ScrollViewer>("SideScroll")!.IsVisible);
+            }
+            finally { medium.Window.Close(); }
+
+            var narrow = Open(620, 700);
+            try
+            {
+                // Narrow: the original stack returns and the page scrolls.
+                var boardCard = narrow.Page.FindControl<Border>("BoardCard")!;
+                Assert.Equal(0, Grid.GetColumn(boardCard));
+                var normal = narrow.Page.FindControl<Grid>("NormalWorkspace")!;
+                Assert.Contains(narrow.Page.FindControl<StackPanel>("InfoPanel"), normal.Children);
+                Assert.Contains(narrow.Page.FindControl<StackPanel>("MovesPanel"), normal.Children);
+                Assert.False(narrow.Page.FindControl<ScrollViewer>("SideScroll")!.IsVisible);
+            }
+            finally { narrow.Window.Close(); }
             return true;
         }, CancellationToken.None);
     }
@@ -523,6 +583,7 @@ public class JieqiSetupPreviewTests
     [InlineData(720, 1600)]
     [InlineData(1360, 880)]
     [InlineData(1200, 700)]
+    [InlineData(620, 700)]
     public async Task CalibrationWorkspaceRendersAtBothSizes(int width, int height)
     {
         await JieqiUiSession.Session.Dispatch(() =>

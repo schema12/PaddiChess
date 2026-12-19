@@ -2,17 +2,17 @@
              xmlns:local="using:PaddiXiangqi" xmlns:views="using:PaddiXiangqi.Views"
              x:Class="PaddiXiangqi.Views.JieqiTakeoverView"
              Background="#EEF1F6">
-  <!-- Jieqi takeover page, vertical layout: control header, board, summary, confirmed
-       moves and the status hint stack in one scrolling column. This control owns its
-       whole board, turn, pool, status and control rows: it never reaches into MainWindow
-       state and MainWindow never restyles its children. It is renderable from a fixture
-       with no session, engine or capture device behind it (see JieqiPreviewWindow). -->
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <Grid MaxWidth="680" HorizontalAlignment="Center" Margin="10">
-      <StackPanel Spacing="10">
+  <!-- Jieqi takeover page. The layout is width-adaptive: wide windows put the summary
+       on the left of the board and the confirmed moves on the right; medium windows put
+       both in one side column; narrow windows keep the vertical stack. This control owns
+       its whole board, turn, pool, status and control rows: it never reaches into
+       MainWindow state and MainWindow never restyles its children. It is renderable from
+       a fixture with no session, engine or capture device behind it (see JieqiPreviewWindow). -->
+  <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <Grid x:Name="PageRoot" RowDefinitions="Auto,Auto" RowSpacing="10" Margin="10">
 
         <!-- ================= normal: control header ================= -->
-        <Border x:Name="HeaderCard" Classes="card" Padding="14,11">
+        <Border x:Name="HeaderCard" Grid.Row="0" Classes="card" Padding="14,11">
           <StackPanel Spacing="10">
             <Grid x:Name="ModeRow" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
               <TextBlock Text="揭棋接管" Classes="heading" FontSize="20" VerticalAlignment="Center"/>
@@ -73,16 +73,18 @@
         </Border>
 
         <!-- ================= normal: board + summary + moves ================= -->
-        <Grid x:Name="NormalWorkspace">
-          <StackPanel Spacing="10">
-            <Border Classes="card" Padding="8">
-              <Viewbox Stretch="Uniform" StretchDirection="Both" MaxWidth="540" MaxHeight="600"
-                       HorizontalAlignment="Center">
-                <local:BoardView x:Name="Board" AnimationDurationMs="120" ShowCoordinates="True"
-                                 Width="540" Height="600"/>
-              </Viewbox>
-            </Border>
+        <Grid x:Name="NormalWorkspace" Grid.Row="1" RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*"
+              RowSpacing="10" ColumnSpacing="10" MinHeight="0">
+          <Border x:Name="BoardCard" Grid.Row="0" Grid.Column="0" Classes="card" Padding="8">
+            <Viewbox x:Name="BoardViewbox" Stretch="Uniform" StretchDirection="Both"
+                     MaxWidth="540" MaxHeight="600" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <local:BoardView x:Name="Board" AnimationDurationMs="120" ShowCoordinates="True"
+                               Width="540" Height="600"/>
+            </Viewbox>
+          </Border>
 
+          <!-- left/upper information card group -->
+          <StackPanel x:Name="InfoPanel" Grid.Row="1" Grid.Column="0" Spacing="10">
             <Border x:Name="SummaryCard" Classes="card" Padding="14,12">
               <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
@@ -129,8 +131,11 @@
                 <StackPanel x:Name="CandidateOptions" Grid.Row="2" Spacing="6"/>
               </Grid>
             </Border>
+          </StackPanel>
 
-            <Border Classes="card" Padding="14,12">
+          <!-- confirmed moves + status hint -->
+          <StackPanel x:Name="MovesPanel" Grid.Row="2" Grid.Column="0" Spacing="10">
+            <Border x:Name="MovesCard" Classes="card" Padding="14,12">
               <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
                 <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
                   <TextBlock Text="已确认着法" Classes="sectionTitle" VerticalAlignment="Center"/>
@@ -150,7 +155,7 @@
               </Grid>
             </Border>
 
-            <Border Background="#E8EEFC" BorderBrush="#2B5CD9" BorderThickness="4,0,0,0"
+            <Border x:Name="StatusCard" Background="#E8EEFC" BorderBrush="#2B5CD9" BorderThickness="4,0,0,0"
                     CornerRadius="8" Padding="12,9">
               <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto">
                 <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"
@@ -158,10 +163,20 @@
               </ScrollViewer>
             </Border>
           </StackPanel>
+
+          <!-- wide layouts: side columns scroll independently so the board keeps viewport height -->
+          <ScrollViewer x:Name="LeftScroll" Grid.Row="0" Grid.Column="0" IsVisible="False"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+          <ScrollViewer x:Name="RightScroll" Grid.Row="0" Grid.Column="2" IsVisible="False"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+          <ScrollViewer x:Name="SideScroll" Grid.Row="0" Grid.Column="1" IsVisible="False"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="SideStack" Spacing="10"/>
+          </ScrollViewer>
         </Grid>
 
         <!-- ================= calibration: full-page draft editor ================= -->
-        <Grid x:Name="CalibrationWorkspace" IsVisible="False">
+        <Grid x:Name="CalibrationWorkspace" Grid.Row="1" IsVisible="False">
           <StackPanel Spacing="10">
             <Grid ColumnDefinitions="*,Auto">
               <TextBlock Text="正在校准揭棋局面" Classes="heading" FontSize="18" VerticalAlignment="Center"/>
@@ -196,8 +211,8 @@
             </Grid>
 
             <Border Classes="card" Padding="8">
-              <Viewbox Stretch="Uniform" StretchDirection="Both" MaxWidth="540" MaxHeight="600"
-                       HorizontalAlignment="Center">
+              <Viewbox x:Name="CalibrationViewbox" Stretch="Uniform" StretchDirection="Both"
+                       MaxWidth="540" MaxHeight="600" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <local:BoardView x:Name="CalibrationBoard" AnimationDurationMs="120" ShowCoordinates="True"
                                  Width="540" Height="600"/>
               </Viewbox>
@@ -218,7 +233,6 @@
           </StackPanel>
         </Grid>
 
-      </StackPanel>
     </Grid>
   </ScrollViewer>
 </UserControl>

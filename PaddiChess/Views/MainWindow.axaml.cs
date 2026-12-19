@@ -13,7 +13,6 @@ public partial class MainWindow : Window
     private IExternalDesktop? _externalDesktop;
     private ExternalPermissions _externalPermissions = new(false, false);
     private Task<bool>? _externalPermissionCheck;
-    private bool _externalPermissionRequestActive;
     private readonly CancellationTokenSource _externalPermissionLifetime = new();
     private bool _ready;
     private bool _closing;
@@ -71,9 +70,7 @@ public partial class MainWindow : Window
             PermissionGate.IsVisible = !_externalPermissions.Ready;
             PermissionScreenText.Text = _externalPermissions.ScreenCapture ? "已授权" : "未授权";
             PermissionInputText.Text = _externalPermissions.Accessibility ? "已授权" : "未授权";
-            ScreenPermissionButton.IsEnabled = !_externalPermissionRequestActive;
-            AccessibilityPermissionButton.IsEnabled = !_externalPermissionRequestActive;
-            PermissionRetryButton.IsEnabled = !_externalPermissionRequestActive;
+            PermissionRetryButton.IsEnabled = true;
         }
         else
         {
@@ -81,8 +78,6 @@ public partial class MainWindow : Window
             PermissionScreenText.Text = "不支持";
             PermissionInputText.Text = "不支持";
             PermissionMessage.Text = "此系统暂不支持外部窗口接管。";
-            ScreenPermissionButton.IsEnabled = false;
-            AccessibilityPermissionButton.IsEnabled = false;
             PermissionRetryButton.IsEnabled = false;
         }
     }
@@ -133,42 +128,12 @@ public partial class MainWindow : Window
             }
             return false;
         }
-        finally
-        {
-            if (!_closing)
+finally
             {
-                ScreenPermissionButton.IsEnabled = ExternalDesktop.Supported;
-                AccessibilityPermissionButton.IsEnabled = ExternalDesktop.Supported;
-                PermissionRetryButton.IsEnabled = ExternalDesktop.Supported;
+                if (!_closing) PermissionRetryButton.IsEnabled = ExternalDesktop.Supported;
             }
         }
-    }
 
-    private async void CheckPermissions_Click(object? sender, RoutedEventArgs e)
-        => await EnsureExternalPermissionsAsync();
-
-    private async void GrantPermission_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_externalPermissionRequestActive || sender is not Button button) return;
-        _externalPermissionRequestActive = true;
-        PermissionMessage.Text = "请在系统设置中开启 Paddi象棋 的对应权限，完成后返回。";
-        try
-        {
-            _externalDesktop ??= ExternalDesktop.Create();
-            await _externalDesktop.RequestPermissionAsync(
-                button.Tag?.ToString() == "screen"
-                    ? ExternalPermission.ScreenCapture
-                    : ExternalPermission.Accessibility,
-                _externalPermissionLifetime.Token);
-        }
-        catch (Exception ex)
-        {
-            if (!_closing) PermissionMessage.Text = ex.Message;
-        }
-        finally
-        {
-            _externalPermissionRequestActive = false;
-            if (!_closing) await EnsureExternalPermissionsAsync();
-        }
-    }
+        private async void CheckPermissions_Click(object? sender, RoutedEventArgs e)
+            => await EnsureExternalPermissionsAsync();
 }
