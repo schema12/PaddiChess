@@ -12,13 +12,13 @@ namespace PaddiXiangqi.Tests;
 
 /// <summary>
 /// Headless acceptance for the standalone jieqi page. These tests render the real
-/// control at the two supported window sizes from fixed fixtures and save PNGs, so a
-/// layout change is verified without starting the application, an engine, a capture
-/// device or a session.
+/// control at the workstation sizes and at the compact vertical layout from fixed
+/// fixtures and save PNGs, so a layout change is verified without starting the
+/// application, an engine, a capture device or a session.
 /// </summary>
 public class JieqiTakeoverViewTests
 {
-    private static readonly (int Width, int Height)[] Sizes = [(1200, 700), (1360, 880)];
+    private static readonly (int Width, int Height)[] Sizes = [(720, 1400), (1200, 700), (1360, 880)];
 
     private static void Capture(Window window, string name)
     {
@@ -94,6 +94,49 @@ public class JieqiTakeoverViewTests
                     finally { window.Close(); }
                 }
             }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task VerticalCardsFoldAndConfirmedMovesRenderAsNumberedRows()
+    {
+        await JieqiUiSession.Session.Dispatch(() =>
+        {
+            var window = new Window { Width = 720, Height = 1400 };
+            var page = new JieqiTakeoverView();
+            window.Content = page;
+            window.Show();
+            try
+            {
+                page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Observing);
+                window.UpdateLayout();
+
+                // The visible score sheet is built from the same tokens as MoveListText;
+                // the plain text stays available for the empty state / automation.
+                var rows = page.FindControl<StackPanel>("MoveRows")!;
+                Assert.Equal(5, rows.Children.Count);
+                Assert.Equal("5", page.FindControl<TextBlock>("MoveCountText")!.Text);
+                Assert.False(page.FindControl<TextBlock>("MoveListText")!.IsVisible);
+
+                var summary = page.FindControl<StackPanel>("SummaryBody")!;
+                var summaryChevron = page.FindControl<Button>("SummaryChevron")!;
+                summaryChevron.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.False(summary.IsVisible);
+                summaryChevron.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.True(summary.IsVisible);
+
+                var moves = page.FindControl<StackPanel>("MovesBody")!;
+                var movesChevron = page.FindControl<Button>("MovesChevron")!;
+                movesChevron.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.False(moves.IsVisible);
+
+                var settings = page.FindControl<StackPanel>("SettingsPanel")!;
+                var settingsChevron = page.FindControl<Button>("SettingsChevron")!;
+                settingsChevron.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.False(settings.IsVisible);
+            }
+            finally { window.Close(); }
             return true;
         }, CancellationToken.None);
     }
@@ -477,6 +520,7 @@ public class JieqiSetupPreviewTests
     }
 
     [Theory]
+    [InlineData(720, 1600)]
     [InlineData(1360, 880)]
     [InlineData(1200, 700)]
     public async Task CalibrationWorkspaceRendersAtBothSizes(int width, int height)

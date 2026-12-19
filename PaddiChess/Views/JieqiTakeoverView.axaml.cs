@@ -1,5 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
 using PaddiXiangqi.Core;
 using PaddiXiangqi.External;
 using PaddiXiangqi.Sessions;
@@ -29,7 +33,12 @@ public partial class JieqiTakeoverView : UserControl
     // The in-place calibration draft. While it is open, the board shows this draft and no
     // live session is driving it: the host stops the loop before handing us the position.
     private PositionEditorState? _calibrationDraft;
+    // Snapshot of the draft's starting board, used only for the "已编辑 N 格" hint.
+    private char[,]? _calibrationOriginal;
     private bool _calibrating;
+    // Number of move rows currently drawn, so a projection refresh that did not add a
+    // move never yanks the player's scroll position back to the end of the list.
+    private int _renderedMoveCount;
     // Candidate confirmation state: the set the host pushed and the player's picks so far.
     private JieqiCandidateSet _candidates = JieqiCandidateSet.Empty;
     private readonly Dictionary<string, char> _confirmed = new();
@@ -154,6 +163,13 @@ public partial class JieqiTakeoverView : UserControl
         }
         var flipped = _manualFlip ? controllerRed : !controllerRed;
         if (Board.Flipped != flipped) { Board.Flipped = flipped; Board.Refresh(); }
+        // The calibration draft has its own board so the normal page can stay fully
+        // stacked; both boards follow the same display direction.
+        if (CalibrationBoard is not null && CalibrationBoard.Flipped != flipped)
+        {
+            CalibrationBoard.Flipped = flipped;
+            CalibrationBoard.Refresh();
+        }
         Editor?.SetFlipped(flipped);
         if (FlipButton is not null) FlipButton.Content = flipped ? "黑方在下" : "红方在下";
     }
@@ -166,6 +182,8 @@ public partial class JieqiTakeoverView : UserControl
         var flipped = _manualFlip ? state.ControllerRed : !state.ControllerRed;
         Board.Flipped = flipped;
         Board.Refresh();
+        CalibrationBoard.Flipped = flipped;
+        CalibrationBoard.Refresh();
         Editor?.SetFlipped(flipped);
         if (FlipButton is not null) FlipButton.Content = flipped ? "黑方在下" : "红方在下";
     }
@@ -341,7 +359,9 @@ public partial class JieqiTakeoverView : UserControl
         TargetText.Text = _model.TargetText;
         // The selectors are the unified takeover-side / side-to-move configuration. A live
         // session is the authority: reflect its current values without raising commands.
-        if (IsBound) ShowSelection(state.ControllerRed, state.RedToMove);
+        // While the draft is open it is the authority, so a background projection refresh
+        // must not overwrite the side/turn the player is editing.
+        if (IsBound && !_calibrating) ShowSelection(state.ControllerRed, state.RedToMove);
         // The bottom line must never contradict the badge and the Start button.
         // A paused session is CONNECTED, so the old rule ("a connection notice outranks the
         // idle projection once connected") fell through to the session's own Status — but the
@@ -364,12 +384,112 @@ public partial class JieqiTakeoverView : UserControl
         WindowBox.IsEnabled = !connected && !_model.IsRunning;
         if (!connected && _selectedWindow is not null)
             TargetText.Text = "目标窗口：" + _selectedWindow.Title;
-        MoveListText.Text = state.MoveTokens.Count == 0
-            ? "尚未确认任何着法。"
-            : string.Join("　", state.MoveTokens.Select((token, index) => $"{index + 1}.{token}"));
+        RenderMoves(state);
         Board.Refresh();
         RefreshCalibrationState();
     }
+
+    /// <summary>
+    /// The confirmed-move card. The plain text projection stays named MoveListText (empty
+    /// state + automation seam); the visible list is drawn as numbered rows with a side
+    /// dot so a long history reads like a score sheet instead of one wrapped paragraph.
+    /// </summary>
+    private void RenderMoves(JieqiTakeoverState state)
+    {
+        var tokens = state.MoveTokens;
+        MoveListText.Text = tokens.Count == 0
+            ? "尚未确认任何着法。"
+            : string.Join("　", tokens.Select((token, index) => $"{index + 1}.{token}"));
+        MoveListText.IsVisible = tokens.Count == 0;
+        MoveScroll.IsVisible = tokens.Count > 0;
+        MoveCountPill.IsVisible = tokens.Count > 0;
+        MoveCountText.Text = tokens.Count.ToString();
+        MoveRows.Children.Clear();
+        var grew = tokens.Count > _renderedMoveCount;
+        _renderedMoveCount = tokens.Count;
+        if (tokens.Count == 0) return;
+
+        // The replayed board supplies reveal/capture facts; a projection that could not
+        // be replayed still lists its canonical tokens, so no move silently disappears.
+        var history = _board is not null && _board.History.Count == tokens.Count ? _board.History : null;
+        var startRed = !state.StartFen.Contains(" b ", StringComparison.Ordinal);
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var red = startRed == (i % 2 == 0);
+            var haveMove = history is not null;
+            var move = haveMove ? history![i] : default;
+            var detail = haveMove && move.RevealedIdentity != '\0'
+                ? "翻暗得" + PieceName(move.RevealedIdentity)
+                : "走子";
+            if (haveMove && move.CapturedIdentity != '\0')
+                detail += " · 吃" + PieceName(move.CapturedIdentity);
+            var coordinates = haveMove ? $"{move.From.Uci}→{move.To.Uci}" : tokens[i];
+            AddMoveRow(i, red, detail, coordinates, tokens[i]);
+        }
+        // Newest moves are at the bottom; follow the live end only when the line grew, so
+        // a refresh that changes status text does not undo the player's scroll position.
+        if (grew) Dispatcher.UIThread.Post(() => MoveScroll.ScrollToEnd(), DispatcherPriority.Background);
+    }
+
+    private void AddMoveRow(int index, bool red, string detail, string coordinates, string token)
+    {
+        var row = new Border
+        {
+            Background = index % 2 == 0 ? Brush.Parse("#F7F9FC") : Brushes.Transparent,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(9, 5)
+        };
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("26,14,*,Auto"),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        grid.Children.Add(new TextBlock
+        {
+            Text = $"{index + 1}.",
+            FontSize = 11,
+            Foreground = Brush.Parse("#9AA3AF"),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        });
+        var dot = new Ellipse
+        {
+            Width = 8,
+            Height = 8,
+            Fill = Brush.Parse(red ? "#B3282D" : "#2F2A26"),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        Grid.SetColumn(dot, 1);
+        grid.Children.Add(dot);
+        var text = new TextBlock
+        {
+            Text = $"{(red ? "红方" : "黑方")} {detail}（{coordinates}）",
+            FontSize = 12,
+            Foreground = Brush.Parse("#1F2937"),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        Grid.SetColumn(text, 2);
+        grid.Children.Add(text);
+        var canonical = new TextBlock
+        {
+            Text = token,
+            FontSize = 10,
+            Foreground = Brush.Parse("#9AA3AF"),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        Grid.SetColumn(canonical, 3);
+        grid.Children.Add(canonical);
+        row.Child = grid;
+        MoveRows.Children.Add(row);
+    }
+
+    private static string PieceName(char piece) => char.ToUpperInvariant(piece) switch
+    {
+        'R' => "车", 'N' => "马", 'B' => char.IsUpper(piece) ? "相" : "象",
+        'A' => char.IsUpper(piece) ? "仕" : "士", 'K' => char.IsUpper(piece) ? "帅" : "将",
+        'C' => "炮", 'P' => char.IsUpper(piece) ? "兵" : "卒", _ => "子"
+    };
 
     /// <summary>
     /// The one line a paused page shows. It names the pause, the reason the session recorded,
@@ -445,12 +565,17 @@ public partial class JieqiTakeoverView : UserControl
         JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
     {
         if (game is null) return;
+        if (_calibrationDraft is not null) _calibrationDraft.Changed -= CalibrationDraft_Changed;
         _calibrationDraft = new((char[,])game.Board.Clone());
+        _calibrationOriginal = (char[,])game.Board.Clone();
+        _calibrationDraft.Changed += CalibrationDraft_Changed;
         _calibrating = true;
         // Keep the takeover side at the bottom in the draft: flipped == controller is black.
         var controllerRed = CurrentState.ControllerRed;
         var draftFlipped = !controllerRed;
-        Editor.Attach(Board, _calibrationDraft, draftFlipped);
+        // The calibration page is a complete vertical page with its own board, so the
+        // normal page (and its board) can be hidden while the draft is open.
+        Editor.Attach(CalibrationBoard, _calibrationDraft, draftFlipped);
         // Set both BEFORE the first status refresh so the panel never shows a default state
         // that disagrees with the board beside it.
         Editor.SetRedToMove(game.RedToMove);
@@ -458,17 +583,40 @@ public partial class JieqiTakeoverView : UserControl
         // Seed the header 「轮到」 from the draft turn too (no command raised).
         ShowSelection(controllerRed, game.RedToMove);
         RefreshCalibrationState();
+        UpdateDraftHint();
     }
 
     /// <summary>Closes the editor and returns the board to the live projection.</summary>
     public void EndCalibration()
     {
         _calibrating = false;
+        if (_calibrationDraft is not null) _calibrationDraft.Changed -= CalibrationDraft_Changed;
         _calibrationDraft = null;
+        _calibrationOriginal = null;
+        DraftHint.Text = "草稿编辑中";
         Editor.Detach();
+        // The draft board must not keep a stale setup once the page returns to live play.
+        CalibrationBoard.SetupBoard = null;
+        CalibrationBoard.JieqiGame = null;
+        CalibrationBoard.Refresh();
         // Return the board display to the live projection's orientation.
         if (IsBound) ApplyDisplayOrientation(CurrentState.ControllerRed);
         RefreshCalibrationState();
+    }
+
+    private void CalibrationDraft_Changed(object? sender, EventArgs e) => UpdateDraftHint();
+
+    /// <summary>Live "已编辑 N 格" counter: how many squares differ from the position the
+    /// editor opened on. Selection changes refresh it too, but only board differences count.</summary>
+    private void UpdateDraftHint()
+    {
+        if (_calibrationDraft is null || _calibrationOriginal is null) return;
+        var changed = 0;
+        for (var rank = 0; rank < 10; rank++)
+            for (var file = 0; file < 9; file++)
+                if (_calibrationDraft.Board[rank, file] != _calibrationOriginal[rank, file])
+                    changed++;
+        DraftHint.Text = changed == 0 ? "草稿编辑中" : $"草稿编辑中 · 已编辑 {changed} 格";
     }
 
     /// <summary>True while the board is showing an editable draft, not a live session.</summary>
@@ -497,6 +645,9 @@ public partial class JieqiTakeoverView : UserControl
     private void RefreshCalibrationState()
     {
         var busy = _calibrating;
+        // Calibration is its own full page: the live header (start/pause/end, target,
+        // side/turn) is replaced by the draft header, notice and draft selectors.
+        HeaderCard.IsVisible = !busy;
         CalibrationWorkspace.IsVisible = busy;
         NormalWorkspace.IsVisible = !busy;
         CalibrationTurnText.Text = $"{(CurrentState.ControllerRed ? "接管红方" : "接管黑方")} · " +
@@ -540,6 +691,39 @@ public partial class JieqiTakeoverView : UserControl
         Raise(turnRed ? JieqiViewCommand.TurnRed : JieqiViewCommand.TurnBlack);
     }
 
+    /// <summary>Calibration page selectors: the same takeover-side / side-to-move commands
+    /// as the live header, so the draft and the session use one rule set.</summary>
+    private void CalibrationSide_Changed(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!IsBound || CalibrationSideBox.SelectedIndex < 0) return;
+        var controllerRed = CalibrationSideBox.SelectedIndex == 0;
+        Editor?.SetFlipped(!controllerRed);
+        Raise(controllerRed ? JieqiViewCommand.ControllerRed : JieqiViewCommand.ControllerBlack);
+    }
+
+    private void CalibrationTurn_Changed(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!IsBound || CalibrationTurnBox.SelectedIndex < 0) return;
+        var turnRed = CalibrationTurnBox.SelectedIndex == 0;
+        Editor?.SetRedToMove(turnRed);
+        Raise(turnRed ? JieqiViewCommand.TurnRed : JieqiViewCommand.TurnBlack);
+    }
+
+    private void ToggleSettings_Click(object? sender, RoutedEventArgs e) =>
+        ToggleFold(SettingsPanel, sender as Button);
+
+    private void ToggleSummary_Click(object? sender, RoutedEventArgs e) =>
+        ToggleFold(SummaryBody, sender as Button);
+
+    private void ToggleMoves_Click(object? sender, RoutedEventArgs e) =>
+        ToggleFold(MovesBody, sender as Button);
+
+    private static void ToggleFold(Control body, Button? chevron)
+    {
+        body.IsVisible = !body.IsVisible;
+        if (chevron is not null) chevron.Content = body.IsVisible ? "⌃" : "⌄";
+    }
+
     /// <summary>Which side this takeover controls, as chosen on this page.</summary>
     public bool SelectedControllerRed => SideBox.SelectedIndex != 1;
 
@@ -554,6 +738,8 @@ public partial class JieqiTakeoverView : UserControl
         IsBound = false;
         SideBox.SelectedIndex = controllerRed ? 0 : 1;
         TurnBox.SelectedIndex = turnRed ? 0 : 1;
+        CalibrationSideBox.SelectedIndex = controllerRed ? 0 : 1;
+        CalibrationTurnBox.SelectedIndex = turnRed ? 0 : 1;
         IsBound = wasBound;
     }
 

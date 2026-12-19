@@ -1,158 +1,224 @@
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="using:PaddiXiangqi" xmlns:views="using:PaddiXiangqi.Views"
              x:Class="PaddiXiangqi.Views.JieqiTakeoverView"
-             Background="#F5F7FB">
-  <!-- Jieqi takeover page. This control owns its whole board, turn, pool, status and
-       control row: it never reaches into MainWindow state and MainWindow never
-       restyles its children. It is renderable from a fixture with no session,
-       engine or capture device behind it (see JieqiPreviewWindow). -->
-  <Grid RowDefinitions="Auto,*" RowSpacing="10" Margin="10">
-    <Border x:Name="HeaderCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
-      <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
-        <Grid x:Name="ModeRow" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="10">
-          <TextBlock Text="揭棋接管" Classes="heading" FontSize="16" VerticalAlignment="Center"/>
-          <Border x:Name="ConnectionBadge" Grid.Column="1" Classes="sessionBadge" VerticalAlignment="Center">
-            <TextBlock x:Name="ConnectionText" Text="未连接" FontSize="11" FontWeight="SemiBold"/>
-          </Border>
-          <Button x:Name="StartButton" Grid.Column="3" Content="开始接管" Click="Start_Click"
-                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"
-                  ToolTip.Tip="启动自动接管；暂停后可再次点击以恢复"/>
-          <Button x:Name="PauseButton" Grid.Column="4" Content="暂停并校正" Click="Pause_Click"
-                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False" ToolTip.Tip="随时停止接管并在此界面校正局面"/>
-          <Button x:Name="StopButton" Grid.Column="5" Content="结束" Click="Stop_Click"
-                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"
-                  ToolTip.Tip="结束当前会话，回到新局开始前状态"/>
-        </Grid>
-        <!-- Target window + connect controls. 重新定位 is an advanced geometry tool. -->
-        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
-          <TextBlock Text="目标" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
-          <local:SafeComboBox x:Name="WindowBox" Grid.Column="1" MinHeight="32" Height="32" FontSize="12"
-                              PlaceholderText="选择棋盘所在窗口" HorizontalAlignment="Stretch"
-                              SelectionChanged="Window_Changed"/>
-          <Button x:Name="RefreshWindowsButton" Grid.Column="2" Content="↻" ToolTip.Tip="刷新窗口列表"
-                  Click="RefreshWindows_Click" Padding="7,5" FontSize="15" Height="32"/>
-          <Button x:Name="ConnectButton" Grid.Column="3" Classes="primary" Content="连接并同步"
-                  Click="Connect_Click" Padding="9,5" FontSize="12" Height="34"/>
-          <Button x:Name="NewGameButton" Grid.Column="4" Content="新局" Click="NewGame_Click"
-                  Padding="8,5" FontSize="11" Height="32"
-                  ToolTip.Tip="按标准初始局面开始新局：接管方与先手取下方两个选择，不做全盘识别"/>
-          <Button x:Name="RelocateButton" Grid.Column="5" Content="重新定位" Click="Relocate_Click"
-                  Padding="8,5" FontSize="11" Height="32"
-                  ToolTip.Tip="高级：仅在棋盘窗口位置、大小或坐标映射变化时重新确定网格"/>
-        </Grid>
-        <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
-          <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
-          <local:SafeComboBox x:Name="SideBox" Grid.Column="1" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
-                              FontSize="11" SelectionChanged="Side_Changed">
-            <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
-          </local:SafeComboBox>
-          <TextBlock Grid.Column="2" Text="轮到" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
-          <local:SafeComboBox x:Name="TurnBox" Grid.Column="3" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
-                              FontSize="11" SelectionChanged="Turn_Changed">
-            <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
-          </local:SafeComboBox>
-          <Button x:Name="FlipButton" Grid.Column="4" Content="红方在下" Click="FlipDisplay_Click"
-                  Padding="8,4" FontSize="11" MinHeight="30" Height="30"
-                  ToolTip.Tip="仅切换显示方向，不改变识别方向、采样坐标或棋谱"/>
-          <TextBlock x:Name="TargetText" Grid.Column="5" Text="未选择目标窗口" FontSize="11"
-                     Foreground="#718096" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                     HorizontalAlignment="Right"/>
-        </Grid>
-      </Grid>
-    </Border>
+             Background="#EEF1F6">
+  <!-- Jieqi takeover page, vertical layout: control header, board, summary, confirmed
+       moves and the status hint stack in one scrolling column. This control owns its
+       whole board, turn, pool, status and control rows: it never reaches into MainWindow
+       state and MainWindow never restyles its children. It is renderable from a fixture
+       with no session, engine or capture device behind it (see JieqiPreviewWindow). -->
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <Grid MaxWidth="680" HorizontalAlignment="Center" Margin="10">
+      <StackPanel Spacing="10">
 
-    <Grid Grid.Row="1" ColumnDefinitions="1.35*,1*" ColumnSpacing="10" MinHeight="0">
-      <Border Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="8">
-        <Viewbox Stretch="Uniform" StretchDirection="Both">
-          <local:BoardView x:Name="Board" AnimationDurationMs="120" ShowCoordinates="True"
-                           Width="540" Height="600"/>
-        </Viewbox>
-      </Border>
-
-      <!-- Normal takeover: summary, candidate confirmation, move list and status. -->
-      <Grid x:Name="NormalWorkspace" Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8" MinHeight="0">
-        <Border x:Name="SummaryCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="10,8">
-          <StackPanel Spacing="4">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="局面摘要" Classes="sectionTitle" VerticalAlignment="Center"/>
-              <Border x:Name="TurnBadge" Grid.Column="1" Classes="sessionBadge">
-                <TextBlock x:Name="TurnText" Text="红方走棋" FontSize="11" FontWeight="SemiBold"/>
+        <!-- ================= normal: control header ================= -->
+        <Border x:Name="HeaderCard" Classes="card" Padding="14,11">
+          <StackPanel Spacing="10">
+            <Grid x:Name="ModeRow" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+              <TextBlock Text="揭棋接管" Classes="heading" FontSize="20" VerticalAlignment="Center"/>
+              <Border x:Name="ConnectionBadge" Grid.Column="1" Classes="sessionBadge" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse Classes="badgeDot"/>
+                  <TextBlock x:Name="ConnectionText" Text="未连接" FontSize="11" FontWeight="SemiBold"/>
+                </StackPanel>
               </Border>
+              <Button x:Name="StartButton" Grid.Column="3" Classes="primary sm" Content="开始接管"
+                      Click="Start_Click" Height="32" IsEnabled="False"
+                      ToolTip.Tip="启动自动接管；暂停后可再次点击以恢复"/>
+              <Button x:Name="PauseButton" Grid.Column="4" Classes="sm" Content="暂停并校正"
+                      Click="Pause_Click" Height="32" IsEnabled="False"
+                      ToolTip.Tip="随时停止接管并在此界面校正局面"/>
+              <Button x:Name="StopButton" Grid.Column="5" Classes="sm" Content="结束"
+                      Click="Stop_Click" Height="32" IsEnabled="False"
+                      ToolTip.Tip="结束当前会话，回到新局开始前状态"/>
+              <Button x:Name="SettingsChevron" Grid.Column="6" Classes="foldChevron" Content="⌃"
+                      Click="ToggleSettings_Click" ToolTip.Tip="收起连接与对局设置"/>
             </Grid>
-            <TextBlock x:Name="ProgressText" Text="0 手 · 第 0 步" FontSize="11" Foreground="#52647A"/>
-            <TextBlock x:Name="DarkCountText" Text="暗子 红0/黑0" FontSize="11" Foreground="#52647A"/>
-            <TextBlock x:Name="SideText" Text="接管红方" FontSize="11" Foreground="#315DA4"/>
-            <TextBlock x:Name="LastMoveText" Text="尚未落子" FontSize="11" Foreground="#52647A"/>
-            <TextBlock x:Name="RedPoolText" Text="红 -" FontSize="10" Foreground="#A23840" TextWrapping="Wrap"/>
-            <TextBlock x:Name="BlackPoolText" Text="黑 -" FontSize="10" Foreground="#2D3D51" TextWrapping="Wrap"/>
+
+            <!-- Target window + side/turn controls. 重新定位 is an advanced geometry tool. -->
+            <StackPanel x:Name="SettingsPanel" Spacing="8">
+              <Grid x:Name="TargetRow" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                <TextBlock Text="目标" FontSize="12" VerticalAlignment="Center" Foreground="#6B7280"/>
+                <local:SafeComboBox x:Name="WindowBox" Grid.Column="1" MinHeight="32" Height="32" FontSize="12"
+                                    PlaceholderText="选择棋盘所在窗口" HorizontalAlignment="Stretch"
+                                    SelectionChanged="Window_Changed"/>
+                <Button x:Name="RefreshWindowsButton" Grid.Column="2" Classes="sm" Content="↻"
+                        ToolTip.Tip="刷新窗口列表" Click="RefreshWindows_Click" Height="32" Padding="8,5" FontSize="14"/>
+                <Button x:Name="ConnectButton" Grid.Column="3" Classes="primary sm" Content="连接并同步"
+                        Click="Connect_Click" Height="32"/>
+              </Grid>
+              <TextBlock x:Name="TargetText" Text="未选择目标窗口" FontSize="10"
+                         Foreground="#9AA3AF" TextTrimming="CharacterEllipsis"/>
+              <Grid x:Name="SideRow" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
+                <TextBlock Text="接管" FontSize="12" VerticalAlignment="Center" Foreground="#6B7280"/>
+                <local:SafeComboBox x:Name="SideBox" Grid.Column="1" Width="82" SelectedIndex="0" MinHeight="30" Height="30"
+                                    FontSize="12" SelectionChanged="Side_Changed">
+                  <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
+                </local:SafeComboBox>
+                <TextBlock Grid.Column="2" Text="轮到" FontSize="12" VerticalAlignment="Center" Foreground="#6B7280"/>
+                <local:SafeComboBox x:Name="TurnBox" Grid.Column="3" Width="82" SelectedIndex="0" MinHeight="30" Height="30"
+                                    FontSize="12" SelectionChanged="Turn_Changed">
+                  <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
+                </local:SafeComboBox>
+                <Button x:Name="FlipButton" Grid.Column="4" Classes="sm" Content="红方在下" Click="FlipDisplay_Click"
+                        Height="30" ToolTip.Tip="仅切换显示方向，不改变识别方向、采样坐标或棋谱"/>
+                <Button x:Name="NewGameButton" Grid.Column="5" Classes="sm" Content="新局" Click="NewGame_Click"
+                        Height="30" ToolTip.Tip="按标准初始局面开始新局：接管方与先手取下方两个选择，不做全盘识别"/>
+                <Button x:Name="RelocateButton" Grid.Column="6" Classes="sm" Content="重新定位" Click="Relocate_Click"
+                        Height="30" HorizontalAlignment="Left"
+                        ToolTip.Tip="高级：仅在棋盘窗口位置、大小或坐标映射变化时重新确定网格"/>
+              </Grid>
+            </StackPanel>
           </StackPanel>
         </Border>
 
-        <!-- Candidate confirmation: only visible when the identity read needs the player.
-             Each unresolved cell lists the model's Top1/Top2 (real probabilities), the OCR
-             result and any pool rejection, and lets the player pick an identity. Nothing is
-             applied until every cell is confirmed and the whole board validates. -->
-        <Border x:Name="CandidateCard" Grid.Row="1" IsVisible="False"
-                Background="#FFFDF5" BorderBrush="#E6C97A" BorderThickness="1" CornerRadius="12" Padding="10,8">
-          <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+        <!-- ================= normal: board + summary + moves ================= -->
+        <Grid x:Name="NormalWorkspace">
+          <StackPanel Spacing="10">
+            <Border Classes="card" Padding="8">
+              <Viewbox Stretch="Uniform" StretchDirection="Both" MaxWidth="540" MaxHeight="600"
+                       HorizontalAlignment="Center">
+                <local:BoardView x:Name="Board" AnimationDurationMs="120" ShowCoordinates="True"
+                                 Width="540" Height="600"/>
+              </Viewbox>
+            </Border>
+
+            <Border x:Name="SummaryCard" Classes="card" Padding="14,12">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="局面摘要" Classes="sectionTitle" VerticalAlignment="Center"/>
+                  <Border x:Name="TurnBadge" Grid.Column="1" Classes="sessionBadge connected" VerticalAlignment="Center">
+                    <TextBlock x:Name="TurnText" Text="红方走棋" FontSize="11" FontWeight="SemiBold"/>
+                  </Border>
+                  <Button x:Name="SummaryChevron" Grid.Column="3" Classes="foldChevron" Content="⌃"
+                          Click="ToggleSummary_Click" ToolTip.Tip="收起局面摘要"/>
+                </Grid>
+                <StackPanel x:Name="SummaryBody" Spacing="7">
+                  <WrapPanel ItemSpacing="14" LineSpacing="4">
+                    <TextBlock x:Name="ProgressText" Text="0 手 · 第 0 步" FontSize="12" Foreground="#4B5563"/>
+                    <TextBlock x:Name="DarkCountText" Text="暗子 红0/黑0" FontSize="12" Foreground="#4B5563"/>
+                    <TextBlock x:Name="SideText" Text="接管红方" FontSize="12" Foreground="#2B5CD9"/>
+                    <TextBlock x:Name="LastMoveText" Text="尚未落子" FontSize="12" Foreground="#4B5563"/>
+                  </WrapPanel>
+                  <WrapPanel ItemSpacing="18" LineSpacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="0">
+                      <Ellipse Classes="sideDot" Fill="#B3282D"/>
+                      <TextBlock x:Name="RedPoolText" Text="红 -" FontSize="11" Foreground="#B3282D" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="0">
+                      <Ellipse Classes="sideDot" Fill="#2F2A26"/>
+                      <TextBlock x:Name="BlackPoolText" Text="黑 -" FontSize="11" Foreground="#2F2A26" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </WrapPanel>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Candidate confirmation: only visible when the identity read needs the player.
+                 Each unresolved cell lists the model's Top1/Top2 (real probabilities), the OCR
+                 result and any pool rejection, and lets the player pick an identity. Nothing is
+                 applied until every cell is confirmed and the whole board validates. -->
+            <Border x:Name="CandidateCard" IsVisible="False"
+                    Background="#FDF4DD" BorderBrush="#EFDCAA" BorderThickness="1" CornerRadius="10" Padding="14,12">
+              <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="7">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock x:Name="CandidateTitle" Text="待确认棋子" Classes="sectionTitle" Foreground="#8A6116" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="CandidateCountText" Grid.Column="1" Text="" FontSize="11" Foreground="#8A6116"/>
+                </Grid>
+                <WrapPanel x:Name="CandidateCellChips" Grid.Row="1" Orientation="Horizontal" ItemSpacing="6" LineSpacing="6"/>
+                <StackPanel x:Name="CandidateOptions" Grid.Row="2" Spacing="6"/>
+              </Grid>
+            </Border>
+
+            <Border Classes="card" Padding="14,12">
+              <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="已确认着法" Classes="sectionTitle" VerticalAlignment="Center"/>
+                  <Border x:Name="MoveCountPill" Grid.Column="1" Classes="countPill" IsVisible="False" VerticalAlignment="Center" Margin="2,0,0,0">
+                    <TextBlock x:Name="MoveCountText" Text="0"/>
+                  </Border>
+                  <Button x:Name="MovesChevron" Grid.Column="3" Classes="foldChevron" Content="⌃"
+                          Click="ToggleMoves_Click" ToolTip.Tip="收起已确认着法"/>
+                </Grid>
+                <StackPanel x:Name="MovesBody" Grid.Row="1" Spacing="6">
+                  <TextBlock x:Name="MoveListText" Text="尚未确认任何着法。" FontSize="12"
+                             Foreground="#35445B" TextWrapping="Wrap" LineHeight="19"/>
+                  <ScrollViewer x:Name="MoveScroll" MaxHeight="230" VerticalScrollBarVisibility="Auto" IsVisible="False">
+                    <StackPanel x:Name="MoveRows" Spacing="2"/>
+                  </ScrollViewer>
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <Border Background="#E8EEFC" BorderBrush="#2B5CD9" BorderThickness="4,0,0,0"
+                    CornerRadius="8" Padding="12,9">
+              <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto">
+                <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"
+                           FontSize="12" Foreground="#345476" TextWrapping="Wrap"/>
+              </ScrollViewer>
+            </Border>
+          </StackPanel>
+        </Grid>
+
+        <!-- ================= calibration: full-page draft editor ================= -->
+        <Grid x:Name="CalibrationWorkspace" IsVisible="False">
+          <StackPanel Spacing="10">
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock x:Name="CandidateTitle" Text="待确认棋子" Classes="sectionTitle" VerticalAlignment="Center"/>
-              <TextBlock x:Name="CandidateCountText" Grid.Column="1" Text="" FontSize="11" Foreground="#8A6A1F"/>
+              <TextBlock Text="正在校准揭棋局面" Classes="heading" FontSize="18" VerticalAlignment="Center"/>
+              <Button x:Name="CloseCalibrationButton" Grid.Column="1" Classes="foldChevron" Content="✕"
+                      FontSize="16" Foreground="#6B7280" Padding="6,0"
+                      Click="CancelCalibration_Click" ToolTip.Tip="放弃草稿并返回接管界面"/>
             </Grid>
-            <WrapPanel x:Name="CandidateCellChips" Grid.Row="1" Orientation="Horizontal" ItemSpacing="6" LineSpacing="6"/>
-            <StackPanel x:Name="CandidateOptions" Grid.Row="2" Spacing="6"/>
-          </Grid>
-        </Border>
 
-        <Border Grid.Row="2" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="10,8" MinHeight="0">
-          <Grid RowDefinitions="Auto,*" RowSpacing="6">
-            <TextBlock Text="已确认着法" Classes="sectionTitle"/>
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-              <TextBlock x:Name="MoveListText" Text="尚未确认任何着法。" FontSize="11"
-                         Foreground="#35445B" TextWrapping="Wrap" LineHeight="19"/>
-            </ScrollViewer>
-          </Grid>
-        </Border>
+            <Border Background="#FDF4DD" BorderBrush="#EFDCAA" BorderThickness="1" CornerRadius="10" Padding="12,10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="自动接管已暂停，棋盘为独立草稿。修改仅作用于草稿，不影响已确认局面。"
+                           FontSize="12" FontWeight="SemiBold" Foreground="#8A6116" TextWrapping="Wrap"/>
+                <TextBlock x:Name="CalibrationTurnText" Text="接管红方 · 红方走棋" FontSize="12"
+                           Foreground="#2B5CD9" TextWrapping="Wrap"/>
+                <TextBlock Text="草稿中的「轮到」用于校正当前行棋方；接管方在上方选择。确认后点「开始接管」继续。"
+                           FontSize="11" Foreground="#8A6116" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
 
-        <Border Grid.Row="3" Background="#F0F5FD" BorderBrush="#A9C2EB" BorderThickness="3,0,0,0"
-                CornerRadius="6" Padding="10,8">
-          <ScrollViewer MaxHeight="80" VerticalScrollBarVisibility="Auto">
-            <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"
-                       FontSize="11" Foreground="#345476" TextWrapping="Wrap"/>
-          </ScrollViewer>
-        </Border>
-      </Grid>
+            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+              <TextBlock Text="接管" FontSize="12" VerticalAlignment="Center" Foreground="#6B7280"/>
+              <local:SafeComboBox x:Name="CalibrationSideBox" Grid.Column="1" Width="82" SelectedIndex="0" MinHeight="30" Height="30"
+                                  FontSize="12" SelectionChanged="CalibrationSide_Changed">
+                <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
+              </local:SafeComboBox>
+              <TextBlock Grid.Column="2" Text="轮到" FontSize="12" VerticalAlignment="Center" Foreground="#6B7280"/>
+              <local:SafeComboBox x:Name="CalibrationTurnBox" Grid.Column="3" Width="82" SelectedIndex="0" MinHeight="30" Height="30"
+                                  FontSize="12" SelectionChanged="CalibrationTurn_Changed">
+                <ComboBoxItem Content="红方"/><ComboBoxItem Content="黑方"/>
+              </local:SafeComboBox>
+              <TextBlock x:Name="DraftHint" Grid.Column="5" Text="草稿编辑中" FontSize="11" Foreground="#9AA3AF" VerticalAlignment="Center"/>
+            </Grid>
 
-      <!-- Paused calibration: a separate three-band layout. The editor lives in the *
-           row so its own ScrollViewer gets a finite height; the action bar is pinned. -->
-      <Grid x:Name="CalibrationWorkspace" Grid.Column="1" RowDefinitions="Auto,*,Auto" RowSpacing="8"
-            MinHeight="0" IsVisible="False">
-        <Border Background="#FFF7E8" BorderBrush="#E8CEA6" BorderThickness="1" CornerRadius="10" Padding="10,8">
-          <StackPanel Spacing="3">
-            <TextBlock Text="正在校准揭棋局面" Classes="sectionTitle" Foreground="#8A5A22"/>
-            <TextBlock Text="自动接管已暂停，棋盘为独立草稿。修改仅作用于草稿，不影响已确认局面。"
-                       FontSize="11" Foreground="#715235" TextWrapping="Wrap"/>
-            <TextBlock x:Name="CalibrationTurnText" Text="接管红方 · 红方走棋" FontSize="11" Foreground="#48607D" TextWrapping="Wrap"/>
-            <TextBlock Text="草稿中的「轮到」用于校正当前行棋方；接管方在上方选择。确认后点「开始接管」继续。"
-                       FontSize="11" Foreground="#715235" TextWrapping="Wrap"/>
+            <Border Classes="card" Padding="8">
+              <Viewbox Stretch="Uniform" StretchDirection="Both" MaxWidth="540" MaxHeight="600"
+                       HorizontalAlignment="Center">
+                <local:BoardView x:Name="CalibrationBoard" AnimationDurationMs="120" ShowCoordinates="True"
+                                 Width="540" Height="600"/>
+              </Viewbox>
+            </Border>
+
+            <views:JieqiPositionEditorPanel x:Name="Editor"/>
+
+            <Border Classes="card" Padding="10,8">
+              <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                <Button x:Name="DiscardCalibrationButton" Classes="sm" Content="放弃修改" Click="CancelCalibration_Click"
+                        Height="34" ToolTip.Tip="丢弃草稿，恢复暂停前的局面；不自动恢复接管"/>
+                <Button x:Name="ResumeInCalibrationButton" Classes="sm" Content="开始接管（不采用草稿）" Click="Start_Click"
+                        Height="34" IsEnabled="False" ToolTip.Tip="保留已确认局面，直接恢复自动接管"/>
+                <Button x:Name="ApplyCalibrationButton" Classes="primary sm" Content="应用校正并开始接管"
+                        Click="ApplyCalibration_Click" Height="34"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </Border>
+        </Grid>
 
-        <Border Grid.Row="1" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="6" MinHeight="0">
-          <views:JieqiPositionEditorPanel x:Name="Editor"/>
-        </Border>
-
-        <Border Grid.Row="2" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="10" Padding="10,8">
-          <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10">
-            <Button x:Name="DiscardCalibrationButton" Content="放弃修改" Click="CancelCalibration_Click"
-                    VerticalAlignment="Center" ToolTip.Tip="丢弃草稿，恢复暂停前的局面；不自动恢复接管"/>
-            <Button x:Name="ResumeInCalibrationButton" Grid.Column="1" Content="开始接管（不采用草稿）" Click="Start_Click"
-                    VerticalAlignment="Center" IsEnabled="False" ToolTip.Tip="保留已确认局面，直接恢复自动接管"/>
-            <Button x:Name="ApplyCalibrationButton" Grid.Column="2" Content="应用校正并开始接管" Classes="primary"
-                    Click="ApplyCalibration_Click" HorizontalAlignment="Stretch"/>
-          </Grid>
-        </Border>
-      </Grid>
+      </StackPanel>
     </Grid>
-  </Grid>
+  </ScrollViewer>
 </UserControl>

@@ -5,7 +5,7 @@
         x:Class="PaddiXiangqi.Views.MainWindow"
         Title="Paddi象棋 · 揭棋自动接管"
         Icon="{x:Static local:BrandAssets.Icon}"
-        Width="1360" Height="880" MinWidth="900" MinHeight="620"
+        Width="720" Height="960" MinWidth="660" MinHeight="640"
         Background="#F2F5FA" RequestedThemeVariant="Light"
         FontFamily="Microsoft YaHei, PingFang SC, Noto Sans SC">
   <Grid RowDefinitions="48,Auto,*">

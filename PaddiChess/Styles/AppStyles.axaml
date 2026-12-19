@@ -42,9 +42,60 @@
       <Setter Property="MinHeight" Value="36"/>
       <Setter Property="Padding" Value="10,4"/>
     </Style>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="#FFFFFF"/>
+      <Setter Property="BorderBrush" Value="#E3E8F0"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="12"/>
+      <Setter Property="BoxShadow" Value="0 1 2 0 #0D1F2937, 0 4 14 0 #0F1F2937"/>
+    </Style>
+    <Style Selector="Button.sm">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Height" Value="30"/>
+    </Style>
+    <Style Selector="Button.foldChevron">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="4,0"/>
+      <Setter Property="MinWidth" Value="24"/>
+      <Setter Property="Height" Value="24"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="#9AA3AF"/>
+    </Style>
+    <Style Selector="Button.foldChevron:pointerover">
+      <Setter Property="Background" Value="#F2F5FA"/>
+    </Style>
+    <Style Selector="Border.countPill">
+      <Setter Property="Background" Value="#E8EEFC"/>
+      <Setter Property="CornerRadius" Value="9"/>
+      <Setter Property="Padding" Value="7,1"/>
+      <Setter Property="MinWidth" Value="22"/>
+    </Style>
+    <Style Selector="Border.countPill TextBlock">
+      <Setter Property="Foreground" Value="#2B5CD9"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Ellipse.badgeDot">
+      <Setter Property="Width" Value="6"/>
+      <Setter Property="Height" Value="6"/>
+      <Setter Property="Fill" Value="#9AA3AF"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+    </Style>
+    <Style Selector="Ellipse.sideDot">
+      <Setter Property="Width" Value="8"/>
+      <Setter Property="Height" Value="8"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,7,0"/>
+    </Style>
     <Style Selector="Border.sessionBadge">
       <Setter Property="Background" Value="#EDF1F6"/>
-      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="CornerRadius" Value="9"/>
       <Setter Property="Padding" Value="8,4"/>
     </Style>
     <Style Selector="Border.sessionBadge TextBlock">
@@ -54,27 +105,36 @@
       <Setter Property="Background" Value="#EAF1FE"/>
     </Style>
     <Style Selector="Border.sessionBadge.connected TextBlock">
-      <Setter Property="Foreground" Value="#315DA4"/>
+      <Setter Property="Foreground" Value="#2B5CD9"/>
+    </Style>
+    <Style Selector="Border.sessionBadge.connected Ellipse.badgeDot">
+      <Setter Property="Fill" Value="#2B5CD9"/>
     </Style>
     <Style Selector="Border.sessionBadge.running">
-      <Setter Property="Background" Value="#E8F5EF"/>
+      <Setter Property="Background" Value="#E2F4E8"/>
     </Style>
     <Style Selector="Border.sessionBadge.running TextBlock">
-      <Setter Property="Foreground" Value="#267653"/>
+      <Setter Property="Foreground" Value="#1F8A4C"/>
+    </Style>
+    <Style Selector="Border.sessionBadge.running Ellipse.badgeDot">
+      <Setter Property="Fill" Value="#1F8A4C"/>
     </Style>
     <Style Selector="Border.sessionBadge.waiting">
-      <Setter Property="Background" Value="#FFF3DF"/>
+      <Setter Property="Background" Value="#FDF4DD"/>
     </Style>
     <Style Selector="Border.sessionBadge.waiting TextBlock">
-      <Setter Property="Foreground" Value="#95651D"/>
+      <Setter Property="Foreground" Value="#8A6116"/>
+    </Style>
+    <Style Selector="Border.sessionBadge.waiting Ellipse.badgeDot">
+      <Setter Property="Fill" Value="#B7791F"/>
     </Style>
     <Style Selector="Button.primary">
-      <Setter Property="Background" Value="#345DAB"/>
+      <Setter Property="Background" Value="#2B5CD9"/>
       <Setter Property="Foreground" Value="White"/>
-      <Setter Property="BorderBrush" Value="#345DAB"/>
+      <Setter Property="BorderBrush" Value="#2B5CD9"/>
     </Style>
     <Style Selector="Button.primary:pointerover">
-      <Setter Property="Background" Value="#274D97"/>
+      <Setter Property="Background" Value="#1E46B0"/>
     </Style>
     <Style Selector="Button.primary:disabled">
       <Setter Property="Background" Value="#E4EAF4"/>
@@ -82,7 +142,7 @@
       <Setter Property="Foreground" Value="#77859A"/>
     </Style>
     <Style Selector="Button:focus-visible">
-      <Setter Property="BorderBrush" Value="#345DAB"/>
+      <Setter Property="BorderBrush" Value="#2B5CD9"/>
     </Style>
     <Style Selector="Button.workspaceNav">
       <Setter Property="Background" Value="Transparent"/>
@@ -95,16 +155,16 @@
       <Setter Property="Foreground" Value="#315DA4"/>
     </Style>
     <Style Selector="TextBlock.heading">
-      <Setter Property="FontSize" Value="17"/>
+      <Setter Property="FontSize" Value="18"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="#202E43"/>
+      <Setter Property="Foreground" Value="#243B6B"/>
     </Style>
     <Style Selector="TextBlock.muted">
-      <Setter Property="Foreground" Value="#65748A"/>
+      <Setter Property="Foreground" Value="#6B7280"/>
     </Style>
     <Style Selector="TextBlock.sectionTitle">
-      <Setter Property="Foreground" Value="#35445B"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="#243B6B"/>
+      <Setter Property="FontSize" Value="14"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="TabItem">
