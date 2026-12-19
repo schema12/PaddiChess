@@ -62,6 +62,32 @@ public class MainWindowJieqiModeTests
     }
 
     [Fact]
+    public async Task MainWindowKeepsItsDeclaredCompactMinimumWidth()
+    {
+        // The placement helper used to overwrite MinWidth with 900, so the responsive
+        // page could never reach its narrow layout. The window's own XAML value is the
+        // single source of truth; this pins it and catches a reintroduced override.
+        await JieqiUiSession.Session.Dispatch(async () =>
+        {
+            var (window, previous, folder) = Open();
+            try
+            {
+                Assert.Equal(580, window.MinWidth);
+                Assert.Equal(640, window.MinHeight);
+                await Task.CompletedTask;
+            }
+            finally
+            {
+                window.Close();
+                await Get<Task>(window, "_cleanupTask");
+                Environment.SetEnvironmentVariable("PADDI_SETTINGS_PATH", previous);
+                try { Directory.Delete(folder, true); } catch { }
+            }
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
     public async Task ClosingTheWindowStopsAndAwaitsTheJieqiTask()
     {
         await JieqiUiSession.Session.Dispatch(async () =>

@@ -19,7 +19,7 @@ namespace PaddiXiangqi.Tests;
 public class JieqiTakeoverViewTests
 {
     private static readonly (int Width, int Height)[] Sizes =
-        [(620, 700), (720, 960), (720, 1400), (1000, 800), (1200, 700), (1360, 880)];
+        [(580, 700), (620, 700), (720, 960), (720, 1400), (1000, 800), (1200, 700), (1360, 880)];
 
     private static void Capture(Window window, string name)
     {

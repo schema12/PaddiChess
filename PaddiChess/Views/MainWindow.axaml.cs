@@ -34,7 +34,10 @@ public partial class MainWindow : Window
         // physical pixels while Window bounds are DIPs; WindowPlacementHelper converts.
         // A restored position outside the current monitor is corrected back into view.
         var saved = _preferences.MainWindowWidth > 0 && _preferences.MainWindowHeight > 0;
-        WindowPlacementHelper.Apply(this, 1360, 880, 900, 620,
+        // The placement helper used to overwrite MinWidth/MinHeight with 900/620, which
+        // silently made the responsive page unable to shrink below 900 DIPs. Pass the
+        // values declared on this window instead, so the XAML stays the one source.
+        WindowPlacementHelper.Apply(this, Width, Height, MinWidth, MinHeight,
             saved, _preferences.MainWindowWidth, _preferences.MainWindowHeight,
             new PixelPoint(_preferences.MainWindowX, _preferences.MainWindowY));
         if (_preferences.MainWindowMaximized) WindowState = WindowState.Maximized;
