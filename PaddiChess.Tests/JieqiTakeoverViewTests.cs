@@ -152,7 +152,7 @@ public class JieqiTakeoverViewTests
                 var start = page.FindControl<Button>("StartButton")!;
                 var relocate = page.FindControl<Button>("RelocateButton")!;
                 Assert.True(connect.IsEnabled, "未连接时连接按钮必须可用");
-                Assert.Equal("① 连接并同步", connect.Content);
+                Assert.Equal("连接并同步", connect.Content);
                 Assert.True(refresh.IsEnabled, "未连接时刷新窗口按钮必须可用");
                 Assert.True(windowBox.IsEnabled, "未连接时必须能选择目标窗口");
                 Assert.False(start.IsEnabled, "未连接时不应允许开始接管");
@@ -289,7 +289,7 @@ public class JieqiTakeoverViewTests
                 page.LoadFixture(JieqiTakeoverViewModel.Fixtures.Connected);
                 window.UpdateLayout();
                 Assert.False(page.FindControl<Button>("ConnectButton")!.IsEnabled);
-                Assert.Equal("① 已连接", page.FindControl<Button>("ConnectButton")!.Content);
+                Assert.Equal("连接并同步", page.FindControl<Button>("ConnectButton")!.Content);
                 Assert.True(page.FindControl<Button>("RelocateButton")!.IsEnabled);
                 Assert.True(page.FindControl<Button>("StartButton")!.IsEnabled);
                 Assert.False(page.FindControl<SafeComboBox>("WindowBox")!.IsEnabled);

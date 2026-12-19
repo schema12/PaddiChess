@@ -494,33 +494,35 @@ public class JieqiReliabilityPhase4Tests
                 Dispatcher.UIThread.RunJobs();
 
                 var pause = page.FindControl<Button>("PauseButton")!;
-                var resume = page.FindControl<Button>("ResumeButton")!;
+                var start = page.FindControl<Button>("StartButton")!;
                 Assert.True(pause.IsEnabled, "运行/已连接时暂停按钮必须可用");
-                Assert.False(resume.IsEnabled, "运行中不应显示恢复按钮为可用");
+                Assert.True(start.IsEnabled, "已连接且循环未运行时「开始接管」可用");
                 pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Dispatcher.UIThread.RunJobs();
                 Assert.Contains(JieqiViewCommand.PauseAndCalibrate, commands);
 
-                // Paused state: both pause entry and resume are clickable, not greyed by busy.
+                // Paused state: the unified Start entry is clickable, not greyed by busy or a
+                // Phase whitelist. There is no separate Resume button anymore.
                 session.RequestUserPause();
                 page.Bind(session);
                 window.UpdateLayout();
                 Dispatcher.UIThread.RunJobs();
                 Assert.True(session.UserPaused);
                 Assert.True(pause.IsEnabled, "暂停状态下仍可重新打开校正");
-                Assert.True(resume.IsEnabled, "暂停后恢复接管必须可用");
+                Assert.True(start.IsEnabled, "暂停后「开始接管」必须可用");
+                Assert.Null(page.FindControl<Button>("ResumeButton"));
                 commands.Clear();
-                resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Dispatcher.UIThread.RunJobs();
-                Assert.Contains(JieqiViewCommand.ResumeTakeover, commands);
+                Assert.Contains(JieqiViewCommand.Start, commands);
 
-                // Calibration draft open: the control row stays visible and resume is clickable.
+                // Calibration draft open: the control row stays visible and Start is clickable.
                 page.BeginCalibration(session.Game, false);
                 window.UpdateLayout();
                 Dispatcher.UIThread.RunJobs();
                 Assert.True(page.IsCalibrating);
                 Assert.True(pause.IsEnabled, "校正期间暂停按钮不得被置灰");
-                Assert.True(resume.IsEnabled, "校正期间恢复按钮不得被置灰");
+                Assert.True(start.IsEnabled, "校正期间「开始接管」不得被置灰");
                 Assert.True(page.FindControl<Button>("ResumeInCalibrationButton")!.IsEnabled);
             }
             finally

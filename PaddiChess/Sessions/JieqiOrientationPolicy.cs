@@ -39,4 +39,9 @@ public static class JieqiOrientationPolicy
         return blackKings == 1 && redKings == 1 &&
             blackKingRow is >= 0 and <= 2 && redKingRow is >= 7 and <= 9;
     }
+
+    /// <summary>The default takeover side: whoever sits at the BOTTOM of the screenshot,
+    /// not a fixed red. <paramref name="redAtTop"/> true means red is at the top, so the
+    /// bottom side is black; false means red is at the bottom.</summary>
+    public static bool DefaultControllerRed(bool redAtTop) => !redAtTop;
 }

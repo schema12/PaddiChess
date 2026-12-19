@@ -35,12 +35,13 @@ public sealed record JieqiTakeoverState(
     IReadOnlyList<JieqiSessionEvent> Events,
     bool CanStart,
     bool CanStop,
-    bool CanCorrectTurn)
+    bool CanCorrectTurn,
+    bool SideToMoveProven = true)
 {
     /// <summary>An empty, disconnected projection used before any session exists.</summary>
     public static JieqiTakeoverState Idle { get; } = new(
         JieqiPhase.Idle, "", true, true, 0, 0, "", "", "", "-", "-", "-", 0, 0, null, null, null,
-        [], [], false, false, false);
+        [], [], false, false, false, true);
 }
 
 /// <summary>
@@ -68,6 +69,9 @@ public sealed class JieqiTakeoverViewModel
     public bool HasCandidateCells { get; set; }
     public bool CanStop => _snapshot.CanStop;
     public bool CanCorrectTurn => _snapshot.CanCorrectTurn;
+    /// <summary>Whether the current side-to-move was proven by history/opening; false when
+    /// the user must confirm it (a mid-game current-board root).</summary>
+    public bool SideToMoveProven => _snapshot.SideToMoveProven;
     /// <summary>Calibration is a separate capability from stopping the loop: every connected
     /// state, including both paused ones, must be able to open the in-page editor.</summary>
     public bool CanEnterCalibration => IsConnected && _snapshot.Phase is

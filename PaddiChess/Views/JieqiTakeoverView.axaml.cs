@@ -42,9 +42,6 @@ public partial class JieqiTakeoverView : UserControl
     private bool _applyBusy;
     // The most recent operation result (success or failure layer) shown while paused.
     private string? _operationFeedback;
-    // Rebuilding a root discards the recorded line, so it takes two clicks: the first asks,
-    // the second confirms. Any other action clears it.
-    private bool _rebuildArmed;
 
     /// <summary>Raised when the user asks to connect, refresh windows, start, stop,
     /// relocate or change side/turn.</summary>
@@ -310,8 +307,6 @@ public partial class JieqiTakeoverView : UserControl
         RenderCandidates();
     }
 
-    private void RetryRecognition_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.RetryRecognition);
-
     private void NewGame_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.NewGame);
 
     /// <summary>
@@ -344,22 +339,21 @@ public partial class JieqiTakeoverView : UserControl
         RedPoolText.Text = "红 " + state.RedPoolText;
         BlackPoolText.Text = "黑 " + state.BlackPoolText;
         TargetText.Text = _model.TargetText;
+        // The selectors are the unified takeover-side / side-to-move configuration. A live
+        // session is the authority: reflect its current values without raising commands.
+        if (IsBound) ShowSelection(state.ControllerRed, state.RedToMove);
         // The bottom line must never contradict the badge and the Start button.
         // A paused session is CONNECTED, so the old rule ("a connection notice outranks the
         // idle projection once connected") fell through to the session's own Status — but the
         // wording produced right after connecting ("已连接，可开始接管") is a NOTICE that was
-        // set once and never cleared. With Start disabled by the pause, the page said both
-        // "已暂停·需核对落子" and "已连接，可开始接管".
+        // set once and never cleared. The pause line now names the real reason and the
+        // unified 「开始接管」 entry, which stays clickable while paused.
         RenderStatusLine();
-        StartButton.IsEnabled = _model.CanStart;
-        StopButton.IsEnabled = _model.CanStop;
         // Connect is available only while no session exists; once connected the
-        // "重新定位" button re-runs the connect/correction flow.
+        // "重新定位" button re-runs the geometry/correction flow.
         var connected = _model.IsConnected;
         ConnectButton.IsEnabled = !connected && !_model.IsRunning;
-        ConnectButton.Content = connected ? "① 已连接" : "① 连接并同步";
         RefreshWindowsButton.IsEnabled = !connected && !_model.IsRunning;
-        RelocateButton.IsEnabled = connected && !_model.IsRunning;
         // The two selectors are also the connect parameters: before a session exists they
         // say which side this takeover will control and who moves first. They used to be
         // disabled until a session existed, so a choice made on this page before connecting
@@ -379,23 +373,22 @@ public partial class JieqiTakeoverView : UserControl
 
     /// <summary>
     /// The one line a paused page shows. It names the pause, the reason the session recorded,
-    /// and the action that can actually resolve it. Start stays disabled while paused — that
-    /// safety rule is untouched; this only stops the page from advertising an action it has
-    /// just refused.
+    /// and the action that can actually resolve it: Start is the unified start/resume entry
+    /// and is always clickable while a session exists and the loop is not running.
     /// </summary>
     private static string PauseAction(JieqiTakeoverViewModel model) =>
         model.HasCandidateCells
             ? "请在下方候选格确认身份；确认后会自动重新同步网页局面。"
             : model.Phase == JieqiPhase.PausedAmbiguity
-                ? "请点击「重新定位」重新读取棋盘，或点「暂停并校正」直接核对。"
-                : "请点击「重新定位」重新读取棋盘后继续。";
+                ? "可点「开始接管」按当前画面重新同步，或点「暂停并校正」直接核对。"
+                : "可点「开始接管」重新同步当前画面后继续。";
 
     private string PauseLine(JieqiTakeoverViewModel model)
     {
         var reason = string.IsNullOrWhiteSpace(model.StatusText) ? null : model.StatusText;
-        // A pause caused by an unnameable dark piece is answered by naming it in place; every
-        // other pause is answered by re-reading the board, which is what 重新定位 does. The
-        // candidate panel is the difference between the two.
+        // A pause caused by an unnameable dark piece is answered by naming it in place;
+        // every other pause is answered by the unified 「开始接管」 entry, which re-reads the
+        // current page and keeps the old root when provable or adopts the current board.
         var action = PauseAction(model);
         return reason is null ? action : reason + "\n" + action;
     }
@@ -436,27 +429,7 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Relocate_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.Relocate);
 
-    private void RebuildRoot_Click(object? sender, RoutedEventArgs e)
-    {
-        if (!_rebuildArmed)
-        {
-            _rebuildArmed = true;
-            _operationFeedback = "重建新根会丢弃当前已确认棋谱，并以网页当前画面建立新的基准。\n" +
-                "请再点一次「确认丢弃原棋谱并重建」；点其他任何按钮可取消。";
-            RenderStatusLine();
-            return;
-        }
-        _rebuildArmed = false;
-        _operationFeedback = null;
-        Raise(JieqiViewCommand.RebuildRoot);
-    }
-
-    /// <summary>Any other command cancels an armed rebuild, so it can never fire by accident.</summary>
-    public void CancelArmedRebuild() => _rebuildArmed = false;
-
     private void Pause_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.PauseAndCalibrate);
-
-    private void Resume_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ResumeTakeover);
 
     private void ApplyCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ApplyCalibration);
 
@@ -465,18 +438,25 @@ public partial class JieqiTakeoverView : UserControl
     /// <summary>Opens the in-place calibration editor on a copy of the confirmed board.
     /// <para>The side to move and both sides' capture records come from the live session.
     /// The editor defaults to "red to move, nothing captured", so a mid-game draft used to
-    /// produce a different FEN than the position it was opened on — even with no edit.</para></summary>
+    /// produce a different FEN than the position it was opened on — even with no edit.</para>
+    /// <para>The draft is FLIPPED so the takeover side sits at the bottom of the board,
+    /// matching the header 「接管」 selector and the live display.</para></summary>
     public void BeginCalibration(JieqiGame game, bool flipped,
         JieqiCaptureState? redCaptures = null, JieqiCaptureState? blackCaptures = null)
     {
         if (game is null) return;
         _calibrationDraft = new((char[,])game.Board.Clone());
         _calibrating = true;
-        Editor.Attach(Board, _calibrationDraft, flipped);
+        // Keep the takeover side at the bottom in the draft: flipped == controller is black.
+        var controllerRed = CurrentState.ControllerRed;
+        var draftFlipped = !controllerRed;
+        Editor.Attach(Board, _calibrationDraft, draftFlipped);
         // Set both BEFORE the first status refresh so the panel never shows a default state
         // that disagrees with the board beside it.
         Editor.SetRedToMove(game.RedToMove);
         Editor.SetCaptures(redCaptures, blackCaptures);
+        // Seed the header 「轮到」 from the draft turn too (no command raised).
+        ShowSelection(controllerRed, game.RedToMove);
         RefreshCalibrationState();
     }
 
@@ -486,6 +466,8 @@ public partial class JieqiTakeoverView : UserControl
         _calibrating = false;
         _calibrationDraft = null;
         Editor.Detach();
+        // Return the board display to the live projection's orientation.
+        if (IsBound) ApplyDisplayOrientation(CurrentState.ControllerRed);
         RefreshCalibrationState();
     }
 
@@ -501,7 +483,9 @@ public partial class JieqiTakeoverView : UserControl
         return (Editor.RedCaptures, Editor.BlackCaptures);
     }
 
-    /// <summary>The draft FEN, pool and captures the host must apply.</summary>
+    /// <summary>The draft FEN, pool and captures the host must apply. The side to move in
+    /// the FEN is the one the player chose in the editor draft (草稿中的「轮到」), so the
+    /// unified side-to-move correction flows through the same apply path.</summary>
     public (string Fen, JieqiCaptureState Red, JieqiCaptureState Black)? CalibrationResult()
     {
         if (!_calibrating) return null;
@@ -513,44 +497,47 @@ public partial class JieqiTakeoverView : UserControl
     private void RefreshCalibrationState()
     {
         var busy = _calibrating;
-        // Calibration is a distinct layout, but the pause/resume controls stay reachable:
-        // the player has the highest priority to stop or resume takeover at any stage,
-        // including while a draft editor is open. Internal busy flags must never grey out
-        // pause/resume — only the absence of a live session should.
         CalibrationWorkspace.IsVisible = busy;
         NormalWorkspace.IsVisible = !busy;
         CalibrationTurnText.Text = $"{(CurrentState.ControllerRed ? "接管红方" : "接管黑方")} · " +
             $"{(CurrentState.RedToMove ? "红方走棋" : "黑方走棋")}";
-        var canPause = IsBound && _model.CanEnterCalibration;
-        // Resume belongs to a PAUSED session (user pause or a verification pause), not to
-        // a freshly connected session that has simply not started yet. NeedsAttention is
-        // the projection's paused-state flag; a calibration draft does not clear it.
-        var canResume = IsBound && _model.IsConnected && _model.NeedsAttention;
-        StartButton.IsEnabled = !busy && _model.CanStart;
-        PauseButton.IsEnabled = canPause;
-        ResumeButton.IsEnabled = canResume;
-        ResumeInCalibrationButton.IsEnabled = canResume;
-        StopButton.IsEnabled = !busy && _model.CanStop;
-        // "重新识别" only makes sense against a live, bound session. An unbound page must
-        // not offer a button that then reports "尚未连接" when clicked.
-        RetryRecognitionButton.IsEnabled = !busy && IsBound && _model.IsConnected && !_model.IsRunning;
-        RebuildRootButton.IsEnabled = !busy && IsBound && _model.IsConnected && !_model.IsRunning;
-        ConnectButton.IsEnabled = !busy && !_model.IsConnected && !_model.IsRunning;
-        RelocateButton.IsEnabled = !busy && _model.IsConnected && !_model.IsRunning;
-        SideBox.IsEnabled = !busy && (_model.CanCorrectTurn || !_model.IsConnected);
-        TurnBox.IsEnabled = !busy && (_model.CanCorrectTurn || !_model.IsConnected);
+        // Start is the SINGLE takeover entry (fresh start + resume). Its availability is
+        // a running-state decision, never a Phase whitelist: as long as a live session
+        // exists (connected, not Idle/Finished), the user has not ended it, and no
+        // automatic loop is running, Start stays clickable — regardless of WHY the loop
+        // paused (identity, ticket, continuity, turn, network...).
+        var canStart = _model.IsConnected && !_model.IsRunning;
+        StartButton.IsEnabled = canStart;
+        // Pause stays available during any live session so the user can always stop the loop.
+        PauseButton.IsEnabled = _model.CanEnterCalibration;
+        // The calibration action bar uses the same Start command; no second resume state.
+        ResumeInCalibrationButton.IsEnabled = canStart;
+        StopButton.IsEnabled = _model.CanStop;
+        var connected = _model.IsConnected;
+        ConnectButton.IsEnabled = !connected && !_model.IsRunning;
+        RelocateButton.IsEnabled = connected && !_model.IsRunning;
+        SideBox.IsEnabled = _model.CanCorrectTurn || !connected;
+        TurnBox.IsEnabled = _model.CanCorrectTurn || !connected;
     }
 
     private void Side_Changed(object? sender, SelectionChangedEventArgs e)
     {
         if (!IsBound || SideBox.SelectedIndex < 0) return;
-        Raise(SideBox.SelectedIndex == 0 ? JieqiViewCommand.ControllerRed : JieqiViewCommand.ControllerBlack);
+        var controllerRed = SideBox.SelectedIndex == 0;
+        // Unified config: the header selector and the draft share one takeover side; the
+        // draft display keeps that side at the bottom.
+        if (_calibrating) Editor?.SetFlipped(!controllerRed);
+        Raise(controllerRed ? JieqiViewCommand.ControllerRed : JieqiViewCommand.ControllerBlack);
     }
 
     private void Turn_Changed(object? sender, SelectionChangedEventArgs e)
     {
         if (!IsBound || TurnBox.SelectedIndex < 0) return;
-        Raise(TurnBox.SelectedIndex == 0 ? JieqiViewCommand.TurnRed : JieqiViewCommand.TurnBlack);
+        var turnRed = TurnBox.SelectedIndex == 0;
+        // Unified config: while the draft is open the header 「轮到」 edits the draft's turn
+        // as well, so the editor toggle and the header can never disagree.
+        if (_calibrating) Editor?.SetRedToMove(turnRed);
+        Raise(turnRed ? JieqiViewCommand.TurnRed : JieqiViewCommand.TurnBlack);
     }
 
     /// <summary>Which side this takeover controls, as chosen on this page.</summary>
@@ -572,16 +559,12 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Raise(JieqiViewCommand command)
     {
-        if (command != JieqiViewCommand.RebuildRoot)
+        // Starting any action retires the previous operation's feedback; the new
+        // action sets its own result when it completes.
+        if (_operationFeedback is not null)
         {
-            _rebuildArmed = false;
-            // Starting any other action retires the previous operation's feedback; the new
-            // action sets its own result when it completes.
-            if (_operationFeedback is not null)
-            {
-                _operationFeedback = null;
-                RenderStatusLine();
-            }
+            _operationFeedback = null;
+            RenderStatusLine();
         }
         CommandRequested?.Invoke(this, command);
     }
@@ -603,11 +586,8 @@ public enum JieqiViewCommand
     TurnRed,
     TurnBlack,
     PauseAndCalibrate,
-    ResumeTakeover,
     ApplyCalibration,
     CancelCalibration,
-    RetryRecognition,
     ApplyCandidates,
-    NewGame,
-    RebuildRoot
+    NewGame
 }

@@ -1,4 +1,4 @@
-using Avalonia.Controls;
+﻿using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using PaddiXiangqi.Core;
@@ -342,19 +342,24 @@ public class JieqiTargetedDefectTests
     }
 
     [Fact]
-    public async Task RebuildRootFirstClickShowsTheWarning()
+    public async Task RebuildRootButtonIsRemovedAndStartIsTheUnifiedEntry()
     {
         await JieqiUiSession.Session.Dispatch(() =>
         {
-            var (window, page) = Show(JieqiTakeoverViewModel.Fixtures.Observing);
+            var (window, page) = Show(JieqiTakeoverViewModel.Fixtures.PausedVerification with
+            { CanStart = true, CanStop = true });
             try
             {
-                var rebuild = page.FindControl<Button>("RebuildRootButton")!;
-                rebuild.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                // Phase 6 removed the standalone rebuild button; rebuilding is an internal
+                // step of the unified 「开始接管」 entry.
+                Assert.Null(page.FindControl<Button>("RebuildRootButton"));
+                Assert.Null(page.FindControl<Button>("ResumeButton"));
+                Assert.Null(page.FindControl<Button>("RetryRecognitionButton"));
+                var start = page.FindControl<Button>("StartButton")!;
+                Assert.True(start.IsEnabled, "暂停状态下「开始接管」必须可用");
+                start.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 Dispatcher.UIThread.RunJobs();
-                var line = StatusLine(page);
-                Assert.Contains("重建新根", line);
-                Assert.Contains("再点一次", line);
+                Assert.Contains("开始接管", StatusLine(page));
             }
             finally { window.Close(); }
             return true;

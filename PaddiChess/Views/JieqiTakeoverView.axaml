@@ -9,40 +9,38 @@
   <Grid RowDefinitions="Auto,*" RowSpacing="10" Margin="10">
     <Border x:Name="HeaderCard" Background="White" BorderBrush="#E2E7ED" BorderThickness="1" CornerRadius="12" Padding="12,10">
       <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
-        <Grid x:Name="ModeRow" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+        <Grid x:Name="ModeRow" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="10">
           <TextBlock Text="揭棋接管" Classes="heading" FontSize="16" VerticalAlignment="Center"/>
           <Border x:Name="ConnectionBadge" Grid.Column="1" Classes="sessionBadge" VerticalAlignment="Center">
             <TextBlock x:Name="ConnectionText" Text="未连接" FontSize="11" FontWeight="SemiBold"/>
           </Border>
           <Button x:Name="StartButton" Grid.Column="3" Content="开始接管" Click="Start_Click"
-                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
+                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"
+                  ToolTip.Tip="启动自动接管；暂停后可再次点击以恢复"/>
           <Button x:Name="PauseButton" Grid.Column="4" Content="暂停并校正" Click="Pause_Click"
                   Padding="10,6" FontSize="12" Height="32" IsEnabled="False" ToolTip.Tip="随时停止接管并在此界面校正局面"/>
-          <Button x:Name="ResumeButton" Grid.Column="5" Content="恢复接管" Click="Resume_Click"
-                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False" ToolTip.Tip="随时恢复自动接管"/>
-          <Button x:Name="StopButton" Grid.Column="6" Content="停止" Click="Stop_Click"
-                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"/>
+          <Button x:Name="StopButton" Grid.Column="5" Content="结束" Click="Stop_Click"
+                  Padding="10,6" FontSize="12" Height="32" IsEnabled="False"
+                  ToolTip.Tip="结束当前会话，回到新局开始前状态"/>
         </Grid>
-        <!-- Target window + connect controls. -->
-        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+        <!-- Target window + connect controls. 重新定位 is an advanced geometry tool. -->
+        <Grid x:Name="TargetRow" Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
           <TextBlock Text="目标" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
           <local:SafeComboBox x:Name="WindowBox" Grid.Column="1" MinHeight="32" Height="32" FontSize="12"
                               PlaceholderText="选择棋盘所在窗口" HorizontalAlignment="Stretch"
                               SelectionChanged="Window_Changed"/>
           <Button x:Name="RefreshWindowsButton" Grid.Column="2" Content="↻" ToolTip.Tip="刷新窗口列表"
                   Click="RefreshWindows_Click" Padding="7,5" FontSize="15" Height="32"/>
-          <Button x:Name="ConnectButton" Grid.Column="3" Classes="primary" Content="① 连接并同步"
+          <Button x:Name="ConnectButton" Grid.Column="3" Classes="primary" Content="连接并同步"
                   Click="Connect_Click" Padding="9,5" FontSize="12" Height="34"/>
-          <Button x:Name="RelocateButton" Grid.Column="4" Content="重新定位" Click="Relocate_Click"
-                  Padding="8,5" FontSize="11" Height="32"/>
-          <Button x:Name="NewGameButton" Grid.Column="5" Content="新局" Click="NewGame_Click"
+          <Button x:Name="NewGameButton" Grid.Column="4" Content="新局" Click="NewGame_Click"
                   Padding="8,5" FontSize="11" Height="32"
                   ToolTip.Tip="按标准初始局面开始新局：接管方与先手取下方两个选择，不做全盘识别"/>
-          <Button x:Name="RebuildRootButton" Grid.Column="6" Content="以当前画面重建新根" Click="RebuildRoot_Click"
+          <Button x:Name="RelocateButton" Grid.Column="5" Content="重新定位" Click="Relocate_Click"
                   Padding="8,5" FontSize="11" Height="32"
-                  ToolTip.Tip="丢弃当前已确认棋谱，以网页当前画面建立新基准（需点击两次确认）"/>
+                  ToolTip.Tip="高级：仅在棋盘窗口位置、大小或坐标映射变化时重新确定网格"/>
         </Grid>
-        <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
+        <Grid x:Name="SideRow" Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*" ColumnSpacing="8">
           <TextBlock Text="接管" FontSize="11" VerticalAlignment="Center" Foreground="#65748A"/>
           <local:SafeComboBox x:Name="SideBox" Grid.Column="1" Width="88" SelectedIndex="0" MinHeight="30" Height="30"
                               FontSize="11" SelectionChanged="Side_Changed">
@@ -56,10 +54,7 @@
           <Button x:Name="FlipButton" Grid.Column="4" Content="红方在下" Click="FlipDisplay_Click"
                   Padding="8,4" FontSize="11" MinHeight="30" Height="30"
                   ToolTip.Tip="仅切换显示方向，不改变识别方向、采样坐标或棋谱"/>
-          <Button x:Name="RetryRecognitionButton" Grid.Column="5" Content="重新识别" Click="RetryRecognition_Click"
-                  Padding="8,4" FontSize="11" MinHeight="30" Height="30"
-                  ToolTip.Tip="重新截图并完整识别当前局面（不重新定位）"/>
-          <TextBlock x:Name="TargetText" Grid.Column="6" Text="未选择目标窗口" FontSize="11"
+          <TextBlock x:Name="TargetText" Grid.Column="5" Text="未选择目标窗口" FontSize="11"
                      Foreground="#718096" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                      HorizontalAlignment="Right"/>
         </Grid>
@@ -137,7 +132,9 @@
             <TextBlock Text="正在校准揭棋局面" Classes="sectionTitle" Foreground="#8A5A22"/>
             <TextBlock Text="自动接管已暂停，棋盘为独立草稿。修改仅作用于草稿，不影响已确认局面。"
                        FontSize="11" Foreground="#715235" TextWrapping="Wrap"/>
-            <TextBlock x:Name="CalibrationTurnText" Text="接管红方 · 红方走棋" FontSize="11" Foreground="#48607D"/>
+            <TextBlock x:Name="CalibrationTurnText" Text="接管红方 · 红方走棋" FontSize="11" Foreground="#48607D" TextWrapping="Wrap"/>
+            <TextBlock Text="草稿中的「轮到」用于校正当前行棋方；接管方在上方选择。确认后点「开始接管」继续。"
+                       FontSize="11" Foreground="#715235" TextWrapping="Wrap"/>
           </StackPanel>
         </Border>
 
@@ -149,9 +146,9 @@
           <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10">
             <Button x:Name="DiscardCalibrationButton" Content="放弃修改" Click="CancelCalibration_Click"
                     VerticalAlignment="Center" ToolTip.Tip="丢弃草稿，恢复暂停前的局面；不自动恢复接管"/>
-            <Button x:Name="ResumeInCalibrationButton" Grid.Column="1" Content="恢复接管（不采用草稿）" Click="Resume_Click"
+            <Button x:Name="ResumeInCalibrationButton" Grid.Column="1" Content="开始接管（不采用草稿）" Click="Start_Click"
                     VerticalAlignment="Center" IsEnabled="False" ToolTip.Tip="保留已确认局面，直接恢复自动接管"/>
-            <Button x:Name="ApplyCalibrationButton" Grid.Column="2" Content="应用校正并继续" Classes="primary"
+            <Button x:Name="ApplyCalibrationButton" Grid.Column="2" Content="应用校正并开始接管" Classes="primary"
                     Click="ApplyCalibration_Click" HorizontalAlignment="Stretch"/>
           </Grid>
         </Border>

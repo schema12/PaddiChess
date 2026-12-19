@@ -279,6 +279,36 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// history is preserved in the event log/diagnostics, never fabricated.</summary>
     public bool HistoryGap => RootKind == "Rebuilt";
 
+    /// <summary>Whether the current side-to-move was PROVEN from a recorded line / the
+    /// standard opening. False for a mid-game current-board root where a board read cannot
+    /// encode whose turn it is; the user confirms it in the header selector (or editor).</summary>
+    public bool SideToMoveProven => _sideToMoveProven;
+    private bool _sideToMoveProven = true;
+
+    /// <summary>True when the session is paused specifically waiting for the user to confirm
+    /// (or correct) the side to move. The next 「开始接管」 confirms the displayed turn and
+    /// starts; changing 「轮到」 also confirms it.</summary>
+    public bool AwaitingSideConfirmation { get; private set; }
+
+    /// <summary>Pauses the session and asks the user to confirm the displayed side to move.</summary>
+    public void RequireSideConfirmation(string status)
+    {
+        _sideToMoveProven = false;
+        AwaitingSideConfirmation = true;
+        SetPhase(JieqiPhase.PausedVerification, status);
+    }
+
+    /// <summary>Confirms the currently displayed side to move as the user's explicit choice
+    /// (no board/history change). Used by the unified 「开始接管」 second click.</summary>
+    public void ConfirmSideToMove()
+    {
+        if (!AwaitingSideConfirmation && _sideToMoveProven) return;
+        _sideToMoveProven = true;
+        AwaitingSideConfirmation = false;
+        Log("turn", $"用户确认当前轮到{(_game.RedToMove ? "红" : "黑")}方");
+        StateChanged?.Invoke();
+    }
+
     /// <summary>Captures handed to the engine are user-supplemented rather than the game's
     /// own record.</summary>
     public bool EngineKnowledgeIncomplete =>
@@ -364,6 +394,95 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         Log("continuity", $"已按连续性验证恢复：{result.Reason}（{_game.CurrentFen()}）");
         SetPhase(JieqiPhase.Connected, $"已恢复接管：{result.Reason}");
     }
+
+    /// <summary>
+    /// The unified resume step for a session that is still bound and paused: compare a
+    /// FRESH capture/read against the current authoritative position. Returns the continuity
+    /// result; the caller decides (proven -> resume; unprovable -> current-board resync).
+    /// The fresh observation is also adopted as the visual baseline when continuity is
+    /// proven, so the following loop starts from the frame that was actually checked.
+    /// </summary>
+    public async Task<(JieqiContinuityResult Continuity, ExternalFrame Frame, BoardObservation Observation,
+        JieqiRead Read)> CheckResumeContinuityAsync(CancellationToken ct, ExternalFrame? capturedFrame = null,
+        JieqiRead? capturedRead = null)
+    {
+        if (_target is null || _calibration is null || _reader is null)
+            throw new InvalidOperationException("目标窗口或标定已失效，无法同步当前局面。");
+        var frame = capturedFrame ?? await _desktop.CaptureAsync(_target, ct).ConfigureAwait(false);
+        var observation = await _reader.ReadAsync(frame, ct).ConfigureAwait(false);
+        var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
+        var read = capturedRead ?? await _read(pixels, ct).ConfigureAwait(false);
+        read = read with { RedAtTop = _calibration.RedAtTop };
+        var fresh = JieqiObservationBatch.Capture(frame, _calibration, _sessionId, _frameId,
+            DateTimeOffset.UtcNow, observation);
+        var continuity = JieqiLineSimulator.CheckContinuity(_game, read, _visualBaseline, fresh,
+            MarkerHint ?? _marker.CurrentMarker);
+        Log("resume-continuity",
+            $"verdict={continuity.Verdict} reason={continuity.Reason} " +
+            $"saved={_game.CurrentFen()} read={read.BoardFen} root=R{RootGeneration}");
+        return (continuity, frame, observation, read);
+    }
+
+    /// <summary>
+    /// Applies a proven continuity result to the still-live session: adopts the reached
+    /// game (keeping the whole confirmed history), re-establishes the tracker/baseline from
+    /// the fresh frame, and clears the marker state. The caller persists and resumes the loop.
+    /// </summary>
+    public void AdoptResumeContinuity(JieqiContinuityResult result, ExternalFrame frame,
+        BoardObservation observation)
+    {
+        if (result.Reached is not { } reached) throw new InvalidOperationException("连续性结果没有可用局面。");
+        var markerAtRecovery = _marker.CurrentMarker;
+        _game = reached;
+        _lastStable = observation;
+        _tracker = new JieqiBoardTracker(observation, _game);
+        _lastFrame = frame;
+        if (_calibration is { } calibration)
+            RememberVisualBaseline(observation, frame, calibration, "resume-continuity");
+        ResetObservation();
+        _consumedMarker = markerAtRecovery;
+        _markerBaselineSet = false;
+        _marker.Baseline(StartMarkerDetection.None("恢复后重新建立基准"));
+        _gameVersion++;
+        Log("continuity", $"已按连续性验证恢复：{result.Reason}（{_game.CurrentFen()}）");
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Geometry-only re-location for an existing session: re-locates the grid from the
+    /// current window, rebases the calibration (preserving the confirmed orientation unless
+    /// the caller detected a new one) and refreshes the observation reader. It NEVER rebuilds
+    /// the game, clears history, changes the side to move, resets captures, retires tickets
+    /// or starts a new game. Returns null on success or a reason when geometry is unusable.
+    /// </summary>
+    public string? RelocateGeometry(BoardCalibration geometry, ExternalWindow? refreshedTarget = null)
+    {
+        if (_target is null || _calibration is null) return "尚未连接，无法重新定位。";
+        if (geometry.RedAtTop != _calibration.RedAtTop)
+            geometry = geometry with { RedAtTop = _calibration.RedAtTop };
+        if (refreshedTarget is not null) _target = refreshedTarget;
+        _calibration = geometry;
+        _reader = new ExternalObservationReader(geometry);
+        // The next frame is a new observation context: keep the game and history, drop only
+        // per-frame caches. The marker baseline is re-established from the next frame.
+        ResetObservation();
+        _markerBaselineSet = false;
+        _marker.Baseline(StartMarkerDetection.None("重新定位后重新建立基准"));
+        _gameVersion++;
+        Log("relocate-geometry",
+            $"仅更新网格：{geometry.Left:F1},{geometry.Top:F1},{geometry.Right:F1},{geometry.Bottom:F1} " +
+            $"redAtTop={geometry.RedAtTop}；棋局/棋谱/行棋方/吃子/票据保持不变");
+        StateChanged?.Invoke();
+        return null;
+    }
+
+    /// <summary>Current geometry, for the bridge's re-location check.</summary>
+    public BoardCalibration? CurrentGeometry => _calibration;
+
+    /// <summary>Pixel size of the last accepted frame, so the bridge can tell when the
+    /// window/backing scale changed and the grid must be re-located.</summary>
+    public (int Width, int Height)? ObservedSize => _lastStable is { } observed
+        ? (observed.Width, observed.Height) : null;
 
     /// <summary>
     /// What each side has captured so far, in the form the calibration editor edits and
@@ -558,9 +677,20 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         try { _loopCts?.Cancel(); } catch { }
         // Freeze the move clock: a user pause does not consume the turn time.
         _budget.Pause();
+        // A move that was being sent or awaited when the player paused may already be on the
+        // page. Protect it as Uncertain and drop the pending wait fields; otherwise resuming
+        // would immediately time out the stale wait and pause again in a loop. The unified
+        // resume path checks the real board (confirms if proven, retires if not).
+        if (_pendingBaseMove is not null)
+        {
+            ProtectPausedTicket();
+            _pendingBaseMove = null;
+            _pendingFrame = null;
+            _pendingSentAt = default;
+        }
         // Any prepared engine decision belongs to the running turn; revalidate on resume.
         _prepared = null;
-        SetPhase(JieqiPhase.PausedVerification, "已由玩家暂停，可检查或修正局面后恢复接管。");
+        SetPhase(JieqiPhase.PausedVerification, "已由玩家暂停，可检查或修正局面后点「开始接管」继续。");
     }
 
     /// <summary>Whether the player has paused; the UI uses this to enable Resume.</summary>
@@ -577,17 +707,28 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public bool HasUncertainTicket => _inputTicket is { Status: JieqiInputTicketStatus.Uncertain } ticket &&
         ticket.IsActiveForCurrentRoot(RootGeneration);
 
+    /// <summary>True when an active ticket for the current root may have reached the page
+    /// (Dispatched / AwaitingConfirmation / Uncertain). The unified resume uses this to
+    /// check the board before adopting continuity; a retired ticket never counts.</summary>
+    public bool HasActiveInputTicket => _inputTicket is { } ticket &&
+        ticket.IsActiveForCurrentRoot(RootGeneration) && ticket.MayHaveReachedPage;
+
     /// <summary>Checks an uncertain ticket against a fresh board read. Only a board that
     /// provably contains the ticket's move (a unique legal line from BeforeFen whose first
     /// ply is that move, or the recorded ExpectedFen) confirms it. Returns true when the
     /// ticket is now Confirmed; the ticket is never re-sent either way.</summary>
-    public bool TryConfirmUncertainTicketFromBoard(char[,] board)
+    public bool TryConfirmUncertainTicketFromBoard(char[,] board) => TryConfirmActiveTicketFromBoard(board);
+
+    /// <summary>Confirms any ACTIVE ticket that may have reached the page when the current
+    /// board proves its move landed. A ticket retired by a root reset or belonging to an
+    /// older root is never confirmed, and nothing is ever re-sent.</summary>
+    public bool TryConfirmActiveTicketFromBoard(char[,] board)
     {
         // A ticket retired by a root reset keeps its Uncertain execution result in the audit
         // but is no longer an active ticket: it must not be confirmed (or re-sent) under the
         // new root, whatever the new board happens to show.
-        if (_inputTicket is not { Status: JieqiInputTicketStatus.Uncertain } ticket ||
-            !ticket.IsActiveForCurrentRoot(RootGeneration)) return false;
+        if (_inputTicket is not { } ticket ||
+            !ticket.IsActiveForCurrentRoot(RootGeneration) || !ticket.MayHaveReachedPage) return false;
         static string Key(string fen)
         {
             var fields = fen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -618,12 +759,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         return true;
     }
 
-    /// <summary>Retires an uncertain ticket after the player explicitly confirmed the
-    /// current board. The ticket is kept as Rejected with a reason and evidence; it is
-    /// never re-sent.</summary>
+    /// <summary>Retires an active ticket after the player explicitly confirmed the current
+    /// board. The ticket is kept as Rejected with a reason and evidence; it is never re-sent.
+    /// Any active ticket that may have reached the page (Uncertain, or still awaiting
+    /// confirmation) is retired so it cannot block the next automatic decision.</summary>
     public void RetireUncertainTicketAfterUserConfirmation()
     {
-        if (_inputTicket is not { Status: JieqiInputTicketStatus.Uncertain } ticket) return;
+        if (_inputTicket is not { } ticket ||
+            !ticket.IsActiveForCurrentRoot(RootGeneration) || !ticket.MayHaveReachedPage) return;
         _inputTicket = ticket with
         {
             Status = JieqiInputTicketStatus.Rejected,
@@ -668,6 +811,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// the current one and the player has not paused since.</summary>
     private bool IsCurrent(long generation) => !_userPaused &&
         Interlocked.Read(ref _pauseGeneration) == generation;
+
+    /// <summary>Public generation token for callers (the unified resume) that perform
+    /// asynchronous capture/recognition between a pause check and a root commit. A pause
+    /// taken during that window advances the generation so the stale result is discarded.</summary>
+    public long GenerationToken => PauseGeneration;
+
+    /// <summary>Whether the given generation token is still current (no pause since).</summary>
+    public bool IsCurrentGeneration(long generation) => IsCurrent(generation);
 
     private long PauseGeneration => Interlocked.Read(ref _pauseGeneration);
 
@@ -1045,7 +1196,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public async Task<JieqiRead> ConnectAsync(ExternalWindow target, BoardCalibration calibration,
         bool controllerRed, bool redToMove, JieqiIdentityPool pool, EngineSettings settings, CancellationToken ct,
         string? correctedFen = null, JieqiMoveLine? continueFrom = null, JieqiRead? knownRead = null,
-        JieqiGame? adoptGame = null, bool newGame = false)
+        JieqiGame? adoptGame = null, bool newGame = false, bool? sideToMoveProven = null)
     {
         _target = target;
         _calibration = calibration;
@@ -1059,6 +1210,14 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         {
             RootGeneration = root.Generation;
             RootId = root.Id;
+        }
+        else if (newGame)
+        {
+            // 新局 always starts a FRESH root generation: no inherited tickets, baselines or
+            // history can ever describe this game's position.
+            RootGeneration = 1;
+            RootId = "r1";
+            RootKind = "Original";
         }
         _controllerRed = controllerRed;
         _settings = settings;
@@ -1109,6 +1268,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         var game = new JieqiGame();
         var continued = false;
         var sideNote = "";
+        var sideProven = true;
         IReadOnlyList<JieqiMove> completed = [];
         if (adoptGame is { } adopted && SameBoard(adopted.Board, board))
         {
@@ -1148,7 +1308,13 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                     Log("engine-urn-diagnostic",
                         $"连接时{(red ? "红" : "黑")}方 urn 少于暗子数，LoadFen 将补齐用于引擎搜索；不影响棋盘同步。");
             game.LoadFen($"{JieqiBoardClassifier.BoardFen(board)} {(redToMove ? 'w' : 'b')} {pool.Serialize()} 0 1");
+            // A board read cannot encode whose turn it is. Only a standard opening (new
+            // game), an adopted history or an explicit user confirmation proves the side to
+            // move; a plain mid-game current-board root leaves it to the user.
+            sideProven = sideToMoveProven ?? (newGame || adoptGame is not null || continueFrom is not null);
         }
+        _sideToMoveProven = sideToMoveProven ?? sideProven;
+        AwaitingSideConfirmation = !_sideToMoveProven;
         _game = game;
         _lastStable = BoardObservation.Read(frame, calibration);
         _tracker = new JieqiBoardTracker(_lastStable, _game);
@@ -1244,7 +1410,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         var dark = (JieqiGame.CountDark(board, true), JieqiGame.CountDark(board, false));
         SetPhase(JieqiPhase.Connected, $"已连接：暗子 红{dark.Item1}/黑{dark.Item2}，待确认格 {read.Uncertain.Count}" +
-            (continued ? $"；已接续 {game.TotalPly} 手棋谱" : "") + sideNote);
+            (continued ? $"；已接续 {game.TotalPly} 手棋谱" : "") + sideNote +
+            (_sideToMoveProven ? "" : "；行棋方未由棋谱证明，请在页面「轮到」确认"));
         return read;
     }
 
@@ -1326,6 +1493,17 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public bool SetTurn(bool redToMove)
     {
         if (_lastStable is null || _calibration is null) return false;
+        // Confirming the current side is a valid user confirmation: it proves the side
+        // without rebuilding a root (no history/board/pool change).
+        if (_game.RedToMove == redToMove)
+        {
+            _sideToMoveProven = true;
+            AwaitingSideConfirmation = false;
+            Log("turn", $"确认当前轮到{(redToMove ? "红" : "黑")}方（未改变局面）");
+            SetActiveOrPausedStatus($"已确认轮到{(redToMove ? "红" : "黑")}方");
+            StateChanged?.Invoke();
+            return true;
+        }
         var current = _game.CurrentFen();
         var fields = current.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (fields.Length < 3) return false;
@@ -1351,9 +1529,25 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             "manual-turn-correction", _game.StartFen, oldLine,
             $"人工改判当前行棋方为{(redToMove ? "红" : "黑")}方（按当前局面建立新根，旧棋谱归档为历史段）",
             setConnected: false);
-        SetPhase(JieqiPhase.Observing, redToMove ? "轮到红方" : "轮到黑方");
+        _sideToMoveProven = true;
+        AwaitingSideConfirmation = false;
+        SetActiveOrPausedStatus($"已改判当前行棋方为{(redToMove ? "红" : "黑")}方");
         Log("turn", redToMove ? "轮到红方" : "轮到黑方");
         return true;
+    }
+
+    /// <summary>Updates the status after a user configuration change without pretending the
+    /// loop is running: a connected-but-idle session stays Connected (so 「开始接管」 remains
+    /// the single start entry), a paused one stays paused, and only an actually running
+    /// phase is shown as Observing.</summary>
+    private void SetActiveOrPausedStatus(string message)
+    {
+        if (_userPaused || Phase is JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification)
+            SetPhase(JieqiPhase.PausedVerification, message + "；点「开始接管」继续。");
+        else if (Phase is JieqiPhase.Observing or JieqiPhase.Thinking or JieqiPhase.InputPending)
+            SetPhase(JieqiPhase.Observing, message);
+        else
+            SetPhase(JieqiPhase.Connected, message + "；点「开始接管」继续。");
     }
 
     /// <summary>
@@ -1366,7 +1560,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _controllerRed = controllerRed;
         // A decision belongs to the side that asked for it.
         _prepared = null;
-        SetPhase(JieqiPhase.Observing, controllerRed ? "接管红方" : "接管黑方");
+        SetActiveOrPausedStatus($"已切换接管方为{(controllerRed ? "红" : "黑")}方");
         Log("side", controllerRed ? "接管红方" : "接管黑方");
         StateChanged?.Invoke();
     }
@@ -1436,6 +1630,58 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     {
         Interlocked.Exchange(ref _userStopRequested, 1);
         try { _loopCts?.Cancel(); } catch { }
+    }
+
+    /// <summary>Ends the current game for good. Cancels every task, invalidates the current
+    /// generation so stale callbacks cannot commit or input, clears the active game, history,
+    /// captures, engine root, baselines, caches and input queue, and drops the persisted
+    /// ticket for this root. Audit log files already written are kept on disk.</summary>
+    public void EndGame()
+    {
+        Interlocked.Increment(ref _pauseGeneration);
+        Stop();
+        _prepared = null;
+        _pendingBaseMove = null;
+        _pendingFrame = null;
+        _pendingSentAt = default;
+        _route = null;
+        _unresolved = null;
+        _identityAnswer = null;
+        _readFrame = null; _readObservation = null; _readResult = null;
+        _diagnosis = null;
+        _approvedIdentities.Clear();
+        _approvedGeneration.Clear();
+        _engineRedCaptures = null;
+        _engineBlackCaptures = null;
+        _engineUrnNote = "game";
+        _game.ClearSupplementalCaptures();
+        // Preserve the ticket's execution result for the audit, but retire it from the active
+        // set so nothing from the ended game can re-enter the input queue.
+        if (_inputTicket is { } ending &&
+            ending.Status is not (JieqiInputTicketStatus.Confirmed or JieqiInputTicketStatus.Rejected))
+        {
+            _inputTicket = ending.RetireForRootReset();
+            _ticketStore?.Save(_inputTicket);
+            Log("ticket-retired-root-reset",
+                $"{_inputTicket.Id} {ending.Move} 结果={ending.Status} 保留；会话结束退役，禁止自动重发");
+        }
+        _inputTicket = null;
+        _ticketVerifyOnly = false;
+        _game = new JieqiGame();
+        _tracker = null;
+        _lastFrame = null;
+        _lastStable = null;
+        _visualBaseline = null;
+        _markerBaselineSet = false;
+        _marker.Baseline(StartMarkerDetection.None("结束会话"));
+        _consumedMarker = null;
+        _lastCommittedOrigin = null;
+        _stability.Reset();
+        _changes.Reset();
+        _budget.End();
+        _ticketStore?.Clear();
+        Log("session-ended", "会话结束：活动棋局、棋谱、吃子、引擎根、基线、缓存与输入队列已清空；审计日志保留");
+        StateChanged?.Invoke();
     }
 
     private enum StepResult { WaitForFrame, Progressed, Paused, Finished }
@@ -3310,14 +3556,20 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         JieqiGame.CountDark(_game.Board, true), JieqiGame.CountDark(_game.Board, false),
         LastCommitted, BestMove, _target?.Title,
         _game.History.Select(m => m.Token).ToArray(), Events,
-        CanStart: _tracker is not null && Phase is JieqiPhase.Connected or JieqiPhase.Finished,
+        // Starting is a running-state decision, never a Phase whitelist: as long as a live
+        // session exists (a tracker is attached), the user has not ended it, and the loop is
+        // not currently running, the unified Start entry is available regardless of why the
+        // loop stopped (identity, ticket, continuity, turn, network...). The UI additionally
+        // checks IsRunning, so this flag stays true in the paused phases too.
+        CanStart: _tracker is not null && Phase is not (JieqiPhase.Idle or JieqiPhase.Finished),
         // Stopping ends the current game, not just the running loop. Every state that
         // owns a live session can be stopped — including both pauses and Finished —
         // so a player who resigns or opens a new game always has one way out.
         CanStop: Phase is JieqiPhase.Connected or JieqiPhase.Observing or JieqiPhase.Thinking or
             JieqiPhase.InputPending or JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification or
             JieqiPhase.Finished,
-        CanCorrectTurn: _tracker is not null);
+        CanCorrectTurn: _tracker is not null,
+        SideToMoveProven: _sideToMoveProven);
 
     /// <summary>
     /// The unresolved cells of the current read, with the model's own probabilities, the
@@ -3439,7 +3691,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// </summary>
     public string? ApplyManualIdentities(IReadOnlyDictionary<string, char> confirmed)
     {
-        if (_unresolved is not { } open) return "没有待确认的棋子，请先重新识别。";
+        if (_unresolved is not { } open) return "没有待确认的棋子；请先点「开始接管」重新读取当前画面。";
         var result = TrySimulateManual(open, confirmed, out var line, out var failure);
         if (result is not null) return result;
         var answer = new BoardMatch(true, line!.Select(m => m.Base.Uci).ToArray(), 0, "人工确认通过规则核验");
@@ -3673,7 +3925,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     public async Task<string?> ApplyManualIdentitiesAsync(IReadOnlyDictionary<string, char> confirmed,
         CancellationToken ct)
     {
-        if (_unresolved is not { } open) return "没有待确认的棋子，请先重新识别。";
+        if (_unresolved is not { } open) return "没有待确认的棋子；请先点「开始接管」重新读取当前画面。";
         var pauseGeneration = PauseGeneration;
         var pending = open.PendingMove;
         var oldFrame = open.FrameId;
@@ -3915,6 +4167,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         AdoptNewRoot(root, freshFrame, freshObservation, "manual-current-board-root", priorRoot, priorLine,
             $"人工确认后的当前棋盘新根（{fen}）", setConnected: false);
+        _sideToMoveProven = false;
+        AwaitingSideConfirmation = true;
         Log("manual-current-board-root",
             $"人工确认后当前画面无法证明连续（{continuity.Reason}）；已以当前真实棋盘建立新根（历史缺口）：" +
             $"原根={priorRoot} 原棋谱={priorLine}；新根={fen}；" +
@@ -4051,8 +4305,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         // 3. Adopt atomically as the new authoritative root. No intermediate moves are
         // fabricated: the previous line is archived only in the log, the root is marked
         // Rebuilt, and the old active ticket is retired without rewriting its result.
+        // A board read cannot encode whose turn it is: a resync keeps the side only as a
+        // provisional value unless the caller explicitly supplied one (user confirmation).
         AdoptNewRoot(probe, frame, observation, "current-board-resync", priorRoot, priorLine,
             $"当前棋盘重新同步（{fen}）", setConnected: true);
+        _sideToMoveProven = redToMove is not null;
+        AwaitingSideConfirmation = !_sideToMoveProven;
         Log("current-board-resync",
             $"已以当前真实棋盘建立新根（历史缺口）：原根={priorRoot} 原棋谱={priorLine}（{priorPly} 手）；" +
             $"新根={fen}；引擎知识={(probe.UrnDiagnostic ?? "完整")}");
@@ -4061,8 +4319,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
 
     /// <summary>
     /// A genuine fresh observation: new capture, new read, new OCR, new match — never the
-    /// previous screenshot, model output, OCR or fusion cache. Used by the page's
-    /// "重新识别" button after an unresolved read. Returns null on success (the loop may
+    /// previous screenshot, model output, OCR or fusion cache. It is the internal fresh-
+    /// recognition step of the unified 「开始接管」 resume flow and of the calibration page;
+    /// there is no standalone main button for it. Returns null on success (the loop may
     /// resume) or a reason on failure.
     /// </summary>
     public async Task<string?> RetryRecognitionAsync(CancellationToken ct)

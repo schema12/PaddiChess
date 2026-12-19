@@ -9,16 +9,16 @@ using PaddiXiangqi.Views;
 namespace PaddiXiangqi.Tests;
 
 /// <summary>
-/// The 20261213 18:25 field report: the page's badge and the disabled Start button said the
-/// session was paused, while the bottom line still read "已连接，可开始接管" — two different
-/// things at once. The fix is presentation only: <c>CanStart</c> stays false while paused, and
-/// the line now names the pause, its reason and the action that can actually resolve it.
+/// The 20261213 18:25 field report: the page's badge said the session was paused, while the
+/// bottom line still read "已连接，可开始接管" — two different things at once. Phase 6 makes
+/// 「开始接管」 the unified start/resume entry, so the paused line names the pause, its real
+/// reason and the unified action that resolves it (「开始接管」), never a stale notice.
 /// </summary>
 public class JieqiPauseNoticeTests
 {
     private static JieqiTakeoverState Paused(JieqiPhase phase, string status) =>
         JieqiTakeoverViewModel.Fixtures.PausedVerification with
-        { Phase = phase, Status = status, CanStart = false };
+        { Phase = phase, Status = status };
 
     private static (Window Window, JieqiTakeoverView Page) Show(JieqiTakeoverState state)
     {
@@ -53,12 +53,12 @@ public class JieqiPauseNoticeTests
                     Assert.DoesNotContain("可开始接管", line);
                     // It states the real reason …
                     Assert.Contains("g3g4", line);
-                    // … and the action that can actually resolve it.
-                    Assert.Contains("重新定位", line);
+                    // … and the unified action that can actually resolve it.
+                    Assert.Contains("开始接管", line);
 
-                    // Start stays disabled: the safety rule is untouched.
+                    // Phase 6: the unified Start entry is clickable while paused.
                     var start = page.FindControl<Button>("StartButton")!;
-                    Assert.False(start.IsEnabled);
+                    Assert.True(start.IsEnabled);
                 }
                 finally { window.Close(); }
             }
@@ -86,10 +86,10 @@ public class JieqiPauseNoticeTests
                 Assert.Contains("候选", line);
                 Assert.DoesNotContain("请点击「重新定位」重新读取棋盘，或点", line);
 
-                // Hiding the panel restores the re-locate advice.
+                // Hiding the panel restores the unified start advice.
                 page.HideCandidates();
                 Dispatcher.UIThread.RunJobs();
-                Assert.Contains("重新定位", StatusLine(page));
+                Assert.Contains("开始接管", StatusLine(page));
             }
             finally { window.Close(); }
         }, CancellationToken.None);
@@ -123,7 +123,7 @@ public class JieqiPauseNoticeTests
             {
                 var line = StatusLine(page);
                 Assert.False(string.IsNullOrWhiteSpace(line));
-                Assert.Contains("重新定位", line);
+                Assert.Contains("开始接管", line);
                 Assert.DoesNotContain("可开始接管", line);
             }
             finally { window.Close(); }
