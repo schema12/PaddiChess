@@ -514,12 +514,12 @@ public partial class JieqiTakeoverView : UserControl
             BoardViewbox.MaxHeight = 600;
             return;
         }
-        // Narrow: the page scrolls, so the board must leave the expanded header and a
-        // sliver of the summary visible on one screen. Collapsing the settings gives
-        // that height back to the board.
-        var header = HeaderCard.IsVisible ? HeaderCard.Bounds.Height : 0;
+        // Narrow: the board gets a fixed share of the viewport instead of everything the
+        // header leaves over. This deliberately ignores the header height, so collapsing
+        // the settings reveals more summary/move content below rather than growing the
+        // board back into the freed space.
         BoardViewbox.MaxWidth = width;
-        BoardViewbox.MaxHeight = Math.Clamp(Bounds.Height - header - 40, 240, 600);
+        BoardViewbox.MaxHeight = Math.Clamp(Bounds.Height * 0.55, 280, 600);
     }
 
     /// <summary>
