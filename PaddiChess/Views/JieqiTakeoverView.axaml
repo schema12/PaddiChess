@@ -157,10 +157,15 @@
 
             <Border x:Name="StatusCard" Background="#E8EEFC" BorderBrush="#2B5CD9" BorderThickness="4,0,0,0"
                     CornerRadius="8" Padding="12,9">
-              <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto">
-                <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"
-                           FontSize="12" Foreground="#345476" TextWrapping="Wrap"/>
-              </ScrollViewer>
+              <StackPanel Spacing="7">
+                <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto">
+                  <TextBlock x:Name="StatusText" Text="连接后持续同步并准备着法；开始接管后才发送落子。"
+                             FontSize="12" Foreground="#345476" TextWrapping="Wrap"/>
+                </ScrollViewer>
+                <Button x:Name="ResendButton" Content="重新发送待确认着法" Click="Resend_Click"
+                        IsVisible="False" HorizontalAlignment="Left" Classes="sm" Height="30"
+                        ToolTip.Tip="仅在网页可能没有执行我方着法时使用；程序会先核对网页，若已执行则只确认不重发"/>
+              </StackPanel>
             </Border>
           </StackPanel>
 

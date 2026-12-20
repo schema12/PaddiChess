@@ -23,10 +23,26 @@ public sealed record JieqiSimulatedLine(
     bool EvidenceMissing,
     bool Rejected,
     string? RejectReason,
+    IReadOnlyList<JieqiStepEvidence> StepEvidence,
     bool UrnShortfall = false)
 {
     public string TokenKey => string.Join(" ", Moves.Select(m => m.Token));
 }
+
+/// <summary>
+/// One simulated ply's identity-evidence requirement. A face-up mover needs no reveal
+/// identity; a face-down mover's arrival is the only identity that must come from the
+/// screen. Bound to the step so two plies targeting the same square (for example a5a2
+/// followed by a recapture on a2) can never satisfy or steal each other's evidence.
+/// </summary>
+public sealed record JieqiStepEvidence(
+    int Step,
+    Square From,
+    Square To,
+    bool MoverWasDark,
+    bool MoverRed,
+    char RevealedIdentity,
+    bool RevealObserved);
 
 /// <summary>
 /// The result of matching one observation against the authoritative game by full
@@ -261,13 +277,16 @@ public static class JieqiLineSimulator
             "已按棋子身份核验合法揭棋变化", JieqiMatchFailure.None, [], single.NoiseIgnored);
     }
 
-    /// <summary>Whether a simulated line has independent approval for every evidence cell.</summary>
+    /// <summary>Whether a simulated line has independent approval for every reveal step.</summary>
     public static bool EvidenceApproved(JieqiSimulatedLine line, JieqiRead? read, bool requireApproval)
     {
         if (line.EvidenceMissing) return false;
         if (read is null) return !requireApproval;
-        foreach (var cell in line.EvidenceRequired)
+        foreach (var step in line.StepEvidence)
         {
+            if (!step.MoverWasDark) continue;
+            if (!step.RevealObserved) return false;
+            var cell = step.To;
             // A cell the model itself marked uncertain is not evidence, whatever the
             // whole-board Top-1 says; only a separate approval (OCR fusion or manual)
             // removes it from Uncertain.
@@ -275,25 +294,28 @@ public static class JieqiLineSimulator
             if (!requireApproval) continue;
             var approval = read.ApprovalFor(cell);
             if (approval is null) return false;
-            var observed = line.FinalBoard[cell.Rank, cell.File];
-            if (approval.Identity != observed) return false;
+            // The approval must name what THIS step turned up, even when a later step
+            // also touched the same square.
+            if (approval.Identity != step.RevealedIdentity) return false;
         }
         return true;
     }
 
-    /// <summary>Evidence cells whose observed identity is missing or lacks approval.</summary>
+    /// <summary>Reveal steps whose observed identity is missing or lacks approval.</summary>
     public static IReadOnlyList<Square> NeedsEvidence(JieqiSimulatedLine line, JieqiRead? read,
         bool requireApproval)
     {
         var needs = new List<Square>();
-        foreach (var cell in line.EvidenceRequired)
+        foreach (var step in line.StepEvidence)
         {
-            var observed = line.FinalBoard[cell.Rank, cell.File];
-            if (line.EvidenceMissing) { needs.Add(cell); continue; }
+            if (!step.MoverWasDark) continue;
+            var cell = step.To;
+            if (needs.Contains(cell)) continue;
+            if (!step.RevealObserved) { needs.Add(cell); continue; }
             if (read is not null && read.Uncertain.Contains(cell)) { needs.Add(cell); continue; }
             if (!requireApproval) continue;
             var approval = read?.ApprovalFor(cell);
-            if (approval is null || approval.Identity != observed) needs.Add(cell);
+            if (approval is null || approval.Identity != step.RevealedIdentity) needs.Add(cell);
         }
         return needs;
     }
@@ -321,6 +343,7 @@ public static class JieqiLineSimulator
             var moves = new List<JieqiMove>();
             var evidence = new List<Square>();
             var evidenceSet = new HashSet<int>();
+            var stepEvidence = new List<JieqiStepEvidence>();
             var noise = new List<JieqiModelNoise>();
             var conflicts = new List<Square>();
             var rejected = false;
@@ -355,6 +378,7 @@ public static class JieqiLineSimulator
                 }
                 char? reveal = null;
                 var observedReveal = '\0';
+                var revealObserved = true;
                 if (dark)
                 {
                     var arriving = observed[move.To.Rank, move.To.File];
@@ -382,11 +406,14 @@ public static class JieqiLineSimulator
                         if (standIn == '\0') { rejected = true; reason = "身份池没有可用的翻开身份"; break; }
                         reveal = standIn;
                         observedReveal = standIn;
+                        revealObserved = false;
                         missing = true;
                     }
                     evidence.Add(move.To);
                     evidenceSet.Add(move.To.Rank * 9 + move.To.File);
                 }
+                stepEvidence.Add(new JieqiStepEvidence(step, move.From, move.To, dark,
+                    JieqiGame.IsRed(mover), observedReveal, revealObserved));
                 if (!replay.TryMove(move.From, move.To, dark ? reveal : null, null, out _))
                 {
                     rejected = true; reason = $"走法 {move.Uci} 不符合揭棋规则或身份池"; break;
@@ -401,7 +428,7 @@ public static class JieqiLineSimulator
             if (rejected)
             {
                 return new JieqiSimulatedLine(moves, replay.Board, new Dictionary<int, char>(),
-                    evidence, noise, conflicts, missing, true, reason, urnShortfall);
+                    evidence, noise, conflicts, missing, true, reason, stepEvidence, urnShortfall);
             }
 
             var final = (char[,])replay.Board.Clone();
@@ -465,12 +492,15 @@ public static class JieqiLineSimulator
             if (conflicts.Count > 0)
             {
                 return new JieqiSimulatedLine(moves, final, ruleFixed, evidence, noise, conflicts,
-                    missing, true, "画面变化与模拟棋盘占用不符", urnShortfall);
+                    missing, true, "画面变化与模拟棋盘占用不符", stepEvidence, urnShortfall);
             }
 
-            var evidenceMissing = missing || moves.Any(m => evidence.Contains(m.To) && m.RevealedIdentity == '\0');
+            // Evidence is judged PER STEP. A face-up move needs no reveal identity, and a
+            // face-down move's arrival needs its own observed identity — never another
+            // step's arrival just because the two steps share a square (a5a2 then c0a2).
+            var evidenceMissing = stepEvidence.Any(step => step.MoverWasDark && !step.RevealObserved);
             return new JieqiSimulatedLine(moves, final, ruleFixed, evidence, noise, conflicts,
-                evidenceMissing, false, null, urnShortfall);
+                evidenceMissing, false, null, stepEvidence, urnShortfall);
         }
         finally
         {

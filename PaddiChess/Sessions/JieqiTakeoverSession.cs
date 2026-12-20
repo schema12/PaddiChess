@@ -105,6 +105,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     private BoardObservation? _readObservation;
     private JieqiRead? _readResult;
     private IdentityAnswer? _identityAnswer;
+    /// <summary>The ticket-first line of the frame being reconciled, when our pending move
+    /// is fixed by the input ticket. Cleared whenever the matcher falls back to routes.</summary>
+    private (JieqiSubmittedLine Line, JieqiGame Before)? _ticketFirst;
     private string? _diagnosis;
     private Unresolved? _unresolved;
     /// <summary>Evidence frozen at the frame where the unresolved cells were first seen.
@@ -220,7 +223,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         /// A manual identity is a BOARD FACT: it is never re-judged by the automatic evidence
         /// gate that failed to name the cell in the first place. Kept here so it survives
         /// re-render and can be written to evidence/diagnostics with ApprovalSource=Manual.</summary>
-        IReadOnlyDictionary<string, char>? ManualIdentities = null);
+        IReadOnlyDictionary<string, char>? ManualIdentities = null,
+        /// <summary>Ticket-first explanation of the unresolved frame: our fixed move plus at
+        /// most one opponent reply. Null for a non-ticket (opponent-only) frame.</summary>
+        JieqiSubmittedLine? TicketLine = null,
+        string? TicketBeforeFen = null);
 
     /// <summary>What the two readers said about one unresolved cell, kept so the candidate
     /// panel can show the real OCR text instead of an empty placeholder.</summary>
@@ -1102,6 +1109,71 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// re-matched as some other move.
     /// </para>
     /// </summary>
+    /// <summary>Builds the match for the ticket-first line: recognized when every reveal
+    /// step has an independent approval; otherwise the unapproved reveal cells stay open.</summary>
+    private static JieqiPositionMatch TicketFirstMatch(JieqiRead read, JieqiSubmittedLine line,
+        string pending, IReadOnlyList<(Square Cell, char Identity)>? approved = null)
+    {
+        var effective = read;
+        var approvedMap = new Dictionary<Square, char>();
+        if (approved is not null)
+            foreach (var (cell, identity) in approved)
+            {
+                approvedMap[cell] = identity;
+                effective = effective.WithPiece(cell, identity, JieqiRevealApproval.OcrFusion,
+                    $"票据着法 {pending} 的翻开身份由 OCR 融合批准");
+            }
+        var cells = line.UnapprovedReveals(effective);
+        var recognized = cells.Count == 0;
+        var effectiveBoard = effective.ToBoard();
+        var moves = recognized
+            ? line.Steps.Select(step => new JieqiMove(step.From, step.To,
+                step.MoverWasDark
+                    ? (approvedMap.TryGetValue(step.To, out var picked)
+                        ? picked : effectiveBoard[step.To.Rank, step.To.File])
+                    : ' ')).ToArray()
+            : [];
+        var message = recognized
+            ? $"已按票据着法 {pending} 核验（{(line.HasReply ? "我方 + 对方应手" : "仅我方")}）"
+            : $"发生变化格的身份尚不能确定：{JieqiBoardTracker.Describe(cells)}";
+        var diag = $"ticket-first move={pending} | line={string.Join(" ", line.Moves.Select(m => m.Uci))} " +
+            $"| unresolved={string.Join(",", cells.Select(c => c.Uci))} | " +
+            $"outcome={(recognized ? "matched" : "reveal-unapproved")}";
+        return new JieqiPositionMatch(recognized, moves, 0, message)
+        {
+            Diagnostics = diag,
+            Failure = recognized ? JieqiMatchFailure.None : JieqiMatchFailure.UnresolvedPieceIdentity,
+            Unresolved = cells
+        };
+    }
+
+    /// <summary>
+    /// Ticket-first reconciliation: our pending move is fixed by the ticket, simulated alone
+    /// from BeforeFen, and the screen only decides whether the opponent has replied (at most
+    /// one ply). Returns false when there is no ticket line or the screen is not explained
+    /// by it, so the caller falls back to the existing matcher.
+    /// </summary>
+    private bool TryTicketFirst(JieqiRead read, BoardObservation observation, string pending,
+        out JieqiSubmittedLine? line, out JieqiGame? before)
+    {
+        line = null;
+        before = null;
+        if (string.IsNullOrEmpty(_inputTicket?.BeforeFen)) return false;
+        var reference = new JieqiGame();
+        try { reference.LoadFen(_inputTicket.BeforeFen); }
+        catch (FormatException) { return false; }
+        // Only a live pending wait is ticket-first. A recovered ticket waiting for the board
+        // to prove it is handled by TryConfirmSubmissionFromBoard.
+        if (_pendingBaseMove is null) return false;
+        var hint = MarkerHint ?? _marker.CurrentMarker;
+        var submitted = JieqiBoardTracker.SubmittedLine(reference, pending, read.ToBoard(),
+            replyHintFrom: hint, replyHintTo: null);
+        if (submitted is null) return false;
+        line = submitted;
+        before = reference;
+        return true;
+    }
+
     private JieqiPositionMatch MatchWithMarker(JieqiRead read, BoardObservation observation, string? pending)
     {
         var tracker = _tracker!;
@@ -1548,6 +1620,145 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             SetPhase(JieqiPhase.Observing, message);
         else
             SetPhase(JieqiPhase.Connected, message + "；点「开始接管」继续。");
+    }
+
+    /// <summary>True when an active, possibly-unexecuted ticket for this root can be re-sent
+    /// after an explicit human decision. Never automatic: an uncertain input is never
+    /// re-clicked on a timeout or a guess.</summary>
+    public bool CanResendPendingMove => _inputTicket is { } ticket &&
+        ticket.IsActiveForCurrentRoot(RootGeneration) &&
+        (ticket.Status is JieqiInputTicketStatus.Uncertain
+            or JieqiInputTicketStatus.AwaitingConfirmation
+            or JieqiInputTicketStatus.DispatchStarted) &&
+        _target is not null && _calibration is not null && _tracker is not null;
+
+    /// <summary>
+    /// Human-authorized resend of the move recorded by the active ticket. The page only
+    /// offers this for an unconfirmed input, and the caller must have asked the player.
+    /// <para>
+    /// The board is checked first: if it already shows our move (alone or followed by the
+    /// opponent's reply), the ticket is CONFIRMED and nothing is clicked. Only a board that
+    /// is still exactly the ticket's BeforeFen may be re-sent, so a changed position can
+    /// never be duplicated. The ticket is re-dispatched durably before any mouse input.
+    /// </para>
+    /// </summary>
+    public async Task<string?> ResendPendingMoveAsync(CancellationToken ct)
+    {
+        if (_inputTicket is not { } ticket) return "当前没有待确认的着法，无需重发。";
+        if (!ticket.IsActiveForCurrentRoot(RootGeneration))
+            return "该着法属于旧的接管根，不能重发。";
+        if (ticket.Status is not (JieqiInputTicketStatus.Uncertain
+            or JieqiInputTicketStatus.AwaitingConfirmation or JieqiInputTicketStatus.DispatchStarted))
+            return "当前票据状态不允许重发。";
+        if (ticket.Move.Length < 4 ||
+            !Square.TryParseUci(ticket.Move[..2], out var from) ||
+            !Square.TryParseUci(ticket.Move[2..], out var to))
+            return "票据中的着法坐标无效，无法重发。";
+        if (_target is null || _calibration is null || _reader is null)
+            return "目标窗口或标定已失效，无法重发。";
+        if (Phase is JieqiPhase.Observing or JieqiPhase.Thinking or JieqiPhase.InputPending)
+            return "接管仍在运行，不能重发；请先暂停并核对。";
+
+        var frame = await _desktop.CaptureAsync(_target, ct).ConfigureAwait(false);
+        var observation = await _reader.ReadAsync(frame, ct).ConfigureAwait(false);
+        var pixels = frame.Pixels ?? CapturedPixels.DecodePng(frame.Png);
+        BeginFrameEvidence(nextFrame: true);
+        var read = await _read(pixels, ct).ConfigureAwait(false);
+        _lastFrame = frame;
+        var current = read.ToBoard();
+
+        var before = new JieqiGame();
+        try { before.LoadFen(ticket.BeforeFen); }
+        catch (FormatException) { return "票据的发送前局面无法恢复，不能重发。"; }
+
+        if (!SameBoard(before.Board, current))
+        {
+            var landed = JieqiBoardTracker.SubmittedLine(before, ticket.Move, current);
+            if (landed is not null)
+            {
+                _inputTicket = ticket with
+                {
+                    Status = JieqiInputTicketStatus.Confirmed,
+                    ExpectedFen = _game.CurrentFen(),
+                    ConfirmationEvidence = $"manual-resend-check board={JieqiBoardClassifier.BoardFen(current)} " +
+                        $"line={string.Join(" ", landed.Steps.Select(st => st.From.Uci + st.To.Uci))}",
+                    LastObservationFrameId = _frameId
+                };
+                _ticketStore?.Save(_inputTicket);
+                Log("ticket-confirmed",
+                    $"{_inputTicket.Id} {ticket.Move} 人工重发前核对：网页已执行该着法，确认而不重发");
+                SetPhase(JieqiPhase.Observing, "网页已执行该着法，无需重发；已确认票据。");
+                return null;
+            }
+            return "网页局面已变化，无法确认是否仍是发送前局面；未重发，请核对当前局面。";
+        }
+
+        if (!frame.Window.SameIdentity(_target))
+            return "目标窗口已改变，未重发。";
+        _target = frame.Window;
+        var aPixel = _calibration.Point(from);
+        var bPixel = _calibration.Point(to);
+        var (aX, aY) = ExternalCaptureGeometry.ToWindowPoint(aPixel.X, aPixel.Y,
+            observation.Width, observation.Height, _target);
+        var (bX, bY) = ExternalCaptureGeometry.ToWindowPoint(bPixel.X, bPixel.Y,
+            observation.Width, observation.Height, _target);
+
+        _inputTicket = ticket with
+        {
+            Status = JieqiInputTicketStatus.DispatchStarted,
+            DispatchStartedAt = DateTimeOffset.Now,
+            SourceAttempted = true,
+            DestinationAttempted = true,
+            UncertaintyReason = null,
+            LastObservationFrameId = _frameId
+        };
+        _ticketStore?.Save(_inputTicket);
+        Log("ticket-resend", $"{_inputTicket.Id} {ticket.Move} 人工确认后重发 " +
+            $"[root=R{RootGeneration} frame={_frameId}]");
+        try
+        {
+            await _desktop.MoveAsync(_target, aX, aY, bX, bY, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _inputTicket = _inputTicket with
+            {
+                Status = JieqiInputTicketStatus.Uncertain,
+                UncertaintyReason = $"人工重发失败：{ex.Message}",
+                LastObservationFrameId = _frameId
+            };
+            _ticketStore?.Save(_inputTicket);
+            Log("ticket-resend-failed", $"{_inputTicket.Id} {ticket.Move} 重发失败：{ex.Message}");
+            SetPhase(JieqiPhase.PausedVerification, $"重新发送失败：{ex.Message}");
+            return $"重新发送失败：{ex.Message}";
+        }
+        _inputTicket = _inputTicket with
+        {
+            Status = JieqiInputTicketStatus.AwaitingConfirmation,
+            SentAt = DateTimeOffset.Now,
+            LastObservationFrameId = _frameId
+        };
+        _ticketStore?.Save(_inputTicket);
+        _pendingBaseMove = ticket.Move;
+        _pendingFrom = from;
+        _pendingFrame = observation;
+        _pendingSentAt = _clock.Elapsed;
+        _changes.Accept();
+        _stability.Reset();
+        _verifyPrevious = null;
+        _verifyReported = null;
+        _unreadSince = null;
+        _identityAnswer = null;
+        _unresolved = null;
+        _ticketFirst = null;
+        _route = null;
+        _routeRejection = null;
+        _ticketVerifyOnly = false;
+        _prepared = null;
+        Log("input-sent", $"{ticket.Move} 人工重发的事件已发送，等待目标窗口响应 " +
+            $"[stage=manual-resend frame={frame}]");
+        SetPhase(JieqiPhase.InputPending, $"已按人工确认重新发送 {ticket.Move}");
+        return null;
     }
 
     /// <summary>
@@ -2527,7 +2738,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             var pauseEvidence = recognition.Evidence +
                 (brief is null ? "" : "；整盘核验：" + brief);
             TrackUnresolved(position, pending, pauseEvidence, observation, recognition.Read,
-                recognition.Glyphs);
+                recognition.Glyphs, _ticketFirst?.Line);
             return answer;
         }).ConfigureAwait(false);
     }
@@ -2548,18 +2759,41 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         BeginFrameEvidence(nextFrame: !ReferenceEquals(frame, _readFrame));
         var tracker = _tracker!;
         var read = await ReadObservationAsync(frame, observation, ct).ConfigureAwait(false);
-        var position = MatchWithMarker(read, observation, pending);
-        var cells = position.Unresolved;
-        // The evidence plan follows the same rule as the match: one locked route means one
-        // line, so only a face-down mover's arrival is asked for an identity. Without a lock
-        // the per-line plan from 3c962c9 still applies unchanged.
-        // Planning NO LONGER depends on the read having flagged an uncertain cell: a reveal
-        // the model read confidently is still an unapproved identity, and it is the caller
-        // that must ask for it. That early return was the "confident Top-1 is enough" path
-        // that recorded a red rook as N in the 224235 run.
-        var plans = _route is { } lockedRoute
-            ? tracker.PlanLockedRoute(read, _game, lockedRoute, observation)
-            : tracker.PlanUnresolved(read, _game, observation, pending);
+        // Ticket-first: when our move is pending, the ticket fixes it. We simulate our move
+        // alone from BeforeFen and ask the screen only whether the opponent replied (at most
+        // one ply). The move is never re-guessed as one of several candidate routes.
+        JieqiSubmittedLine? ticketLine = null;
+        JieqiGame? ticketBefore = null;
+        JieqiPositionMatch position;
+        IReadOnlyList<Square> cells;
+        List<JieqiUnresolvedPlan> plans;
+        if (pending is not null && _pendingBaseMove is not null &&
+            TryTicketFirst(read, observation, pending, out ticketLine, out ticketBefore) &&
+            ticketLine is not null)
+        {
+            position = TicketFirstMatch(read, ticketLine, pending);
+            cells = position.Unresolved;
+            plans = [new(ticketLine.MovesWithReveals(),
+                ticketLine.Steps.Where(s => !s.MoverWasDark).Select(s => s.To).ToArray(), cells)];
+            _ticketFirst = (ticketLine, ticketBefore!);
+        }
+        else
+        {
+            ticketLine = null;
+            _ticketFirst = null;
+            position = MatchWithMarker(read, observation, pending);
+            cells = position.Unresolved;
+            // The evidence plan follows the same rule as the match: one locked route means one
+            // line, so only a face-down mover's arrival is asked for an identity. Without a lock
+            // the per-line plan from 3c962c9 still applies unchanged.
+            // Planning NO LONGER depends on the read having flagged an uncertain cell: a reveal
+            // the model read confidently is still an unapproved identity, and it is the caller
+            // that must ask for it. That early return was the "confident Top-1 is enough" path
+            // that recorded a red rook as N in the 224235 run.
+            plans = _route is { } lockedRoute
+                ? tracker.PlanLockedRoute(read, _game, lockedRoute, observation).ToList()
+                : tracker.PlanUnresolved(read, _game, observation, pending).ToList();
+        }
         if (cells.Count > SecondOpinionLimit ||
             plans.Count == 0 || plans.All(p => p.NeedsEvidence.Count > SecondOpinionLimit))
             return new(read, position, [], null, _route, new Dictionary<Square, LocalGlyphOcr.Glyph>());
@@ -2613,9 +2847,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
                         JieqiRevealApproval.OcrFusion, ExplainCell(candidate, plan.NeedsEvidence[i], choice[i]));
                     named.Add((plan.NeedsEvidence[i], choice[i]));
                 }
-                var resolved = _route is { } route
-                    ? tracker.MatchLockedRoute(candidate, _game, route, observation)
-                    : tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
+                var resolved = ticketLine is not null && pending is not null
+                    ? TicketFirstMatch(candidate, ticketLine, pending, approved: named)
+                    : _route is { } route
+                        ? tracker.MatchLockedRoute(candidate, _game, route, observation)
+                        : tracker.MatchRecognizedPosition(candidate, _game, observation, pending);
                 if (_diagnostics?.IsDetailedOrDeep == true)
                 {
                     _matcherTraces.Add(new MatcherTrace(_matcherTraces.Count,
@@ -2667,10 +2903,12 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             cells.Select(c => glyphByCell.TryGetValue(c, out var g) ? g : new LocalGlyphOcr.Glyph("", 0)).ToArray(),
             cells.Select(c => namedByCell.FirstOrDefault(n => n.Key.Cell == c).Value ?? []).ToArray(), _secondReader) +
             (fusionNotes.Count == 0 ? "" : "；" + string.Join("；", fusionNotes)) +
-            (_route is { } locked
-                ? $"；锁定路线 {locked.Move}"
-                : $"；规则可解释格 {(plans.Count == 0 ? 0 : plans[0].RuleExplained.Count)}") +
-            (_route is not null ? "" : $"；需证据格 {(plans.Count == 0 ? 0 : plans[0].NeedsEvidence.Count)}") +
+            (ticketLine is not null
+                ? $"；票据着法 {pending}（{(ticketLine.HasReply ? "我方 + 对方应手" : "仅我方")}）"
+                : _route is { } locked
+                    ? $"；锁定路线 {locked.Move}"
+                    : $"；规则可解释格 {(plans.Count == 0 ? 0 : plans[0].RuleExplained.Count)}") +
+            (_route is not null || ticketLine is not null ? "" : $"；需证据格 {(plans.Count == 0 ? 0 : plans[0].NeedsEvidence.Count)}") +
             $"；候选线 {plans.Count}，尝试组合 {attempted}，成功 {accepted.Count}" +
             (attempted == 0
                 ? "；无身份组合被尝试，整盘核验未执行（原因见各格 OCR/融合说明）"
@@ -3042,7 +3280,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
     /// destination may have turned up with.</summary>
     private void TrackUnresolved(JieqiPositionMatch position, string? pending, string? evidence,
         BoardObservation observation, JieqiRead read,
-        IReadOnlyDictionary<Square, LocalGlyphOcr.Glyph>? glyphs = null)
+        IReadOnlyDictionary<Square, LocalGlyphOcr.Glyph>? glyphs = null,
+        JieqiSubmittedLine? ticketLine = null)
     {
         var cells = position.Unresolved;
         Square.TryParseUci(pending?[2..] ?? "", out var submitted);
@@ -3081,7 +3320,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _unresolved = new Unresolved(cells, since, evidence ?? position.Message, observation, read,
             _route, cellEvidence, pending,
             _game.StartFen, _game.Pool.Serialize(), _game.RedToMove,
-            _frameId, _readId, _moveStepId, frozenSource, visual);
+            _frameId, _readId, _moveStepId, frozenSource, visual,
+            TicketLine: ticketLine, TicketBeforeFen: _inputTicket?.BeforeFen);
         _revealEvidence = BuildRevealEvidence(read, cellEvidence, pending);
     }
 
@@ -3286,34 +3526,48 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _ = ct;
         var move = _pendingBaseMove;
         if (move is null) return false;
-        // The reveal identity of each ply must already be approved for THIS frame. The
-        // matcher is what enforces that; asking it keeps one rule for every path.
         var read = _readResult;
         if (read is null) return false;
-        var before = new JieqiGame();
-        try { before.LoadFen(_inputTicket?.BeforeFen ?? _game.StartFen); }
-        catch (FormatException) { return false; }
-        // The submission is judged from the position it was made on, which for a ticket
-        // recovered from disk is BeforeFen; for a live send it is the confirmed game.
-        var reference = string.IsNullOrEmpty(_inputTicket?.BeforeFen) ? _game : before;
-        var line = JieqiBoardTracker.SubmittedMoveLanded(reference, move, read.ToBoard());
-        if (line is null) return false;
-        var match = _tracker!.MatchRecognizedPosition(read, reference, observation, move);
-        if (!match.Recognized || match.Moves.Count != line.Count) return false;
-        if (!match.Moves.Select(m => m.From.Uci + m.To.Uci)
-                .SequenceEqual(line.Select(m => m.From.Uci + m.To.Uci))) return false;
-        // Commit through the normal path so the ticket, ledger and history all update once.
+        // The regular recognition path already resolved this frame (possibly with OCR
+        // approvals). It is waiting for its second settled observation before committing;
+        // recording an "unresolved" from the RAW read here would replace that progress and
+        // pause the turn for an identity that was in fact approved.
+        if (_identityAnswer is { } resolved &&
+            ReferenceEquals(resolved.Observation, observation) && resolved.Match.Recognized)
+            return false;
+        // Ticket-first: our move is fixed by the ticket. Simulate it from BeforeFen, then
+        // ask the screen only whether the opponent replied (at most one ply). This never
+        // re-guesses our move as one of several candidate routes.
+        if (!TryTicketFirst(read, observation, move, out var line, out var before) ||
+            line is null || before is null) return false;
+        var hint = MarkerHint ?? _marker.CurrentMarker;
+        var cells = line.UnapprovedReveals(read);
+        if (cells.Count > 0)
+        {
+            // The route is known; only the reveal identity is open. Record the unresolved
+            // cells so OCR/manual confirmation can answer exactly this question.
+            var message = $"发生变化格的身份尚不能确定：{JieqiBoardTracker.Describe(cells)}";
+            var unresolved = TicketFirstMatch(read, line, move);
+            _identityAnswer = null;
+            TrackUnresolved(unresolved, move, unresolved.Diagnostics, observation, read,
+                null, line);
+            Report($"票据着法 {move} 的翻开身份待确认…");
+            return false;
+        }
+        var match = TicketFirstMatch(read, line, move);
+        if (!match.Recognized) return false;
         var answer = new IdentityAnswer(observation,
-            new BoardMatch(true, match.Moves.Select(m => m.Base.Uci).ToArray(), match.Error, match.Message),
+            new BoardMatch(true, match.Moves.Select(m => m.Base.Uci).ToArray(), 0, match.Message),
             match.Moves, null);
         _identityAnswer = answer;
+        _ticketFirst = (line, before);
         var change = new BoardChange(BoardChangeState.Confirmed,
-            new BoardMatch(true, match.Moves.Select(m => m.Base.Uci).ToArray(), match.Error, match.Message), true);
+            new BoardMatch(true, match.Moves.Select(m => m.Base.Uci).ToArray(), 0, match.Message), true);
         var step = Commit(change, observation);
         if (step != StepResult.Progressed) return false;
-        Log("continuity-confirmed", $"{move} 由棋盘唯一合法路径确认：" +
+        Log("continuity-confirmed", $"{move} 由票据着法核验确认：" +
             string.Join(" ", match.Moves.Select(m => m.Token)) +
-            $"（{line.Count} 手，最新标记属于{(line.Count == 2 ? "对方" : "己方")}）");
+            $"（{line.Steps.Count} 手，{(line.HasReply ? "含对方应手" : "仅我方")}）");
         return true;
     }
 
@@ -3410,8 +3664,11 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         }
         // A locked route is a promise about which move happened. A commit that does not
         // match it means the lock, the read and the board disagree; that is a contradiction
-        // to report, never a reason to quietly accept the other move.
-        if (_route is { } route && (answer.Route is null || answer.Route.Move != route.Move))
+        // to report, never a reason to quietly accept the other move. A ticket-first line
+        // whose first step is that locked route is the same promise, not a contradiction.
+        if (_route is { } route && (answer.Route is null || answer.Route.Move != route.Move) &&
+            !(_ticketFirst is { } tf && tf.Line.Steps.Count > 0 &&
+              tf.Line.Steps[0].From.Uci + tf.Line.Steps[0].To.Uci == route.Move))
         {
             SetPhase(JieqiPhase.PausedVerification,
                 $"锁定的路线是 {route.Move}，但核验得到的是 {string.Join(" ", line)}。\n" +
@@ -3474,6 +3731,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         _changes.Accept();
         _identityAnswer = null;
         _unresolved = null;
+        _ticketFirst = null;
         _prepared = null;
         _pendingBaseMove = null;
         // The board proved the submitted move (the matched line starts with it). Confirm
@@ -3569,7 +3827,8 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             JieqiPhase.InputPending or JieqiPhase.PausedAmbiguity or JieqiPhase.PausedVerification or
             JieqiPhase.Finished,
         CanCorrectTurn: _tracker is not null,
-        SideToMoveProven: _sideToMoveProven);
+        SideToMoveProven: _sideToMoveProven,
+        CanResendPending: CanResendPendingMove);
 
     /// <summary>
     /// The unresolved cells of the current read, with the model's own probabilities, the
@@ -3777,6 +4036,21 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             "（身份按棋盘事实接受，ApprovalSource=Manual）");
 
         // ---- Stage B: resolve how many moves happened -----------------------------------
+        // Ticket-first frames: our move is fixed by the ticket, and the screen only decides
+        // whether the opponent replied (at most one ply). Simulate our move + the identified
+        // reply from the ticket's BeforeFen, binding the manual identities to their steps.
+        if (open.TicketLine is { } ticketLine && !string.IsNullOrEmpty(open.PendingMove) &&
+            !string.IsNullOrEmpty(open.TicketBeforeFen))
+        {
+            if (TrySimulateManualTicket(open, ticketLine, candidate, confirmed, out var ticketMoves,
+                    out var ticketFailure) is { } ticketProblem)
+            {
+                failure = ticketFailure;
+                return ticketProblem;
+            }
+            line = ticketMoves;
+            return null;
+        }
         var resolved = open.Route is { } route
             ? _tracker!.MatchLockedRoute(candidate, source, route, open.Observation)
             : _tracker!.MatchRecognizedPosition(candidate, source, open.Observation, open.PendingMove);
@@ -3837,6 +4111,103 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
         line = resolved.Moves;
         return null;
     }
+
+
+    /// <summary>
+    /// Simulates the ticket-first line with the player's identities bound to their reveal
+    /// steps: our fixed move from the ticket's BeforeFen, then the identified opponent reply
+    /// (if any). Every step is replayed through the real rules and the final board must equal
+    /// the frame's read board. Nothing is invented and the live game is not touched.
+    /// </summary>
+    private string? TrySimulateManualTicket(Unresolved open, JieqiSubmittedLine ticketLine,
+        JieqiRead candidate, IReadOnlyDictionary<string, char> confirmed,
+        out IReadOnlyList<JieqiMove>? line, out string failure)
+    {
+        line = null;
+        failure = "证据";
+        // The frozen authoritative position is the position our pending move was made on;
+        // BeforeFen is its ticket record. Prefer the frozen game when present (it carries
+        // full history/pool), otherwise rebuild from BeforeFen.
+        JieqiGame before;
+        if (open.SourceGame is { } frozen && string.IsNullOrEmpty(open.TicketBeforeFen) == false &&
+            JieqiVisualBaseline.MatchesPosition(frozen.CurrentFen(), open.TicketBeforeFen))
+        {
+            if (!JieqiLineSimulator.TryClone(frozen, out before, out var frozenProblem))
+            {
+                failure = "规则模拟";
+                return $"冻结的权威局面无法完整复制：{frozenProblem}";
+            }
+        }
+        else
+        {
+            before = new JieqiGame();
+            try { before.LoadFen(open.TicketBeforeFen!); }
+            catch (FormatException ex)
+            {
+                failure = "规则模拟";
+                return $"票据发送前局面无法恢复：{ex.Message}";
+            }
+        }
+        if (!JieqiLineSimulator.TryClone(before, out var replay, out var cloneProblem))
+        {
+            failure = "规则模拟";
+            return $"票据发送前局面无法完整复制：{cloneProblem}";
+        }
+        var observed = candidate.ToBoard();
+        var moves = new List<JieqiMove>();
+        foreach (var step in ticketLine.Steps)
+        {
+            var mover = replay.Board[step.From.Rank, step.From.File];
+            if (mover == ' ')
+            {
+                failure = "规则模拟";
+                return $"票据着法 {step.From.Uci}{step.To.Uci} 的起点没有棋子";
+            }
+            char? reveal = null;
+            if (step.MoverWasDark)
+            {
+                // The manual identity is a board fact for THIS step's arrival. A face-up
+                // earlier move landing on the same square cannot satisfy this requirement.
+                if (confirmed.TryGetValue(step.To.Uci, out var picked) && picked != ' ')
+                {
+                    if (!JieqiGame.IsValidIdentity(picked) || JieqiGame.IsRed(picked) != JieqiGame.IsRed(mover))
+                    {
+                        failure = "棋子代码";
+                        return $"{step.To.Uci} 的 {picked} 不是有效的本方棋子代码";
+                    }
+                    reveal = picked;
+                }
+                else if (step.RevealObserved)
+                {
+                    reveal = step.RevealedIdentity;
+                }
+                else
+                {
+                    failure = "证据";
+                    return $"{JieqiBoardTracker.Describe([step.To])}的翻开身份尚未确认";
+                }
+            }
+            if (!replay.TryMove(step.From, step.To, reveal, null, out var applied))
+            {
+                failure = "规则模拟";
+                return $"票据着法 {step.From.Uci}{step.To.Uci} 不符合揭棋规则或身份池";
+            }
+            moves.Add(applied);
+        }
+        if (!SameBoard(replay.Board, observed))
+        {
+            failure = "棋盘读取";
+            return "人工确认后的两步棋局与画面不一致，未提交任何着法";
+        }
+        if (replay.ValidateBoardStructure() is { } structure)
+        {
+            failure = "棋盘结构";
+            return $"人工确认后的棋盘结构不合法：{structure}";
+        }
+        line = moves;
+        return null;
+    }
+
 
     /// <summary>
     /// Binds only the controller's pending move to the frozen source when the reply is still
@@ -3945,6 +4316,9 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             SetPhase(JieqiPhase.PausedAmbiguity, refused);
             return refused;
         }
+        // Rebuild the position the pending path started from by replaying the FULL history,
+        // so the adopted game keeps its earlier moves. The ticket's BeforeFen is the same
+        // position but as a fresh root; using it as StartFen would silently drop history.
         if (RebuildHistoricalPosition(open.SourceFen, _game.UciMoveList, open.SourcePool,
                 open.SourceRedToMove, out var historyGame, out var historyProblem) is false)
             return historyProblem!;
@@ -4080,6 +4454,7 @@ public sealed class JieqiTakeoverSession : IAsyncDisposable
             _ticketStore?.Save(_inputTicket);
             Log("ticket-uncertain", $"{_inputTicket.Id} {ended.Move} 人工同步未证明，保留为不确定");
         }
+        _ticketFirst = null;
         _pendingBaseMove = null;
         _pendingFrame = null;
         _pendingSentAt = default;

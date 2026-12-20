@@ -256,6 +256,9 @@ public partial class MainWindow
             case JieqiViewCommand.NewGame:
                 _ = NewJieqiGameAsync();
                 break;
+            case JieqiViewCommand.ResendPending:
+                _ = ResendJieqiPendingAsync();
+                break;
         }
     }
 
@@ -543,6 +546,32 @@ public partial class MainWindow
             }
         }
         finally { JieqiPage.SetApplyBusy(false); }
+    }
+
+    /// <summary>
+    /// Human-authorized resend of the move recorded by the active uncertainty ticket. The
+    /// session re-checks the page first: an executed move is only confirmed, never clicked
+    /// twice. Only a page still at the ticket's BeforeFen is re-sent.
+    /// </summary>
+    private async Task ResendJieqiPendingAsync()
+    {
+        var session = _jieqiSession;
+        if (session is null) { JieqiNotice("[揭棋] 当前没有可重发的待确认着法。"); return; }
+        JieqiPage.SetNotice("[揭棋] 正在核对网页局面，确认是否需要重新发送…");
+        var reason = await session.ResendPendingMoveAsync(
+            _externalPermissionLifetime.Token).ConfigureAwait(true);
+        RefreshJieqiPage();
+        if (reason is null)
+        {
+            JieqiPage.SetOperationFeedback(null);
+            JieqiNotice("[揭棋] 已处理待确认着法：网页未执行时已重新发送，已执行时只确认不重发。");
+            await StartJieqiAsync().ConfigureAwait(true);
+        }
+        else
+        {
+            JieqiPage.SetOperationFeedback("重新发送未执行：" + reason);
+            JieqiNotice("[揭棋] 重新发送未执行：" + reason);
+        }
     }
 
     private int _jieqiCommandBusy;

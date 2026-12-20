@@ -36,7 +36,10 @@ public sealed record JieqiTakeoverState(
     bool CanStart,
     bool CanStop,
     bool CanCorrectTurn,
-    bool SideToMoveProven = true)
+    bool SideToMoveProven = true,
+    /// <summary>An uncertain/awaiting input ticket for the current root can be re-sent only
+    /// by an explicit human decision; the page shows the button for that decision.</summary>
+    bool CanResendPending = false)
 {
     /// <summary>An empty, disconnected projection used before any session exists.</summary>
     public static JieqiTakeoverState Idle { get; } = new(
@@ -72,6 +75,8 @@ public sealed class JieqiTakeoverViewModel
     /// <summary>Whether the current side-to-move was proven by history/opening; false when
     /// the user must confirm it (a mid-game current-board root).</summary>
     public bool SideToMoveProven => _snapshot.SideToMoveProven;
+    /// <summary>Whether the page may offer the human-authorized resend of an unconfirmed move.</summary>
+    public bool CanResendPending => _snapshot.CanResendPending && !IsRunning;
     /// <summary>Calibration is a separate capability from stopping the loop: every connected
     /// state, including both paused ones, must be able to open the in-page editor.</summary>
     public bool CanEnterCalibration => IsConnected && _snapshot.Phase is

@@ -684,6 +684,8 @@ public partial class JieqiTakeoverView : UserControl
 
     private void Pause_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.PauseAndCalibrate);
 
+    private void Resend_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ResendPending);
+
     private void ApplyCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.ApplyCalibration);
 
     private void CancelCalibration_Click(object? sender, RoutedEventArgs e) => Raise(JieqiViewCommand.CancelCalibration);
@@ -802,6 +804,7 @@ public partial class JieqiTakeoverView : UserControl
         var connected = _model.IsConnected;
         ConnectButton.IsEnabled = !connected && !_model.IsRunning;
         RelocateButton.IsEnabled = connected && !_model.IsRunning;
+        ResendButton.IsVisible = _model.CanResendPending;
         SideBox.IsEnabled = _model.CanCorrectTurn || !connected;
         TurnBox.IsEnabled = _model.CanCorrectTurn || !connected;
     }
@@ -915,5 +918,6 @@ public enum JieqiViewCommand
     ApplyCalibration,
     CancelCalibration,
     ApplyCandidates,
-    NewGame
+    NewGame,
+    ResendPending
 }

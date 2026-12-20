@@ -45,6 +45,46 @@ public sealed record JieqiUnresolvedPlan(
     IReadOnlyList<Square> NeedsEvidence);
 
 /// <summary>
+/// The ticket-first explanation of one settled screen: our submitted move (fixed by the
+/// ticket) plus at most one opponent reply, with per-step reveal evidence. Our move is
+/// always step 0 and is simulated from the position it was made on; the opponent reply is
+/// step 1 when the screen shows one. A face-down mover's reveal identity is never invented:
+/// when the screen cannot name it, the step stays open for OCR/manual confirmation while the
+/// route stays fixed.
+/// </summary>
+public sealed record JieqiSubmittedLine(
+    IReadOnlyList<JieqiStepEvidence> Steps,
+    ChessMove? Reply)
+{
+    public IReadOnlyList<ChessMove> Moves => Steps.Select(s => new ChessMove(s.From, s.To)).ToArray();
+    public bool HasReply => Reply is not null;
+    public bool AllRevealsObserved => Steps.All(s => !s.MoverWasDark || s.RevealObserved);
+
+    public IReadOnlyList<JieqiMove> MovesWithReveals() =>
+        Steps.Select(s => new JieqiMove(s.From, s.To, s.MoverWasDark ? s.RevealedIdentity : '\0')).ToArray();
+
+    public IReadOnlyList<Square> UnapprovedReveals(JieqiRead? read)
+    {
+        var needs = new List<Square>();
+        foreach (var step in Steps)
+        {
+            if (!step.MoverWasDark) continue;
+            if (needs.Contains(step.To)) continue;
+            if (!step.RevealObserved) { needs.Add(step.To); continue; }
+            if (read is null) continue;
+            if (read.Uncertain.Contains(step.To)) { needs.Add(step.To); continue; }
+            // Compare the approval with what THIS read shows on the square. The step's
+            // original identity came from the raw read; an OCR/manual approval rewrites
+            // the read's board, and that approved identity is the one to verify.
+            var observed = read.ToBoard()[step.To.Rank, step.To.File];
+            var approval = read.ApprovalFor(step.To);
+            if (approval is null || approval.Identity != observed) needs.Add(step.To);
+        }
+        return needs;
+    }
+}
+
+/// <summary>
 /// The send-before identity gate's verdict for the one piece the engine is about to move.
 /// <see cref="Allowed"/> false means no mouse input may be produced and no ticket may enter
 /// <c>DispatchStarted</c>.
@@ -452,12 +492,141 @@ public sealed class JieqiBoardTracker
         char[,] board)
     {
         if (string.IsNullOrEmpty(move) || move.Length < 4) return null;
-        var lines = LinesTo(before, board);
-        if (lines.Count != 1) return null;
-        var line = lines[0];
-        if (line.Length < 1 || line.Length > 2) return null;
-        if (line[0].From.Uci + line[0].To.Uci != move) return null;
-        return line;
+        var line = SubmittedLine(before, move, board);
+        if (line is null || !line.AllRevealsObserved) return null;
+        return line.MovesWithReveals();
+    }
+
+    /// <summary>
+    /// The ticket-first confirmation path. Our submitted move is FIXED by the ticket: it is
+    /// simulated alone from the position before it (BeforeFen), never re-guessed as one of
+    /// several candidate routes. The resulting intermediate position is then compared with
+    /// the screen: either the screen shows only our move, or it shows our move plus exactly
+    /// one opponent reply.
+    /// <para>
+    /// A face-down mover's reveal is read from the screen at the square it arrived on. When
+    /// the identity is not readable, the step stays open for OCR/manual confirmation while
+    /// the route stays fixed. No pool identity is invented as a stand-in.
+    /// </para>
+    /// </summary>
+    public static JieqiSubmittedLine? SubmittedLine(JieqiGame before, string move, char[,] board,
+        Square? replyHintFrom = null, Square? replyHintTo = null)
+    {
+        if (string.IsNullOrEmpty(move) || move.Length != 4 ||
+            !Square.TryParseUci(move[..2], out var from) || !Square.TryParseUci(move[2..], out var to))
+            return null;
+        var mover = before.Board[from.Rank, from.File];
+        if (mover == '\0' || JieqiGame.IsRed(mover) != before.RedToMove) return null;
+        if (!before.IsMoveReachable(from, to)) return null;
+        // Our move has not landed yet: every frame before it appears would otherwise
+        // enumerate and simulate every legal reply only to fail. Nothing to explain yet.
+        if (SameBoard(before.Board, board)) return null;
+
+        // 1. Our move is FIXED by the ticket. A face-down mover's reveal comes from the
+        // screen; the move is not landed until that arrival shows a colour-correct piece.
+        var ourDark = JieqiGame.IsDark(mover);
+        var ourReveal = '\0';
+        if (ourDark)
+        {
+            var arriving = board[to.Rank, to.File];
+            if (arriving == '\0' || JieqiGame.IsDark(arriving) ||
+                JieqiGame.IsRed(arriving) != JieqiGame.IsRed(mover)) return null;
+            ourReveal = arriving;
+        }
+        if (!JieqiLineSimulator.TryClone(before, out var afterOur, out _)) return null;
+        if (!afterOur.TryMove(from, to, ourDark ? ourReveal : null, null, out _)) return null;
+        var step0 = new JieqiStepEvidence(0, from, to, ourDark, JieqiGame.IsRed(mover), ourReveal, true);
+
+        // 2. Intermediate position vs the screen: same board -> only our move landed.
+        if (SameBoard(afterOur.Board, board))
+            return new JieqiSubmittedLine([step0], null);
+
+        // 3. At most ONE opponent reply from the intermediate position. The marker, when it
+        // names a legal reply origin, narrows the candidates; otherwise legal replies are
+        // enumerated and the board itself decides. No multi-ply search is entered.
+        var legal = afterOur.AllLegalMoves().Select(m => m.Base)
+            .GroupBy(m => m.Uci).Select(g => g.First()).ToList();
+        IEnumerable<ChessMove> replies = legal;
+        if (replyHintFrom is { } hint)
+        {
+            var narrowed = legal.Where(m => m.From == hint).ToList();
+            if (narrowed.Count > 0) replies = narrowed;
+        }
+        if (replyHintTo is { } hintTo)
+        {
+            var narrowed = replies.Where(m => m.To == hintTo).ToList();
+            if (narrowed.Count > 0) replies = narrowed;
+        }
+
+        JieqiSubmittedLine? matched = null;
+        var matches = 0;
+        foreach (var reply in replies)
+        {
+            var replyMover = afterOur.Board[reply.From.Rank, reply.From.File];
+            var replyDark = JieqiGame.IsDark(replyMover);
+            var replyReveal = '\0';
+            var replyObserved = true;
+            var standIn = '\0';
+            if (replyDark)
+            {
+                var arriving = board[reply.To.Rank, reply.To.File];
+                if (arriving != '\0' && !JieqiGame.IsDark(arriving) &&
+                    JieqiGame.IsRed(arriving) == JieqiGame.IsRed(replyMover))
+                {
+                    replyReveal = arriving;
+                }
+                else
+                {
+                    // The identity is not readable on this frame. The route can still be
+                    // proven by occupancy; the reveal stays open for OCR/manual confirmation.
+                    if (arriving == '\0') continue;
+                    replyObserved = false;
+                    standIn = StandInIdentity(replyMover, reply.From);
+                    if (standIn == '\0') continue;
+                }
+            }
+            if (!JieqiLineSimulator.TryClone(afterOur, out var afterReply, out _)) continue;
+            if (!afterReply.TryMove(reply.From, reply.To,
+                    replyDark ? (replyObserved ? replyReveal : standIn) : null, null, out _)) continue;
+            var matchesBoard = replyObserved
+                ? SameBoard(afterReply.Board, board)
+                : SameBoardExcept(afterReply.Board, board, reply.To);
+            if (!matchesBoard) continue;
+            matches++;
+            matched = new JieqiSubmittedLine(
+                [step0, new JieqiStepEvidence(1, reply.From, reply.To, replyDark,
+                    JieqiGame.IsRed(replyMover), replyObserved ? replyReveal : '\0', replyObserved)],
+                reply);
+        }
+        return matches == 1 ? matched : null;
+    }
+
+    /// <summary>A colour-correct identity used only to execute a dark move's geometry when
+    /// the screen has not named its reveal. Never returned as an observed identity.</summary>
+    private static char StandInIdentity(char mover, Square from)
+    {
+        var role = JieqiGame.DarkRole(from, JieqiGame.IsRed(mover));
+        if (role == '\0') return '\0';
+        return JieqiGame.IsRed(mover) ? role : char.ToLowerInvariant(role);
+    }
+
+    private static bool SameBoardExcept(char[,] a, char[,] b, Square ignored)
+    {
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+        {
+            if (r == ignored.Rank && f == ignored.File) continue;
+            if (a[r, f] != b[r, f]) return false;
+        }
+        return true;
+    }
+
+    private static bool SameBoard(char[,] a, char[,] b)
+    {
+        for (var r = 0; r < 10; r++)
+        for (var f = 0; f < 9; f++)
+            if (a[r, f] != b[r, f]) return false;
+        return true;
     }
 
     /// <summary>
